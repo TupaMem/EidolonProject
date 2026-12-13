@@ -8,7 +8,7 @@ phone.
 From the build's payload.bin it writes OUT in the layout the live mode uses:
 
     images/      boot, init_boot, vendor_boot, dtbo (and vendor_dlkm,
-                 system_dlkm, vendor, odm while extracting; removed after)
+                 system_dlkm, vendor while extracting; removed after)
     modules/     vendor_boot (first-stage, from the vendor ramdisk),
                  vendor_dlkm, system_dlkm, each with modules.load
     firmware/    vendor_firmware (the vendor partition's /firmware)
@@ -59,8 +59,9 @@ OS_PARTITIONS = {
 # installer's read-only check. They are unpacked to a temporary file only to
 # read that string, then deleted.
 VERSION_PARTITIONS = ("modem", "abl", "xbl", "xbl_config", "tz", "aop", "hyp", "dsp", "bluetooth", "devcfg")
-VERSION_RE = re.compile(rb"(?:QC|OEM)_IMAGE_VERSION_STRING=([\x21-\x7e]{3,96})")
-WANTED = ("boot", "init_boot", "vendor_boot", "dtbo", "vendor_dlkm", "system_dlkm", "vendor", "odm")
+# Only Qualcomm's string: OEM_IMAGE_VERSION_STRING holds the build host's name.
+VERSION_RE = re.compile(rb"QC_IMAGE_VERSION_STRING=([\x21-\x7e]{3,96})")
+WANTED = ("boot", "init_boot", "vendor_boot", "dtbo", "vendor_dlkm", "system_dlkm", "vendor")
 KEEP_IMAGES = ("boot", "init_boot", "vendor_boot", "dtbo")
 
 # Device names an OTA for the OnePlus 13 may carry in pre-device.
@@ -338,7 +339,7 @@ def copy_modules(tree: Path, dest: Path) -> int:
 
 
 def version_string(path: Path) -> str:
-    """First QC_/OEM_IMAGE_VERSION_STRING in a firmware image, or '-'."""
+    """First QC_IMAGE_VERSION_STRING in a firmware image, or '-'."""
     tail = b""
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):

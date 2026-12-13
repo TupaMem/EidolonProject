@@ -123,7 +123,8 @@ def lineage_zip(path: Path, payload: bytes, device: str = "OP5D0DL1,OP5D55L1", p
 def standard_parts() -> dict[str, bytes]:
     ramdisk = gzip.compress(newc({"lib/modules/a.ko": b"A" * 300, "lib/modules/modules.load": b"a.ko\n",
                                   "first_stage_ramdisk/fstab.qcom": b"x"}))
-    modem = b"\0" * 5000 + b"QC_IMAGE_VERSION_STRING=MPSS.SUN.1.0-00123-TEST-1\0" + b"\0" * 3000
+    modem = (b"\0" * 5000 + b"OEM_IMAGE_VERSION_STRING=build-host-1\0" +
+             b"QC_IMAGE_VERSION_STRING=MPSS.SUN.1.0-00123-TEST-1\0" + b"\0" * 3000)
     return {"boot": boot_img(gzip.compress(fake_kernel(), mtime=0)), "vendor_boot": vendor_boot(ramdisk),
             "dtbo": b"DTBO" * 100, "modem": modem, "xbl": b"xbl-image" * 50}
 

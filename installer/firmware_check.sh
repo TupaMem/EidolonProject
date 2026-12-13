@@ -43,9 +43,9 @@ build="$(sed -n 's/^# Low-level firmware in \(.*\)\.$/\1/p' "$REF" | head -n 1)"
 say "comparing with the firmware of ${build:-the LineageOS build} (slot ${slot:-none}); reading only"
 
 version_of() {
-    # $1 device, $2 size: first QC_/OEM_IMAGE_VERSION_STRING, or -.
+    # $1 device, $2 size: first QC_IMAGE_VERSION_STRING, or -.
     v="$(head -c "$2" "$1" 2>/dev/null | tr -c '\041-\176' '\n' |
-        grep -E '(QC|OEM)_IMAGE_VERSION_STRING=' | head -n 1 | sed 's/.*_IMAGE_VERSION_STRING=//')"
+        grep 'QC_IMAGE_VERSION_STRING=' | head -n 1 | sed 's/.*QC_IMAGE_VERSION_STRING=//')"
     echo "${v:--}"
 }
 
