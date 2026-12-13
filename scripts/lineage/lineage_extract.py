@@ -346,15 +346,22 @@ def version_string(path: Path) -> str:
     return "-"
 
 
-def ota_fingerprint(zf: zipfile.ZipFile) -> tuple[str, str]:
+def ota_metadata(zf: zipfile.ZipFile, zip_name: str) -> dict[str, str]:
     try:
         meta = zf.read("META-INF/com/android/metadata").decode()
     except KeyError:
-        return "unknown", "unknown"
+        raise ExtractError("no META-INF/com/android/metadata; not an OTA package")
     kv = dict(l.split("=", 1) for l in meta.splitlines() if "=" in l)
     if kv.get("pre-build"):
         raise ExtractError("this is an incremental update; use the full LineageOS build")
-    return kv.get("post-build", "unknown"), kv.get("ota-type", "unknown")
+    # LineageOS keeps OnePlus's own build fingerprint in post-build, so the
+    # device is checked by pre-device (the device names the build accepts).
+    devices = kv.get("pre-device", "").split(",")
+    if not kv.get("pre-device") and "-dodge-" in zip_name:
+        devices = ["dodge"]  # older metadata without pre-device: go by the official file name
+    if "dodge" not in devices:
+        raise ExtractError(f"build is for {kv.get('pre-device') or 'an unknown device'}, not the OnePlus 13 (dodge)")
+    return kv
 
 
 def run(zip_path: Path, out: Path, modem_files: bool) -> None:
@@ -364,9 +371,9 @@ def run(zip_path: Path, out: Path, modem_files: bool) -> None:
     images = out / "images"
     images.mkdir()
     with zipfile.ZipFile(zip_path) as zf:
-        fingerprint, ota_type = ota_fingerprint(zf)
-        if "dodge" not in fingerprint and fingerprint != "unknown":
-            raise ExtractError(f"build is for '{fingerprint}', not the OnePlus 13 (dodge)")
+        meta = ota_metadata(zf, zip_path.name)
+        fingerprint = meta.get("post-build", "unknown")
+        ota_type = meta.get("ota-type", "unknown")
         info = zf.getinfo("payload.bin")
         if info.compress_type != zipfile.ZIP_STORED:
             raise ExtractError("payload.bin is compressed inside the ZIP; not an OTA package")
@@ -376,7 +383,8 @@ def run(zip_path: Path, out: Path, modem_files: bool) -> None:
             if missing:
                 raise ExtractError(f"payload has no {', '.join(missing)}")
             with open(out / "firmware-reference.txt", "w") as ref:
-                ref.write(f"# Low-level firmware in {fingerprint}.\n")
+                ref.write(f"# Low-level firmware in {zip_path.name}.\n")
+                ref.write(f"# post-build {fingerprint}\n")
                 ref.write("# Listed for a read-only comparison; this project never writes these partitions.\n")
                 ref.write("# name size sha256 version\n")
                 for name in sorted(payload.partitions):
@@ -424,14 +432,15 @@ def run(zip_path: Path, out: Path, modem_files: bool) -> None:
         (images / f"{name}.img").unlink(missing_ok=True)
 
     (out / "MANIFEST.txt").write_text(
-        f"source=lineageos\nzip={zip_path.name}\nbuild={fingerprint}\nota_type={ota_type}\n"
+        f"source=lineageos\nzip={zip_path.name}\ndevice={meta.get('pre-device', '')}\n"
+        f"build={fingerprint}\nota_type={ota_type}\n"
         f"kernel_release={release}\n")
     sums = []
     for p in sorted(out.rglob("*")):
         if p.is_file() and not p.is_symlink() and p.name != "SHA256SUMS":
             sums.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(out)}")
     (out / "SHA256SUMS").write_text("\n".join(sums) + "\n")
-    print(f"[+] {out}: LineageOS {fingerprint}, kernel {release}")
+    print(f"[+] {out}: {zip_path.name}, kernel {release}")
 
 
 def main(argv: list[str] | None = None) -> int:

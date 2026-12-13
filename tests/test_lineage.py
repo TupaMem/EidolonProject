@@ -110,9 +110,9 @@ def vendor_boot(ramdisk: bytes) -> bytes:
     return bytes(hdr) + body + table
 
 
-def lineage_zip(path: Path, payload: bytes, fingerprint: str = "OnePlus/lineage_dodge/dodge:16/x/y:userdebug/k",
-                pre_build: bool = False) -> None:
-    meta = f"ota-type=AB\npost-build={fingerprint}\n"
+def lineage_zip(path: Path, payload: bytes, device: str = "dodge", pre_build: bool = False,
+                fingerprint: str = "OnePlus/CPH2653EEA/OP5D55L1:16/BP2A/x:user/release-keys") -> None:
+    meta = f"ota-type=AB\npost-build={fingerprint}\npre-device={device}\n"
     if pre_build:
         meta += "pre-build=OnePlus/lineage_dodge/dodge:16/old/z:userdebug/k\n"
     with zipfile.ZipFile(path, "w") as zf:
@@ -155,7 +155,7 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(ref["modem"][3], "MPSS.SUN.1.0-00123-TEST-1")
         self.assertEqual(ref["xbl"][3], "-")
         self.assertEqual(len(ref["modem"][2]), 64)
-        self.assertIn("build=OnePlus/lineage_dodge/dodge", (out / "MANIFEST.txt").read_text())
+        self.assertIn("device=dodge", (out / "MANIFEST.txt").read_text())
         res = subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=out)
         self.assertEqual(res.returncode, 0)
 
@@ -171,7 +171,7 @@ class PayloadTests(unittest.TestCase):
 
     def test_refuses_another_device(self) -> None:
         z = self.tmp / "other.zip"
-        lineage_zip(z, make_payload(standard_parts()), fingerprint="Google/lineage_husky/husky:16/x/y:user/k")
+        lineage_zip(z, make_payload(standard_parts()), device="husky")
         self.assertEqual(lx.main([str(z), str(self.tmp / "out")]), 1)
 
     def test_bad_data_hash_is_caught(self) -> None:
@@ -211,7 +211,7 @@ class FirmwareCheckTests(unittest.TestCase):
         self.blocks = self.tmp / "by-name"
         self.blocks.mkdir()
         self.modem = b"\0" * 100 + b"QC_IMAGE_VERSION_STRING=MPSS.NEW-2\0" + b"\0" * 100
-        ref = ("# Low-level firmware in OnePlus/lineage_dodge/dodge:16/x/y:userdebug/k.\n"
+        ref = ("# Low-level firmware in lineage-24.0-20261208-nightly-dodge-signed.zip.\n"
                "# name size sha256 version\n"
                f"modem {len(self.modem)} {hashlib.sha256(self.modem).hexdigest()} MPSS.NEW-2\n"
                f"xbl 4 {hashlib.sha256(b'xbl!').hexdigest()} -\n")
