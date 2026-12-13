@@ -5,16 +5,20 @@ and link here for results.
 
 Last updated: 2026-12-13.
 
+The ROM's `gki_defconfig` has `# CONFIG_FHANDLE is not set`, which systemd
+needs; `ci/linux/op13-linux.config` adds it and the other systemd options for
+the slot-B kernel without editing `gki_defconfig`.
+
 ## Summary
 
 | Area | State |
 | --- | --- |
 | Target ROM | LineageOS 23.2, kernel `0c7e7eb` (Linux 6.6.144), pinned in `ci/kleaf/manifest.xml`. |
-| Kernel build | Common GKI `Image` with `CONFIG_USER_NS=y` builds in CI and passes the pinned GKI ABI gate. Not boot-tested. |
-| Vendor module KMI | **Open.** Checked once against EvolutionX modules, not LineageOS 23.2 modules; 72 CRC mismatches on five interconnect symbols. |
-| Arch rootfs | Not started. |
+| Kernel build | Slot-B kernel from the LineageOS 23.2 tree with `ci/linux/op13-linux.config` (systemd options): config verified; Image build added (`linux-kernel-build.yml`). The older common-GKI build (`kernel-build.yml`) is kept but is not the ROM's kernel base. Nothing boot-tested. |
+| Vendor module KMI | No longer a blocker for slot B: LineageOS builds its kernel from source, so slot B ships modules built with its own kernel. The old EvolutionX check (72 CRC mismatches) is kept below for reference. |
+| Arch rootfs | `scripts/arch_chroot.sh` sets up Arch Linux ARM in a chroot under Android (untested on a phone). No bootable rootfs yet. |
 | Boot integration (slot B) | Not started; design only, see `docs/ARCH_SLOT_B_PLAN.md`. |
-| GPU / display | Not started; feasibility unknown for the Adreno 830. |
+| GPU / display | Adreno 830 is now supported by upstream drm/msm and Mesa; a community mainline port reports GPU and display working on the OnePlus 13. Not tested here. |
 | Phone tests | None. The read-only preflight has not been run on the target yet. |
 | Android-side module | Fail-closed status preview only. Not an installer, does not block OTA. |
 
@@ -53,18 +57,16 @@ LineageOS 23.2 build in use.
 
 ## Open problems
 
-1. **Vendor KMI.** Repeat the CRC check against LineageOS 23.2 modules. If
-   interconnect CRCs still differ, pin `kernel/common` to the GKI release that
-   LineageOS 23.2 ships, or use the ROM's own kernel for slot B (see the plan).
-2. **systemd requirements.** The pinned LineageOS `gki_defconfig` has
-   `# CONFIG_FHANDLE is not set` and `# CONFIG_PID_NS is not set`. systemd needs
-   `CONFIG_FHANDLE`. Adding it to `ci/kleaf/patches/op13-userns.fragment` must go
-   through the ABI gate in a new CI run. The preflight reports what the phone's
-   running kernel actually has.
+1. **Kernel path.** Choose between the downstream LineageOS kernel (path A)
+   and a mainline 7.x kernel with the community OnePlus 13 board support
+   (path B). See `docs/ARCH_SLOT_B_PLAN.md`.
+2. **Vendor modules for path A.** `ci/linux/build_kernel.sh` builds in-tree
+   modules only; display (`msm_drm`) and GPU (`msm_kgsl`) come from
+   `sm8750-modules` and are not built yet.
 3. **Rootfs location without repartitioning.** Undecided. Options and their
    problems are in the plan.
-4. **GPU.** Requires the ROM's KGSL and display vendor modules plus a Mesa
-   driver for the Adreno 830; support has not been checked.
+4. **GPU.** Path A needs the vendor KGSL/display modules and a Turnip build
+   with the KGSL backend; path B uses upstream drm/msm and Mesa. Neither tested.
 5. **OTA.** Android A/B OTA writes the inactive slot. Nothing blocks it yet; OTA
    on slot A would overwrite slot B.
 6. **Bootloader state.** Every slot-B path needs an unlocked bootloader.

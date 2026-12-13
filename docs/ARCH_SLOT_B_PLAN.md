@@ -37,18 +37,43 @@ The preflight's `mapper.*.size_bytes` lines show this on the real phone.
 
 ## Kernel options
 
-Two kernels can run Linux userspace on slot B:
+LineageOS 23.2 does not use a Google GKI binary. Its device config builds
+`Image` and every module from `kernel/oneplus/sm8750` with
+`gki_defconfig vendor/sun_perf.config vendor/oplus/sun_perf.config`
+(`BoardConfigCommon.mk` in `android_device_oneplus_sm8750-common`). That has two
+consequences: the common-GKI build in `ci/kleaf` is not the ROM's kernel base,
+and a slot-B kernel can be built from the same tree with extra options.
 
-1. **The ROM's own kernel** (LineageOS 23.2 `boot_a` `Image`, copied unchanged).
-   Its vendor modules match by construction, which removes the KMI problem. Its
-   config is the stock GKI config: no `CONFIG_FHANDLE` (systemd will not start)
-   and no PID namespaces. A first boot test can use a non-systemd init.
-2. **The CI-built common GKI `Image`** (`ci/kleaf`). Lets us add options such as
-   `CONFIG_USER_NS` and `CONFIG_FHANDLE`, but only if the ABI gate passes and the
-   ROM's vendor modules match its CRCs. The last check did not match.
+| Path | Kernel | GPU / display | State |
+| --- | --- | --- | --- |
+| A. Downstream | LineageOS 23.2 tree + `ci/linux/op13-linux.config` (`ci/linux/build_kernel.sh`) | Qualcomm vendor modules: `msm_kgsl` GPU, `msm_drm` display; Mesa Turnip/freedreno over KGSL | Config verified, Image build in CI. Vendor modules from `sm8750-modules` not built yet. |
+| B. Mainline | Linux 7.x with a OnePlus 13 board DT from the community port | Upstream `drm/msm` (Adreno 830 landed in 2026) + upstream Mesa freedreno/Turnip | Not started here; see below. |
 
-Start with option 1 for bring-up; move to option 2 once the KMI check passes
-against LineageOS 23.2 modules.
+Path A keeps the Android vendor stack and has to build and load ~30 external
+vendor module trees; the ROM's own `vendor_dlkm` modules will not load into a
+kernel with changed core options. Path B uses the normal Linux graphics stack
+that Arch packages, but depends on a young device port.
+
+The stock ROM kernel (unchanged) remains useful for one thing: a first boot
+test with a non-systemd init, because it has no `CONFIG_FHANDLE`.
+
+### Mainline status (checked 2026-12-13)
+
+- **Adreno 830 in drm/msm:** posted by Akhil P Oommen on 2026-08-08 ("drm/msm:
+  Support for Adreno 830 GPU"); the SM8750 device-tree patches were applied on
+  2026-09-29. The cover letter says Mesa support and firmware are already
+  upstream, with a chip-ID fix pending in Mesa.
+- **OnePlus 13 (`dodge`) on mainline:** an open pull request in
+  `derekross/linux-omarchy-mobile` (#115) brings the board up on 7.3-rc6 and
+  reports display, touch, GPU, Wi-Fi, Bluetooth, audio, UFS and USB working,
+  tested with `fastboot boot` from RAM only. The `kpanuragh/oneplus13` repo has
+  a separate DT and boot tooling, not yet booted on hardware.
+- **Mesa on KGSL (path A):** community Turnip builds for Snapdragon 8 Elite
+  (A830) exist and run on Android's KGSL; their notes say the A830 base entries
+  are in Mesa main and the A8xx build is still experimental.
+
+These are third-party claims, not tested here. They are the main reason path B
+is worth evaluating before investing in path A's vendor modules.
 
 ## Rootfs location (undecided)
 
@@ -64,10 +89,10 @@ Use the USB drive for all early tests.
 
 ```text
 ABL boots slot B
-  → boot_b: kernel Image (ROM kernel first, CI GKI later)
+  → boot_b: kernel Image (path A or path B above)
   → vendor_boot_b: DTB + vendor first-stage modules
-  → small custom initramfs: load storage/USB/display modules from the ROM's
-    vendor_dlkm, find the rootfs (USB first), switch_root
+  → small custom initramfs: load the storage/USB/display modules built with
+    that kernel, find the rootfs (USB first), switch_root
   → Arch Linux ARM userspace, headless (SSH over USB network)
   → GPU/display only after the hardware gate below
 ```
@@ -77,15 +102,18 @@ the Android lock screen before handing off to Linux is not pursued for now.
 
 ## GPU and display
 
-The phone's display and GPU are driven by Qualcomm vendor modules (`msm_drm`
-display, `msm_kgsl` GPU), not by mainline `drm/msm`. The plausible path is:
+- **Path A:** load `msm_kgsl` and the display modules built from
+  `sm8750-modules` together with the ROM's firmware; Mesa Turnip with its KGSL
+  backend gives Vulkan, Zink gives OpenGL. Whether a Wayland compositor can drive
+  the panel through the downstream `msm_drm` is unverified.
+- **Path B:** upstream `drm/msm` exposes the GPU and display as a normal DRM
+  device; Arch's own `mesa` package (freedreno, Turnip) applies once it includes
+  the A830 chip-ID fix.
+- **Chroot test (any path):** `scripts/arch_chroot.sh` binds `/dev/kgsl-3d0`
+  into the chroot, so a Turnip build with the KGSL backend can be tried under
+  Android with offscreen rendering (`vulkaninfo`, headless benchmarks).
 
-- load the ROM's display and KGSL modules and firmware in Linux;
-- check that the display appears as a DRM/KMS device;
-- use Mesa's Turnip Vulkan driver with its KGSL backend, and Zink for OpenGL.
-
-Whether current Mesa supports the Adreno 830 is unverified. Android vendor
-libraries depend on Bionic and are not loaded into glibc userspace.
+Android vendor libraries depend on Bionic and are not loaded into glibc userspace.
 
 ## OTA
 
@@ -100,14 +128,13 @@ Each step needs the previous one. None writes slot A or user data.
 0. **Read-only facts.** Run `scripts/android_preflight.sh`. Confirm SKU, ROM
    build, `ro.boot.flash.locked=0`, slot layout, `super` sizes and the running
    kernel's config.
-1. **Arch in a chroot under Android.** Unpack Arch Linux ARM into a directory
-   and enter it with root. No boot chain change at all. Tests packages,
-   userspace and, with the KGSL device node, whether Turnip runs.
-2. **RAM boot, no flashing.** `fastboot boot` a test `boot.img` (ROM kernel plus
-   the custom initramfs) with the rootfs on USB. Nothing is written; a normal
-   reboot returns to Android on slot A. Whether the OnePlus 13 ABL accepts
-   `fastboot boot`, and how it combines the image with `vendor_boot`, must be
-   checked first.
+1. **Arch in a chroot under Android.** `scripts/arch_chroot.sh` (see below).
+   No boot chain change at all. Tests packages, userspace and, with the KGSL
+   device node, whether Turnip runs.
+2. **RAM boot, no flashing.** `fastboot boot` a test `boot.img` (slot-B kernel
+   plus the custom initramfs) with the rootfs on USB. Nothing is written; a normal
+   reboot returns to Android on slot A. The community mainline port reports that
+   the OnePlus 13 bootloader accepts `fastboot boot`; not confirmed here.
 3. **Write slot B only.** Only after step 2 works, and with explicit approval:
    back up `boot_b`, `init_boot_b`, `vendor_boot_b`, `dtbo_b`, `vbmeta_b`,
    write the tested images to them, and switch slots with fastboot. Return path:
@@ -115,3 +142,32 @@ Each step needs the previous one. None writes slot A or user data.
    separately.
 4. **Graphics, then daily use.** DRM/KMS, touch, Wayland; then OTA handling and
    recovery tests.
+
+Before any write in step 3, read about OnePlus anti-rollback: flashing images
+older than the phone's rollback index can make it unbootable. Step 2 writes
+nothing and is not affected.
+
+## Step 1 in detail: Arch chroot
+
+On a PC, download `ArchLinuxARM-aarch64-latest.tar.gz` and its `.sig` from
+Arch Linux ARM, verify the signature with `gpg --verify` against the Arch Linux
+ARM build key, and note `sha256sum` of the tarball. Then:
+
+```sh
+adb push ArchLinuxARM-aarch64-latest.tar.gz /data/local/tmp/
+adb push scripts/arch_chroot.sh /data/local/tmp/
+adb shell
+su
+ARCH_TARBALL=/data/local/tmp/ArchLinuxARM-aarch64-latest.tar.gz \
+ARCH_TARBALL_SHA256=<the sha256 from your PC> \
+sh /data/local/tmp/arch_chroot.sh install
+sh /data/local/tmp/arch_chroot.sh enter
+```
+
+Inside Arch: `pacman-key --init && pacman-key --populate archlinuxarm`, then
+`pacman -Syu`. If pacman complains about its download sandbox on this kernel,
+set `DisableSandbox` in `/etc/pacman.conf`.
+
+`enter` runs in a private mount namespace, so its mounts vanish when the shell
+exits. Everything lives in `/data/local/arch` (about 2 GB after updates);
+`rm -rf /data/local/arch` removes it. The script is untested on a phone.

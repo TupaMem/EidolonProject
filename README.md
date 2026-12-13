@@ -25,11 +25,13 @@ Change the pins, and re-run the checks below, if you target another ROM.
 
 | Path | What it is |
 | --- | --- |
-| `ci/kleaf/`, `.github/workflows/kernel-build.yml` | Manual, pinned Kleaf build of the common GKI `Image` with `CONFIG_USER_NS=y`, ABI-gated. See [`docs/KLEAF_ACTIONS_BUILD.md`](docs/KLEAF_ACTIONS_BUILD.md). |
+| `ci/linux/`, `.github/workflows/linux-kernel-build.yml` | Manual build of the slot-B kernel from the pinned LineageOS 23.2 tree with the ROM's configs plus `op13-linux.config` (systemd options). Image and in-tree modules, not flashable. |
+| `ci/kleaf/`, `.github/workflows/kernel-build.yml` | Older manual Kleaf build of the common GKI `Image`, ABI-gated. Not the ROM's kernel base. See [`docs/KLEAF_ACTIONS_BUILD.md`](docs/KLEAF_ACTIONS_BUILD.md). |
 | `scripts/check_module_kmi.py` | Offline CRC check of ROM vendor modules against a GKI build's symvers. |
 | `scripts/android_preflight.sh` | Read-only inventory of the phone: slots, bootloader/AVB state, encryption, partitions, kernel config. |
+| `scripts/arch_chroot.sh` | Arch Linux ARM in a chroot under rooted Android, in a private mount namespace. No boot or partition change. Untested on a phone. |
 | `module-src/`, `modules/*.zip`, `scripts/package_module.py` | Fail-closed KernelSU/Magisk preview module. It only reports status; every write, slot or reboot command is disabled. |
-| `tests/` | Host tests: CI scripts, KMI checker, preflight, module package. |
+| `tests/` | Host tests: CI scripts, Kconfig and KMI checkers, preflight, chroot script, module package. |
 
 ## Host tests
 
