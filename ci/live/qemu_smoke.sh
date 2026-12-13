@@ -4,7 +4,7 @@
 #
 # QEMU (virt) plays the phone: the -initrd it passes stands in for the
 # bootloader's vendor_boot ramdisk (a fake first-stage module and a
-# bootconfig), and a small mainline kernel (qemu/stock-standin.config) stands
+# bootconfig; stage 1 must prefer the payload's own module list over it), and a small mainline kernel (qemu/stock-standin.config) stands
 # in for the stock kernel inside a fake stock boot.img. The test then expects:
 #   stage 1 checks the payload, carries the bootconfig over, kexecs;
 #   stage 2 starts on the stand-in, downloads the root image over the
@@ -65,10 +65,14 @@ mkdir -p "$Q/www"
 mkfs.erofs --quiet --all-root "$Q/www/op13-live-root.erofs" "$R"
 ROOT_SHA="$(sha256sum "$Q/www/op13-live-root.erofs" | cut -d' ' -f1)"
 
-echo "[*] Patched live image"
-rm -f "$Q/live.img" "$Q/live-kernel.Image"
+echo "[*] Patched live image (kernel and first-stage modules from the payload)"
+rm -rf "$Q/live.img" "$Q/live-kernel.Image" "$Q/payload-modules"
+mkdir -p "$Q/payload-modules"
+echo "not a module" > "$Q/payload-modules/payload_first_stage.ko"
+echo payload_first_stage.ko > "$Q/payload-modules/modules.load"
 python3 "$PROJECT_ROOT/scripts/live/op13_live_patch.py" patch --template "$ARTIFACT_DIR/op13-live-template.img" \
-    --stock-boot "$Q/fake-stock-boot.img" --root-sha256 "$ROOT_SHA" -o "$Q/live.img"
+    --stock-boot "$Q/fake-stock-boot.img" --root-sha256 "$ROOT_SHA" \
+    --first-stage-modules "$Q/payload-modules" -o "$Q/live.img"
 python3 "$PROJECT_ROOT/scripts/live/op13_live_patch.py" extract-kernel "$Q/live.img" -o "$Q/live-kernel.Image"
 
 echo "[*] Fake bootloader ramdisk"
@@ -116,6 +120,7 @@ fail() {
 }
 [ "$result" = reached ] || fail "the chain did not reach the test root ($result)"
 grep -q "op13-live stage1: payload ok" "$LOG" || fail "stage 1 did not accept the payload"
+grep -q "op13-live stage1: first-stage files from the payload: 2" "$LOG" || fail "the payload's modules were not used"
 grep -q "op13-live stage1: bootconfig carried over" "$LOG" || fail "bootconfig was not carried over"
 grep -q "kexec_core: Starting new kernel" "$LOG" || fail "no kexec handover"
 grep -q "op13-live: stage 2 on" "$LOG" || fail "stage 2 did not start"

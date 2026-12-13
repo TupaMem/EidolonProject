@@ -7,10 +7,11 @@
 #   - the device tree the bootloader passed (/sys/firmware/fdt), unchanged,
 #   - the bootloader's kernel command line (chosen/bootargs),
 #   - the bootloader's bootconfig (/proc/bootconfig),
-#   - the first-stage modules the bootloader loaded from vendor_boot, which
-#     the kernel unpacked from its ramdisk into /lib/modules here.
-# The stock kernel Image comes from the payload that op13_live_patch.py wrote
-# into /op13/payload on the PC.
+#   - the first-stage modules: the payload's own (stock/modules.cpio.gz, from
+#     the same LineageOS build as the kernel) when it has them, otherwise the
+#     ones the bootloader loaded from the phone's vendor_boot into /lib/modules.
+# The kernel Image comes from the payload that op13_live_patch.py wrote into
+# /op13/payload on the PC, normally from the official LineageOS build.
 set -u
 BB=/op13/busybox
 PATH=/op13/bin
@@ -78,13 +79,21 @@ mkdir -p "$S2"
 cp -a /op13/stage2/. "$S2/" || hold "could not copy stage 2"
 mkdir -p "$S2/lib/modules" "$S2/op13"
 n=0
-if [ -d /lib/modules ]; then
+if [ -f /tmp/p/stock/modules.cpio.gz ]; then
+    # Modules must match the kernel exactly, so the payload's win.
+    (cd "$S2" && gunzip -c /tmp/p/stock/modules.cpio.gz | cpio -idm) 2>/dev/null \
+        || hold "payload modules did not unpack"
+    rm -f /tmp/p/stock/modules.cpio.gz
+    n="$(ls "$S2/lib/modules" | wc -l)"
+    [ -f "$S2/lib/modules/modules.load" ] || hold "payload modules have no modules.load"
+    log "first-stage files from the payload: $n"
+elif [ -d /lib/modules ]; then
     for f in /lib/modules/*; do
         [ -f "$f" ] || continue
         cp -p "$f" "$S2/lib/modules/" && n=$((n + 1))
     done
+    log "first-stage files from the bootloader ramdisk: $n"
 fi
-log "first-stage files from the bootloader ramdisk: $n"
 cp /tmp/p/stock/meta.env "$S2/op13/meta.env"
 printf '%s\n' "$BOOTARGS" > "$S2/op13/bootloader-cmdline"
 (cd "$S2" && find . | cpio -o -H newc > /tmp/stage2.cpio) 2>/dev/null || hold "could not pack stage 2"

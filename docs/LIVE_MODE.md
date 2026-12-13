@@ -1,12 +1,14 @@
-# Live mode: the whole system in RAM, on the phone's own kernel
+# Live mode: the whole system in RAM, on the LineageOS kernel
 
 > **Untested on a phone.** The chain passes in QEMU (`ci/live/qemu_smoke.sh`).
 > Nothing below writes to the phone. Results go to
 > [`PROJECT_STATUS.md`](../PROJECT_STATUS.md).
 
-Live mode runs Arch Linux ARM on the OnePlus 13 with the phone's **own stock
-kernel** and its **own vendor modules and firmware**, with every change held
-in RAM. A normal reboot returns to Android exactly as it was. It is the test
+Live mode runs Arch Linux ARM on the OnePlus 13 with the kernel, vendor
+modules and vendor firmware of the **official LineageOS build for dodge**,
+taken from LineageOS's own download, not from the phone, with every change
+held in RAM. The result is the same whatever the phone has installed, apart
+from what the bootloader hands over at boot (see below). A normal reboot returns to Android exactly as it was. It is the test
 bench for the full OS ([`FULL_OS_ARCHITECTURE.md`](FULL_OS_ARCHITECTURE.md)):
 anything that works here works on the same kernel after installation.
 
@@ -28,21 +30,21 @@ anything that works here works on the same kernel after installation.
 
 ```
 fastboot boot op13-live.img
-  │  bootloader (ABL): stock DTB from vendor_boot + dtbo overlays,
+  │  bootloader (ABL): DTB from the flashed vendor_boot + dtbo overlays,
   │  its command line, bootconfig, vendor_boot + init_boot ramdisks
   ▼
 stage 1: tiny mainline kernel (ci/live/stage1.config), built-in initramfs
-  │  /op13/init: check the payload (SHA-256), unpack the stock Image,
-  │  keep the bootloader's /sys/firmware/fdt, chosen/bootargs,
-  │  /proc/bootconfig and /lib/modules (first-stage vendor modules)
+  │  /op13/init: check the payload (SHA-256), unpack the LineageOS Image
+  │  and its first-stage modules, keep the bootloader's
+  │  /sys/firmware/fdt, chosen/bootargs and /proc/bootconfig,
   │  build the stage-2 initrd + bootconfig trailer, kexec
   ▼
-stage 2: the phone's stock kernel (6.6, LineageOS 23.2), our busybox init
+stage 2: the LineageOS kernel (6.6 GKI), our busybox init
   │  first-stage vendor modules in modules.load order (storage skipped)
   │  storage guard, USB NCM + ACM gadget, 172.16.42.1, DHCP for the PC
   │  wget op13-live-root.erofs from 172.16.42.2 into RAM, SHA-256 check
   │  erofs read-only + tmpfs overlay = /newroot
-  │  system_dlkm + vendor_dlkm modules (GPU, …) from the root image,
+  │  LineageOS system_dlkm + vendor_dlkm modules (GPU, …) from the root image,
   │  firmware from /newroot/usr/lib/firmware, storage guard again
   ▼
 busybox init (PID 1) → sshd in the Arch root, shell on the USB serial port
@@ -56,66 +58,100 @@ Derek Ross and contributors, MIT); these are their observations, not ours:
 
 1. Under `fastboot boot` the ABL refuses a header v2 image.
 2. It starts a header v4 image, but pairs it with the **flashed**
-   `vendor_boot` and `init_boot`: the stock DTB, and the uploaded boot
+   `vendor_boot` and `init_boot`: the flashed DTB, and the uploaded boot
    ramdisk does not run.
 3. A kernel with a built-in initramfs and a forced `rdinit=` does run, and
    that kernel can `kexec` another one. Their mainline-to-mainline chain
    boots on this phone.
 4. On RAM boots the ABL leaves `androidboot.slot_suffix` out.
 
-So the stock kernel cannot be given our init directly. Stage 1 is a kernel
+So the Android-side kernel cannot be given our init directly. Stage 1 is a kernel
 we control, and it hands the bootloader's own DTB, command line and
-bootconfig to the stock kernel. The stock kernel then sees almost exactly
+bootconfig to the LineageOS kernel. That kernel then sees almost exactly
 what it sees on a normal boot, minus Android's init.
 
 ## What is still unknown (first things to test)
 
 | Question | How it shows |
 | --- | --- |
-| Does the stock GKI kernel survive `kexec` from stage 1 (Gunyah, SMMU, GIC state)? Omamobile only proved mainline → mainline. | Phone hangs, or reboots to Android about a minute later. |
+| Does the LineageOS GKI kernel survive `kexec` from stage 1 (Gunyah, SMMU, GIC state)? Omamobile only proved mainline → mainline. | Phone hangs, or reboots to Android about a minute later. |
 | Do the first-stage and dlkm vendor modules work without Android's init and ueventd? | Shell works but `/run/op13-modules.err` lists failures. |
 | Does a watchdog bite stage 1 (it has no watchdog driver)? | Reboot after a fixed few seconds, every time. |
 | Does the USB controller come up from the first-stage modules alone? | No USB device appears on the PC. |
 
-## Steps (Linux PC, phone on LineageOS 23.2, bootloader unlocked)
+## Where every part comes from
 
-0. Tools on the PC: `adb`, `fastboot`, `python3`, `fakeroot`,
-   `erofs-utils` (`mkfs.erofs`), `iproute2`, an SSH key.
-1. **Template.** Run the *Live boot template* workflow in Actions
-   (`live-boot-template.yml`), download `op13-live-template-*`, and check it:
-   `sha256sum -c SHA256SUMS`.
-2. **Copy from the phone (read-only).** On the phone: Settings → System →
-   Developer options → *Rooted debugging* on. Then:
+| Part | Source | From the phone? |
+| --- | --- | --- |
+| Stage-1 kernel, busybox, kexec | built in CI from pinned sources | no |
+| Android-side kernel (`boot.img` Image) | official LineageOS build for dodge | no |
+| First-stage modules (`vendor_boot` ramdisk) | the same LineageOS build, carried in the payload | no |
+| `vendor_dlkm`, `system_dlkm` modules, `/vendor/firmware` | the same LineageOS build, in the Arch root image | no |
+| Bootloader (ABL) and what it hands over at boot: device tree, kernel command line, bootconfig | the phone, at run time | **yes, read in RAM only** |
+| Low-level firmware partitions (modem, DSP, Wi-Fi/BT, TrustZone, bootloaders) | stay on the phone, untouched | not read at all in live mode |
+
+No `adb root`, no copy from the phone. `scripts/lineage/fetch_lineage.py`
+downloads the build from download.lineageos.org and checks the SHA-256
+LineageOS publishes; `scripts/lineage/lineage_extract.py` takes only the OS
+parts out of its `payload.bin` and lists the firmware partitions in
+`firmware-reference.txt` (name, size, SHA-256, version string) without
+extracting them for writing.
+
+### What still depends on the phone, and why
+
+- **The device tree.** The bootloader builds it from the phone's *flashed*
+  `vendor_boot` and `dtbo` before stage 1 starts, and fills in what only it
+  knows (memory map, serial number, board data). Stage 1 passes it on
+  unchanged. It fits the LineageOS kernel exactly when the phone runs that
+  same LineageOS build. On OxygenOS or another LineageOS build it is the same
+  hardware description from a different build, which may or may not suit
+  this kernel. The next step, not done yet: carry the LineageOS DTB and
+  dtbo, apply the overlays in stage 1, and copy the bootloader's run-time
+  nodes (`/memory`, `/chosen`, `/reserved-memory`) into it before `kexec`.
+- **Bootconfig and command line.** Read from the bootloader at run time, as
+  on any normal boot.
+- **Remote processors.** Modem, audio DSP and similar load their firmware
+  from the phone's own firmware partitions. Live mode opens no storage, so
+  they stay off unless that firmware is in the root image.
+  `lineage_extract.py --modem-files` copies the modem partition's files from
+  the LineageOS build into the image (RAM only, needs `mtools`), for example
+  if the GPU's zap shader lives there.
+
+## Steps (Linux PC, bootloader unlocked)
+
+0. Tools on the PC: `fastboot`, `python3`, `fakeroot`, `erofs-utils`
+   (`mkfs.erofs`, `fsck.erofs`), `lz4`, `zstd`, `e2fsprogs`, `iproute2`, an
+   SSH key.
+1. **Ready-made first test.** Run the *Live boot image from the official
+   LineageOS build* workflow (`live-lineage.yml`; leave the file name empty
+   for the newest build). Download `op13-live-lineage-*`, check it with
+   `sha256sum -c SHA256SUMS`, and look at `BUILD_INFO.txt` for the LineageOS
+   build it used. `op13-live-lineage-shell.img` stops after the USB link (no
+   Arch root yet); it tests stage 1, kexec and the LineageOS kernel:
    ```bash
-   adb root
-   bash scripts/live/pull_stock.sh ./op13-stock
-   ```
-   It copies boot, vendor_boot, init_boot and dtbo of the active slot (checked
-   by SHA-256 on both ends), the dlkm modules and the firmware. These files are
-   your phone's own: keep them on your PC, never commit them.
-3. **First boot: serial shell only.** This tests stage 1, kexec and the stock
-   kernel without any root image:
-   ```bash
-   python3 scripts/live/op13_live_patch.py patch \
-       --template op13-live-template.img \
-       --stock-boot op13-stock/images/boot.img \
-       --shell-only -o op13-live-shell.img
    adb reboot bootloader
-   fastboot boot op13-live-shell.img      # boot, never flash
+   fastboot boot op13-live-lineage-shell.img      # boot, never flash
    ```
    On the PC: `dmesg -w` should show a USB device "OnePlus 13 live"
    (`1d6b:0104`) with a CDC NCM network and an ACM serial port. Open the
    shell with `picocom /dev/ttyACM0` (or `screen /dev/ttyACM0`). Useful
    first looks: `cat /run/op13-live.log /run/op13-modules.err`, `dmesg`.
-4. **Arch in RAM.** Build the root and pack its checksum in:
+2. **The LineageOS parts on your PC** (same build as the workflow used):
+   ```bash
+   python3 scripts/lineage/fetch_lineage.py ./lineage-zip --file <lineage_file from BUILD_INFO.txt>
+   python3 scripts/lineage/lineage_extract.py ./lineage-zip/<that file> ./op13-lineage
+   ```
+3. **Arch in RAM.** Build the root and pack its checksum in, using the
+   template from the same artifact:
    ```bash
    ARCH_TARBALL=ArchLinuxARM-aarch64-latest.tar.gz \
    ARCH_TARBALL_SHA256=<checksum you verified> \
-   STOCK_DIR=./op13-stock SSH_PUBKEY=~/.ssh/id_ed25519.pub \
+   STOCK_DIR=./op13-lineage SSH_PUBKEY=~/.ssh/id_ed25519.pub \
    OUT=op13-live-root.erofs bash scripts/live/make_live_rootfs.sh
    python3 scripts/live/op13_live_patch.py patch \
        --template op13-live-template.img \
-       --stock-boot op13-stock/images/boot.img \
+       --stock-boot op13-lineage/images/boot.img \
+       --first-stage-modules op13-lineage/modules/vendor_boot \
        --root-sha256 <sha256 printed above> -o op13-live.img
    bash scripts/live/serve_live.sh op13-live-root.erofs   # leave running
    fastboot boot op13-live.img
@@ -123,16 +159,20 @@ what it sees on a normal boot, minus Android's init.
    ```
    The phone needs enough RAM for the image plus your work (the OnePlus 13
    has 12 to 24 GB; a base Arch image is well under 1 GB).
-5. **GPU.** `TURNIP_ZIP` and `TURNIP_SHA256` in step 4 add an A8xx Linux
+4. **GPU.** `TURNIP_ZIP` and `TURNIP_SHA256` in step 3 add an A8xx Linux
    Turnip build (KGSL) under `/opt/op13-turnip`; then `vulkaninfo --summary`
    (package `vulkan-tools`).
-6. **Back to Android.** `reboot` in the shell, or hold Power + Volume up.
+5. **Back to Android.** `reboot` in the shell, or hold Power + Volume up.
    The phone boots its normal slot, with nothing changed.
+
+The LineageOS images stay on your PC. Kernel and modules are GPL (source:
+LineageOS/android_kernel_oneplus_sm8750); `/vendor/firmware` is not
+redistributable, so never commit or publish it.
 
 ### When nothing appears
 
 Stage 1 has no screen output. On any stop it waits 60 s and reboots on its
-own. If the stock device tree has a ramoops region, stage 1's log is kept in
+own. If the device tree has a ramoops region, stage 1's log is kept in
 RAM across that reboot; after Android is up, `adb root` and
 `adb shell 'cat /sys/fs/pstore/*'` show it (read-only). If the phone freezes
 instead, hold Power + Volume up for about 10 s.
@@ -142,9 +182,9 @@ instead, hold Power + Volume up for about 10 s.
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
    here): compare with Omamobile's published chain image, which is known to
    start on this ABL; the difference is then in our stage 1 size or config.
-2. **Kexec into the stock kernel hangs.** Make stage 1 itself a LineageOS
-   6.6 kernel built from the same source (`ci/linux/`) with the built-in
-   initramfs, so no kexec is needed. Its vendor modules must then match its
+2. **Kexec into the LineageOS kernel hangs.** Make stage 1 itself a
+   LineageOS 6.6 kernel built from the same source (`ci/linux/`) with the
+   built-in initramfs, so no kexec is needed. Its vendor modules must then match its
    version string exactly, which needs the vendor modules rebuilt with it.
    This is the same work the full OS needs anyway (see the kernel decision
    in `FULL_OS_ARCHITECTURE.md`).
@@ -159,11 +199,13 @@ instead, hold Power + Volume up for about 10 s.
 | --- | --- |
 | `ci/live/stage1.config` | Stage-1 kernel options (on top of `allnoconfig`). |
 | `ci/live/stage1/init` | Stage 1: payload, bootloader data, kexec. |
-| `ci/live/stage2/init` | Stage 2 on the stock kernel: guard, USB, root in RAM. |
+| `ci/live/stage2/init` | Stage 2 on the LineageOS kernel: guard, USB, root in RAM. |
 | `ci/live/tools/op13-bootconfig.c` | Appends a bootconfig trailer to an initrd. |
 | `ci/live/build_live_template.sh` | Builds `op13-live-template.img` (CI). |
 | `ci/live/qemu_smoke.sh`, `ci/live/qemu/stock-standin.config` | The emulator test of the whole chain. |
-| `scripts/live/pull_stock.sh` | Read-only copy of what the live boot needs from the phone. |
-| `scripts/live/op13_live_patch.py` | Puts the stock kernel into the template, on the PC. |
+| `scripts/lineage/fetch_lineage.py` | Downloads the official LineageOS build for dodge, checks its SHA-256. |
+| `scripts/lineage/lineage_extract.py` | Takes the OS parts out of it; lists the firmware partitions. |
+| `.github/workflows/live-lineage.yml` | Builds the ready shell-only image from the newest (or a named) build. |
+| `scripts/live/op13_live_patch.py` | Puts the LineageOS kernel and first-stage modules into the template. |
 | `scripts/live/make_live_rootfs.sh` | Arch root as erofs, with modules, firmware and your SSH key. |
 | `scripts/live/serve_live.sh` | Serves the root over the USB link only. |

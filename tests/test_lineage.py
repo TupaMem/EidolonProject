@@ -1,0 +1,275 @@
+from __future__ import annotations
+
+import bz2
+import gzip
+import hashlib
+import importlib.util
+import lzma
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/live"))
+spec = importlib.util.spec_from_file_location("lineage_extract", ROOT / "scripts/lineage/lineage_extract.py")
+lx = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(lx)
+
+BS = 4096
+
+
+# --- tiny protobuf writer ----------------------------------------------------
+def _v(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def fv(num: int, val: int) -> bytes:
+    return _v(num << 3) + _v(val)
+
+
+def fb(num: int, val: bytes) -> bytes:
+    return _v(num << 3 | 2) + _v(len(val)) + val
+
+
+def make_payload(parts: dict[str, bytes], op_types: dict[str, int] | None = None) -> bytes:
+    """Full payload: one operation per partition (type from op_types, default REPLACE_XZ)."""
+    op_types = op_types or {}
+    blobs = bytearray()
+    manifest = fv(3, BS)
+    for name, img in parts.items():
+        img = img + b"\0" * ((-len(img)) % BS)
+        kind = op_types.get(name, lx.OP_REPLACE_XZ)
+        if kind == lx.OP_REPLACE_XZ:
+            data = lzma.compress(img)
+        elif kind == lx.OP_REPLACE_BZ:
+            data = bz2.compress(img)
+        elif kind in (lx.OP_ZERO,):
+            data = b""
+        else:
+            data = img
+        op = fv(1, kind) + fv(2, len(blobs)) + fv(3, len(data)) + fb(6, fv(1, 0) + fv(2, len(img) // BS))
+        if data:
+            op += fb(8, hashlib.sha256(data).digest())
+        blobs += data
+        final = img if kind != lx.OP_ZERO else b"\0" * len(img)
+        info = fv(1, len(final)) + fb(2, hashlib.sha256(final).digest())
+        manifest += fb(13, fb(1, name.encode()) + fb(7, info) + fb(8, op))
+    head = b"CrAU" + struct.pack(">QQI", 2, len(manifest), 0)
+    return head + manifest + bytes(blobs)
+
+
+def fake_kernel() -> bytes:
+    head = bytearray(64)
+    head[56:60] = b"ARM\x64"
+    return bytes(head) + b"Linux version 6.6.99-android16-lineage (x) " + b"\0" * 4096
+
+
+def boot_img(kernel: bytes) -> bytes:
+    hdr = bytearray(4096)
+    hdr[:8] = b"ANDROID!"
+    struct.pack_into("<4I", hdr, 8, len(kernel), 0, 0, 1584)
+    struct.pack_into("<I", hdr, 40, 4)
+    return bytes(hdr) + kernel + b"\0" * ((-len(kernel)) % 4096)
+
+
+def newc(files: dict[str, bytes]) -> bytes:
+    out = bytearray()
+    for i, (name, data) in enumerate(list(files.items()) + [("TRAILER!!!", b"")]):
+        nb = name.encode() + b"\0"
+        mode = 0o100644 if name != "TRAILER!!!" else 0
+        out += ("070701" + "".join(f"{v:08X}" for v in (i + 1, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(nb), 0))).encode()
+        out += nb + b"\0" * ((-(110 + len(nb))) % 4)
+        out += data + b"\0" * ((-len(data)) % 4)
+    return bytes(out)
+
+
+def vendor_boot(ramdisk: bytes) -> bytes:
+    page = 4096
+    hdr = bytearray(page)
+    hdr[:8] = b"VNDRBOOT"
+    struct.pack_into("<II", hdr, 8, 4, page)
+    struct.pack_into("<I", hdr, 24, len(ramdisk))
+    struct.pack_into("<II", hdr, 2096, 2128, 0)
+    entry = struct.pack("<III", len(ramdisk), 0, 1) + b"default".ljust(32, b"\0") + b"\0" * 64
+    struct.pack_into("<IIII", hdr, 2112, len(entry), 1, len(entry), 0)
+    body = ramdisk + b"\0" * ((-len(ramdisk)) % page)
+    table = entry + b"\0" * ((-len(entry)) % page)
+    return bytes(hdr) + body + table
+
+
+def lineage_zip(path: Path, payload: bytes, fingerprint: str = "OnePlus/lineage_dodge/dodge:16/x/y:userdebug/k",
+                pre_build: bool = False) -> None:
+    meta = f"ota-type=AB\npost-build={fingerprint}\n"
+    if pre_build:
+        meta += "pre-build=OnePlus/lineage_dodge/dodge:16/old/z:userdebug/k\n"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("META-INF/com/android/metadata", meta)
+        zf.writestr(zipfile.ZipInfo("payload.bin"), payload, compress_type=zipfile.ZIP_STORED)
+
+
+def standard_parts() -> dict[str, bytes]:
+    ramdisk = gzip.compress(newc({"lib/modules/a.ko": b"A" * 300, "lib/modules/modules.load": b"a.ko\n",
+                                  "first_stage_ramdisk/fstab.qcom": b"x"}))
+    modem = b"\0" * 5000 + b"QC_IMAGE_VERSION_STRING=MPSS.SUN.1.0-00123-TEST-1\0" + b"\0" * 3000
+    return {"boot": boot_img(gzip.compress(fake_kernel(), mtime=0)), "vendor_boot": vendor_boot(ramdisk),
+            "dtbo": b"DTBO" * 100, "modem": modem, "xbl": b"xbl-image" * 50}
+
+
+class PayloadTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def test_full_build_is_split_into_os_parts_and_a_firmware_list(self) -> None:
+        z = self.tmp / "lineage.zip"
+        lineage_zip(z, make_payload(standard_parts(), {"dtbo": lx.OP_REPLACE, "xbl": lx.OP_REPLACE_BZ}))
+        out = self.tmp / "out"
+        self.assertEqual(lx.main([str(z), str(out)]), 0)
+        self.assertEqual((out / "kernel-release").read_text().strip(), "6.6.99-android16-lineage")
+        self.assertTrue((out / "images/boot.img").read_bytes().startswith(b"ANDROID!"))
+        self.assertTrue((out / "images/dtbo.img").read_bytes().startswith(b"DTBO"))
+        self.assertEqual((out / "modules/vendor_boot/a.ko").read_bytes(), b"A" * 300)
+        self.assertEqual((out / "modules/vendor_boot/modules.load").read_text(), "a.ko\n")
+        self.assertFalse((out / "modules/vendor_boot/fstab.qcom").exists())
+        # Firmware partitions are listed, never extracted.
+        self.assertFalse((out / "images/modem.img").exists())
+        self.assertFalse((out / "images/xbl.img").exists())
+        ref = {l.split()[0]: l.split() for l in (out / "firmware-reference.txt").read_text().splitlines()
+               if l and not l.startswith("#")}
+        self.assertEqual(sorted(ref), ["modem", "xbl"])
+        self.assertEqual(ref["modem"][3], "MPSS.SUN.1.0-00123-TEST-1")
+        self.assertEqual(ref["xbl"][3], "-")
+        self.assertEqual(len(ref["modem"][2]), 64)
+        self.assertIn("build=OnePlus/lineage_dodge/dodge", (out / "MANIFEST.txt").read_text())
+        res = subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=out)
+        self.assertEqual(res.returncode, 0)
+
+    def test_refuses_an_incremental_update(self) -> None:
+        z = self.tmp / "inc.zip"
+        lineage_zip(z, make_payload(standard_parts()), pre_build=True)
+        self.assertEqual(lx.main([str(z), str(self.tmp / "out")]), 1)
+
+    def test_refuses_operations_that_need_the_old_image(self) -> None:
+        z = self.tmp / "diff.zip"
+        lineage_zip(z, make_payload(standard_parts(), {"boot": 4}))
+        self.assertEqual(lx.main([str(z), str(self.tmp / "out")]), 1)
+
+    def test_refuses_another_device(self) -> None:
+        z = self.tmp / "other.zip"
+        lineage_zip(z, make_payload(standard_parts()), fingerprint="Google/lineage_husky/husky:16/x/y:user/k")
+        self.assertEqual(lx.main([str(z), str(self.tmp / "out")]), 1)
+
+    def test_bad_data_hash_is_caught(self) -> None:
+        payload = bytearray(make_payload(standard_parts()))
+        payload[-10] ^= 0xFF
+        z = self.tmp / "bad.zip"
+        lineage_zip(z, bytes(payload))
+        self.assertEqual(lx.main([str(z), str(self.tmp / "out")]), 1)
+
+    def test_zero_operation(self) -> None:
+        parts = standard_parts()
+        parts["odm"] = b"\x55" * BS * 2
+        with zipfile.ZipFile(self.tmp / "z.zip", "w") as zf:
+            zf.writestr(zipfile.ZipInfo("payload.bin"), make_payload(parts, {"odm": lx.OP_ZERO}))
+        with zipfile.ZipFile(self.tmp / "z.zip") as zf, zf.open("payload.bin") as fh:
+            p = lx.Payload(fh)
+            p.extract("odm", self.tmp / "odm.img")
+        self.assertEqual((self.tmp / "odm.img").read_bytes(), b"\0" * BS * 2)
+
+    def test_refuses_a_non_empty_output_folder(self) -> None:
+        z = self.tmp / "l.zip"
+        lineage_zip(z, make_payload(standard_parts()))
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / "keep").write_text("x")
+        self.assertEqual(lx.main([str(z), str(out)]), 1)
+        self.assertEqual((out / "keep").read_text(), "x")
+
+
+class FirmwareCheckTests(unittest.TestCase):
+    """installer/firmware_check.sh against fake by-name block files."""
+
+    SCRIPT = ROOT / "installer/firmware_check.sh"
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.blocks = self.tmp / "by-name"
+        self.blocks.mkdir()
+        self.modem = b"\0" * 100 + b"QC_IMAGE_VERSION_STRING=MPSS.NEW-2\0" + b"\0" * 100
+        ref = ("# Low-level firmware in OnePlus/lineage_dodge/dodge:16/x/y:userdebug/k.\n"
+               "# name size sha256 version\n"
+               f"modem {len(self.modem)} {hashlib.sha256(self.modem).hexdigest()} MPSS.NEW-2\n"
+               f"xbl 4 {hashlib.sha256(b'xbl!').hexdigest()} -\n")
+        self.ref = self.tmp / "firmware-reference.txt"
+        self.ref.write_text(ref)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def run_check(self, *extra: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ, OP13_BLOCK_DIR=str(self.blocks), OP13_SLOT="_a")
+        return subprocess.run(["sh", str(self.SCRIPT), str(self.ref), *extra], env=env,
+                              capture_output=True, text=True)
+
+    def test_matching_firmware(self) -> None:
+        # Partitions are larger than the image; only the image's length counts.
+        (self.blocks / "modem_a").write_bytes(self.modem + b"\xff" * 4096)
+        (self.blocks / "xbl_a").write_bytes(b"xbl!" + b"\0" * 100)
+        r = self.run_check("--strict")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("same: 2, different: 0", r.stdout)
+
+    def test_older_firmware_warns_with_both_versions(self) -> None:
+        old = self.modem.replace(b"MPSS.NEW-2", b"MPSS.OLD-1")
+        (self.blocks / "modem_a").write_bytes(old)
+        (self.blocks / "xbl").write_bytes(b"xbl!")
+        r = self.run_check()
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("phone has MPSS.OLD-1, LineageOS was made with MPSS.NEW-2", r.stdout)
+        self.assertIn("WARNING", r.stdout)
+        self.assertEqual(self.run_check("--strict").returncode, 1)
+        self.assertEqual((self.blocks / "modem_a").read_bytes(), old)
+
+    def test_missing_partition_is_reported(self) -> None:
+        r = self.run_check()
+        self.assertIn("not present: 2", r.stdout)
+
+
+class NoFirmwareWritesTests(unittest.TestCase):
+    def test_check_script_only_reads(self) -> None:
+        text = (ROOT / "installer/firmware_check.sh").read_text()
+        for bad in ("of=", "> /dev", ">/dev/block", "--setrw", "blockdev", "flash", "mount "):
+            for line in text.splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                self.assertNotIn(bad, line)
+
+    def test_workflow_uploads_no_firmware_or_vendor_files(self) -> None:
+        text = (ROOT / ".github/workflows/live-lineage.yml").read_text()
+        self.assertNotIn("vendor_firmware", text)
+        self.assertNotIn("images/modem", text)
+        self.assertIn("firmware_partitions_written=none", text)
+
+    def test_extractor_never_keeps_firmware_images(self) -> None:
+        self.assertIn("modem", lx.VERSION_PARTITIONS)
+        self.assertNotIn("modem", lx.OS_PARTITIONS)
+        self.assertTrue(set(lx.KEEP_IMAGES) <= lx.OS_PARTITIONS)
+
+
+if __name__ == "__main__":
+    unittest.main()

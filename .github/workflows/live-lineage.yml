@@ -1,0 +1,103 @@
+name: Live boot image from the official LineageOS build
+
+# Builds a live (RAM-only) boot image whose Android-side kernel and first-stage
+# modules come from the official LineageOS build for dodge, not from the phone.
+# The low-level OnePlus firmware partitions in that build are only listed
+# (firmware-reference.txt), never extracted for writing or uploaded.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lineage_file:
+        description: "LineageOS build file name (empty = newest for dodge)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: op13-live-lineage-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live:
+    name: LineageOS parts + live template + QEMU chain test (host only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            bc bison flex make cpio kmod libelf-dev libssl-dev \
+            clang-18 lld-18 llvm-18 python3 file lz4 zstd e2fsprogs \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross autoconf automake \
+            qemu-system-arm erofs-utils
+
+      - name: Download and check the LineageOS build
+        env:
+          LINEAGE_FILE: ${{ inputs.lineage_file }}
+        run: |
+          set -euo pipefail
+          args=("$RUNNER_TEMP/lineage-zip")
+          if [ -n "$LINEAGE_FILE" ]; then args+=(--file "$LINEAGE_FILE"); fi
+          python3 scripts/lineage/fetch_lineage.py "${args[@]}" | tee "$RUNNER_TEMP/fetch.log"
+          echo "LINEAGE_ZIP=$(tail -n 1 "$RUNNER_TEMP/fetch.log")" >> "$GITHUB_ENV"
+
+      - name: Take the OS parts (firmware partitions are only listed)
+        run: |
+          python3 scripts/lineage/lineage_extract.py "$LINEAGE_ZIP" "$RUNNER_TEMP/lineage"
+          rm -f "$LINEAGE_ZIP"
+          cat "$RUNNER_TEMP/lineage/MANIFEST.txt"
+          cat "$RUNNER_TEMP/lineage/firmware-reference.txt"
+
+      - name: Build the live template (64 MiB slot for kernel + modules)
+        run: bash ci/live/build_live_template.sh
+        env:
+          SLOT_MIB: "64"
+          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
+          ARTIFACT_DIR: ${{ runner.temp }}/op13-live-artifacts
+
+      - name: QEMU chain test (stage 1, kexec, stage 2, root in RAM)
+        run: bash ci/live/qemu_smoke.sh
+        env:
+          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
+          ARTIFACT_DIR: ${{ runner.temp }}/op13-live-artifacts
+
+      - name: Put the LineageOS kernel and modules into the template (shell-only image)
+        run: |
+          set -euo pipefail
+          L="$RUNNER_TEMP/lineage"
+          A="$RUNNER_TEMP/op13-live-artifacts"
+          O="$RUNNER_TEMP/op13-live-lineage"
+          mkdir -p "$O"
+          python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \
+            --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
+            --shell-only -o "$O/op13-live-lineage-shell.img"
+          cp "$A/op13-live-template.img" "$L/firmware-reference.txt" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
+          source "$RUNNER_TEMP/lineage-zip/lineage-build.env"
+          {
+            cat "$A/BUILD_INFO.txt"
+            echo "lineage_file=$LINEAGE_FILE"
+            echo "lineage_sha256=$LINEAGE_SHA256"
+            echo "lineage_version=$LINEAGE_VERSION"
+            echo "android_kernel_release=$(cat "$L/kernel-release")"
+            echo "android_kernel_source=https://github.com/LineageOS/android_kernel_oneplus_sm8750"
+            echo "firmware_partitions_written=none"
+          } > "$O/BUILD_INFO.txt"
+          (cd "$O" && sha256sum * > SHA256SUMS)
+          ls -l "$O"
+
+      - name: Upload (fastboot boot only, never flash)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: op13-live-lineage-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/op13-live-lineage/
+          if-no-files-found: error
+          retention-days: 14

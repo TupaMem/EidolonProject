@@ -4,9 +4,9 @@
 # The template is a header-v4 boot.img for `fastboot boot` whose kernel is a
 # tiny mainline kernel (stage1.config) with a built-in initramfs: stage1/init,
 # static busybox, kexec and op13-bootconfig, the stage 2 init for the phone's
-# stock kernel, and an empty 32 MiB payload slot. On the PC,
-# scripts/live/op13_live_patch.py writes the stock kernel Image (read from
-# the user's own boot partition) and the root image checksum into that slot.
+# Android-side kernel, and an empty payload slot (SLOT_MIB, 32 MiB by default).
+# scripts/live/op13_live_patch.py then writes the LineageOS kernel Image, its
+# first-stage modules and the root image checksum into that slot.
 #
 # This bootloader ignores the ramdisk of an uploaded boot.img and uses the
 # flashed vendor_boot/init_boot ramdisks, so the stock kernel cannot be given
@@ -24,11 +24,17 @@ ARTIFACT_DIR="${ARTIFACT_DIR:?Set ARTIFACT_DIR}"
 LLVM_SUFFIX="${LLVM_SUFFIX:--18}"
 CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 JOBS="${JOBS:-$(nproc)}"
-# The stock Image goes in gzip-packed (about 37 MB raw, well under 32 MiB packed),
-# which keeps the boot image near the 44 MB of the mainline test image.
-SLOT_BYTES=$((32 * 1024 * 1024))
+# The kernel Image goes in gzip-packed (about 37 MB raw, well under 32 MiB
+# packed). Carrying LineageOS's first-stage modules as well needs more room:
+# SLOT_MIB=64 is the size the LineageOS workflow uses.
+SLOT_MIB="${SLOT_MIB:-32}"
+case "$SLOT_MIB" in ''|*[!0-9]*) echo "[!] SLOT_MIB must be a number" >&2; exit 1 ;; esac
+if [ "$SLOT_MIB" -lt 8 ] || [ "$SLOT_MIB" -gt 96 ]; then
+    echo "[!] SLOT_MIB must be between 8 and 96" >&2; exit 1
+fi
+SLOT_BYTES=$((SLOT_MIB * 1024 * 1024))
 SLOT_MAGIC="OP13LIVE-SLOT-01"
-MAX_BOOT_IMG_BYTES=$((64 * 1024 * 1024))
+MAX_BOOT_IMG_BYTES=$(((SLOT_MIB + 32) * 1024 * 1024))
 
 SRC="$WORKSPACE/linux"
 OUT="$WORKSPACE/out"

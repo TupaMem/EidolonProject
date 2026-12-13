@@ -193,13 +193,41 @@ class LiveScriptTests(unittest.TestCase):
             if line.strip().startswith("mount ") and "/dev/sd" in line:
                 self.fail(line)
 
-    def test_pull_stock_never_writes_to_the_phone(self) -> None:
-        text = (SCRIPTS / "pull_stock.sh").read_text()
-        for bad in ("fastboot", "adb push", "remount", "setprop", "dd of=", "adb reboot"):
-            for line in text.splitlines():
-                if line.lstrip().startswith("#"):
-                    continue
-                self.assertNotIn(bad, line, f"{bad} in pull_stock.sh")
+    def test_no_phone_pull_script_is_needed(self) -> None:
+        self.assertFalse((SCRIPTS / "pull_stock.sh").exists())
+        for doc in ("docs/LIVE_MODE.md", "README.md"):
+            self.assertNotIn("pull_stock.sh", (ROOT / doc).read_text(), doc)
+
+    def test_payload_modules_win_over_the_bootloader_ones(self) -> None:
+        text = (LIVE / "stage1/init").read_text()
+        self.assertLess(text.index("stock/modules.cpio.gz"), text.index("for f in /lib/modules/*"))
+
+    def test_first_stage_modules_round_trip(self) -> None:
+        if not shutil.which("cpio"):
+            self.skipTest("cpio not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / "m"
+            mods.mkdir()
+            (mods / "a.ko").write_bytes(b"A" * 100)
+            (mods / "modules.load").write_text("a.ko\n")
+            archive = patcher.modules_archive(mods)
+            payload = patcher.build_payload(fake_image(), b"X=1\n", SLOT, archive)
+            length = int(payload[16:36].decode().strip())
+            out = Path(tmp) / "o"
+            out.mkdir()
+            subprocess.run(["cpio", "-idm", "--quiet"], input=payload[128:128 + length], cwd=out, check=True)
+            unpacked = Path(tmp) / "u"
+            unpacked.mkdir()
+            subprocess.run(["cpio", "-idm", "--quiet"],
+                           input=gzip.decompress((out / "stock/modules.cpio.gz").read_bytes()), cwd=unpacked, check=True)
+            self.assertEqual((unpacked / "lib/modules/a.ko").read_bytes(), b"A" * 100)
+            self.assertEqual((unpacked / "lib/modules/modules.load").read_text(), "a.ko\n")
+
+    def test_modules_archive_needs_modules_load(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a.ko").write_bytes(b"x")
+            with self.assertRaises(patcher.PatchError):
+                patcher.modules_archive(Path(tmp))
 
 
 if __name__ == "__main__":

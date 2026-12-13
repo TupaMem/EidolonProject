@@ -8,8 +8,13 @@
 ## Goal
 
 - One package, installed from recovery in place of the Android system.
-- Keep the phone's own kernel, vendor HALs and firmware, so modem, cameras,
-  sensors and GPU keep working as the vendor ships them.
+- Take the kernel, vendor modules and vendor HALs from the official
+  LineageOS build for the OnePlus 13 (`dodge`), shipped inside the package,
+  so the result is the same on every phone whatever it had installed.
+- Leave the low-level OnePlus firmware partitions (modem, DSP, Wi-Fi/BT,
+  TrustZone, bootloaders) alone: they are already on the phone, and nothing
+  here writes them. The installer only reads them to warn when they are not
+  the firmware that LineageOS build expects.
 - Arch Linux ARM (AArch64) as the real OS on top, Halium style.
 - GPU acceleration on the Adreno 830 (Turnip on KGSL).
 
@@ -18,8 +23,11 @@ Test without touching the phone's storage: [`docs/LIVE_MODE.md`](docs/LIVE_MODE.
 
 ## Target ROM
 
-The reference base is **LineageOS 23.2** for the OnePlus 13 (`dodge`), kernel
-`0c7e7eb` (Linux 6.6), pinned in [`ci/kleaf/manifest.xml`](ci/kleaf/manifest.xml).
+The Android base is the **official LineageOS build for `dodge`** (Linux 6.6
+GKI), downloaded from LineageOS and checked against its published SHA-256
+(`scripts/lineage/fetch_lineage.py`). LineageOS for this phone expects the
+Android 16 OxygenOS firmware underneath. The kernel source used for rebuilds
+is pinned in [`ci/kleaf/manifest.xml`](ci/kleaf/manifest.xml).
 
 ## What is in the repository
 
@@ -27,8 +35,10 @@ The reference base is **LineageOS 23.2** for the OnePlus 13 (`dodge`), kernel
 
 | Path | What it is |
 | --- | --- |
-| `ci/live/`, `.github/workflows/live-boot-template.yml` | Live mode: a tiny stage-1 kernel that kexecs the phone's own stock kernel, a stage 2 that keeps everything in RAM, and a QEMU test of the whole chain. Untested on a phone. See [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md). |
-| `scripts/live/` | PC side of live mode: read-only copy from the phone, patch the template, build and serve the Arch root. |
+| `scripts/lineage/` | Download the official LineageOS build, take its OS parts (kernel, vendor_boot, dtbo, modules, vendor firmware), list its firmware partitions without extracting them. |
+| `ci/live/`, `.github/workflows/live-boot-template.yml`, `live-lineage.yml` | Live mode: a tiny stage-1 kernel that kexecs the LineageOS kernel, a stage 2 that keeps everything in RAM, and a QEMU test of the whole chain. `live-lineage.yml` builds a ready shell-only image from the LineageOS build. Untested on a phone. See [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md). |
+| `scripts/live/` | PC side of live mode: patch the template, build and serve the Arch root. |
+| `installer/firmware_check.sh` | The installer's read-only firmware check: compares the phone's firmware partitions with the ones the LineageOS build was made with and warns on a difference. |
 | `scripts/host/backup_partitions.sh` | Read-only backup of every partition except userdata, with SHA-256 and restore notes. Run it before any installation. |
 | `scripts/android_preflight.sh` | Read-only inventory of the phone: slots, bootloader/AVB state, encryption, partitions, kernel config. |
 | `scripts/arch_chroot.sh` | Arch Linux ARM in a chroot under rooted Android, for early GPU tests. No boot or partition change. Untested on a phone. |

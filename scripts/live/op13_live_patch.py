@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Put the phone's own stock kernel into the live boot template.
+"""Put a LineageOS kernel into the live boot template.
 
 The template (ci/live/build_live_template.sh) is a boot.img whose kernel has a
-built-in initramfs with an empty 32 MiB payload slot. This tool reads the
-stock boot.img that scripts/live/pull_stock.sh copied from the phone, takes
-its kernel Image, and writes it gzip-packed into that slot together with meta.env (the
-SHA-256 of the live root image). The phone is not touched; the output is only
-for `fastboot boot`, never for `fastboot flash`.
+built-in initramfs with an empty payload slot. This tool takes the kernel
+Image from a boot.img (normally images/boot.img that
+scripts/lineage/lineage_extract.py took from the official LineageOS build) and
+writes it gzip-packed into that slot together with meta.env (the SHA-256 of
+the live root image) and, with --first-stage-modules, the build's own
+first-stage modules. Nothing is read from the phone; the output is only for
+`fastboot boot`, never for `fastboot flash`.
 
 Subcommands:
   check-template TEMPLATE
   extract-kernel STOCK_BOOT -o Image
-  patch --template T --stock-boot B --root-sha256 HEX [--root-url URL] [--shell-only] -o OUT
+  patch --template T --stock-boot B --root-sha256 HEX [--root-url URL] [--shell-only]
+        [--first-stage-modules DIR] -o OUT
 """
 from __future__ import annotations
 
@@ -126,24 +129,42 @@ def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = 
     return meta.encode()
 
 
-def build_payload(image: bytes, meta: bytes, slot_size: int) -> bytes:
+def modules_archive(folder: Path) -> bytes:
+    """gzip'd newc cpio of a first-stage module folder, as lib/modules/<file>."""
+    files = sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith("."))
+    if not any(p.name == "modules.load" for p in files):
+        raise PatchError(f"{folder} has no modules.load")
+    for p in files:
+        if not re.fullmatch(r"[A-Za-z0-9._+-]+", p.name):
+            raise PatchError(f"unexpected file name in {folder}: {p.name!r}")
+    entries = [("lib", 0o040755, b""), ("lib/modules", 0o040755, b"")]
+    entries += [(f"lib/modules/{p.name}", 0o100644, p.read_bytes()) for p in files]
+    return gzip.compress(newc(entries), compresslevel=9, mtime=0)
+
+
+def build_payload(image: bytes, meta: bytes, slot_size: int, modules: bytes | None = None) -> bytes:
     packed = gzip.compress(image, compresslevel=9, mtime=0)
-    cpio = newc([("stock", 0o040755, b""), ("stock/Image.gz", 0o100644, packed),
-                 ("stock/meta.env", 0o100644, meta)])
+    entries = [("stock", 0o040755, b""), ("stock/Image.gz", 0o100644, packed),
+               ("stock/meta.env", 0o100644, meta)]
+    if modules is not None:
+        entries.append(("stock/modules.cpio.gz", 0o100644, modules))
+    cpio = newc(entries)
     if PAYLOAD_HEADER + len(cpio) > slot_size:
-        raise PatchError(f"stock kernel ({len(packed)} bytes packed) does not fit the {slot_size}-byte slot")
+        extra = f" + modules {len(modules)}" if modules is not None else ""
+        raise PatchError(f"kernel ({len(packed)} bytes packed{extra}) does not fit the {slot_size}-byte slot; "
+                         "build the template with a larger SLOT_MIB")
     head = PAYLOAD_MAGIC + str(len(cpio)).rjust(20).encode() + hashlib.sha256(cpio).hexdigest().encode()
     head += b"\0" * (PAYLOAD_HEADER - len(head))
     return head + cpio
 
 
 def patch(template: bytes, stock_boot: bytes, root_sha256: str, root_url: str,
-          shell_only: bool = False) -> tuple[bytes, str]:
+          shell_only: bool = False, modules: bytes | None = None) -> tuple[bytes, str]:
     boot_kernel(template)  # the template must itself be a sane boot.img
     image = decompress_kernel(boot_kernel(stock_boot))
     release = kernel_release(image)
     offset, size = find_slot(template)
-    payload = build_payload(image, make_meta(root_sha256, root_url, release, shell_only), size)
+    payload = build_payload(image, make_meta(root_sha256, root_url, release, shell_only), size, modules)
     out = bytearray(template)
     out[offset:offset + size] = payload + b"\0" * (size - len(payload))
     return bytes(out), release
@@ -164,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root-url", default=DEFAULT_ROOT_URL)
     p.add_argument("--shell-only", action="store_true",
                    help="stop after the USB link comes up: serial shell only, no Arch root")
+    p.add_argument("--first-stage-modules", type=Path, metavar="DIR",
+                   help="carry these first-stage modules (with modules.load) instead of the ones the "
+                        "bootloader loads from the phone's own vendor_boot; use the folder "
+                        "lineage_extract.py wrote as modules/vendor_boot")
     p.add_argument("-o", "--output", type=Path, required=True)
     args = ap.parse_args(argv)
     try:
@@ -183,12 +208,13 @@ def main(argv: list[str] | None = None) -> int:
                 args.root_sha256 = "0" * 64
             if args.output.exists():
                 raise PatchError(f"{args.output} exists; refusing to overwrite")
+            modules = modules_archive(args.first_stage_modules) if args.first_stage_modules else None
             out, release = patch(args.template.read_bytes(), args.stock_boot.read_bytes(),
-                                 args.root_sha256, args.root_url, args.shell_only)
+                                 args.root_sha256, args.root_url, args.shell_only, modules)
             tmp = args.output.with_name(args.output.name + ".tmp")
             tmp.write_bytes(out)
             os.replace(tmp, args.output)
-            print(f"[+] {args.output}: stock kernel {release}; for `fastboot boot` only, never flash it")
+            print(f"[+] {args.output}: kernel {release}; for `fastboot boot` only, never flash it")
     except (PatchError, OSError, subprocess.CalledProcessError) as exc:
         print(f"[!] {exc}", file=sys.stderr)
         return 1

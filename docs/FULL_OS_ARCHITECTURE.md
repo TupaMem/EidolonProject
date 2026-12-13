@@ -7,20 +7,58 @@
 ## Goal
 
 One package, installed from recovery in place of the Android system, that
-keeps the phone's own kernel, vendor HALs and firmware (modem, cameras,
-sensors, GPU all keep working as the vendor ships them) and runs Arch Linux
-ARM as the real operating system on top. This is the Halium approach used by
+brings its own Android base, the kernel, vendor modules and vendor HALs of
+the **official LineageOS build for `dodge`**, so modem, cameras, sensors and
+GPU work as LineageOS drives them, the same on every phone whatever it had
+installed, and runs Arch Linux ARM as the real operating system on top. This is the Halium approach used by
 UBports, Droidian and others, with Arch as the distribution.
 
 ## What stays from Android, what goes
 
-| Kept, untouched | Kept, changed | Replaced | Erased |
+| On the phone, never written | Written from the package (LineageOS build) | Replaced | Erased |
 | --- | --- | --- | --- |
-| All bootloader and firmware partitions (xbl, abl, tz, modem, …), `vendor_boot`, `dtbo`, `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`, `persist`, `modemst*`/`fsg` | `boot` (or `init_boot`): our initramfs, and maybe a rebuilt kernel (**Decision 3**) | `system`: a minimal Halium system image, run in a container | `userdata`: formatted for the Arch root (**Decision 1**), so every Android app and file is gone |
+| Low-level firmware partitions: `xbl`, `xbl_config`, `abl`, `tz`, `hyp`, `aop`, `devcfg`, `modem`, `dsp`, `bluetooth`, `keymaster`, … (every name in `firmware-reference.txt`), and the calibration data `persist`, `modemst1/2`, `fsg` | `vendor_boot`, `dtbo`, `vbmeta`, and in `super`: `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`; `boot`/`init_boot` with the LineageOS kernel (or our rebuild of it, **Decision 3**) and our initramfs | `system`: a minimal Halium system image, run in a container | `userdata`: formatted for the Arch root (**Decision 1**), so every Android app and file is gone |
 
-Vendor partitions are never written; they are mounted read-only from
-`super`. The modem calibration (`modemst1/2`, `fsg`, `persist`) is never
-touched, which is why the backup step below still saves it first.
+The OS parts come from the LineageOS ZIP bundled in the package (taken out
+by `scripts/lineage/lineage_extract.py`), never from what the phone had. The
+official LineageOS ZIP for dodge does carry firmware images too
+(`ships_fw: true` in the LineageOS wiki data); this package leaves them out
+and writes none of those partitions.
+
+### What still comes from the phone, and why
+
+- **The boot chain** (`xbl`, `abl`, `tz`, `hyp`, …). It is signed by
+  Qualcomm and OnePlus, runs before any kernel, and enforces anti-rollback.
+  Nothing can replace it; writing an older one can hard-brick the phone.
+- **Remote-processor firmware** (`modem`, `dsp`, `bluetooth`, Wi-Fi). The
+  modem, audio DSP, sensors DSP and radios are separate processors that load
+  signed firmware from these partitions. The LineageOS kernel and vendor
+  HALs talk to that firmware, so it must be new enough for them: LineageOS
+  for dodge expects the Android 16 OxygenOS firmware.
+- **Calibration** (`persist`, `modemst1/2`, `fsg`). Unique to each phone
+  (IMEI, radio calibration, sensor data). Losing it cannot be undone.
+
+So the package is universal in what it installs, and the phone's firmware
+only has to be recent enough. `installer/firmware_check.sh` reads (never
+writes) each firmware partition the LineageOS build lists, compares its
+SHA-256 with `firmware-reference.txt`, shows both version strings where
+they differ, and warns. Updating firmware stays the official way
+(an OxygenOS update, or LineageOS's own firmware steps).
+
+### The fully independent alternative (parked)
+
+The mainline 7.x path (`ci/mainline/`, [`MAINLINE_RAM_BOOT.md`](MAINLINE_RAM_BOOT.md))
+uses no Android part at all: a mainline kernel with its own device tree,
+systemd and ordinary Arch packages.
+
+- Gains: no Android layer or Halium container, systemd works, kernel updates
+  like any Arch machine, open GPU driver (upstream `drm/msm` + freedreno).
+- Costs today: no modem, cameras or sensors, and SM8750 support upstream is
+  still early (display, USB, GPU on A830 in progress).
+- It still runs on the phone's boot chain and still loads the same signed
+  remote-processor firmware for anything beyond the CPU. On a Qualcomm phone
+  no path is free of the phone's firmware; the difference is only in how
+  much of Android sits on top of it.
 
 ## Boot flow after installation
 
@@ -68,14 +106,14 @@ wants to avoid.
    and makes the way back longer.
 2. **Halium system source.** Recommended first: the LuneOS Halium 16 GSI
    (webOS-ports), already used with a vendor kernel on the CMF Phone 1 by
-   cmf-phone1-arch. Later, our own minimal system built from LineageOS 23.2
-   to match the vendor exactly.
-3. **Kernel.** The stock kernel lacks options systemd needs (`FHANDLE`,
+   cmf-phone1-arch. Later, our own minimal system built from the same
+   LineageOS release to match the vendor exactly.
+3. **Kernel.** The official LineageOS kernel lacks options systemd needs (`FHANDLE`,
    `DEVTMPFS`, `AUTOFS`, `USER_NS`, `PID_NS`, `SYSVIPC`, `POSIX_MQUEUE`).
    Recommended: the LineageOS 6.6 kernel rebuilt from the same source with
    those options (`ci/linux/` already builds it) plus the vendor modules
    rebuilt with it, which is what every Halium port does. The other choice
-   is the stock kernel unchanged with a non-systemd init (OpenRC or
+   is the LineageOS kernel unchanged with a non-systemd init (OpenRC or
    busybox); Arch is built around systemd, so that costs more later.
 4. **Test device.** Live mode is zero-write. The installer is not, so its
    first run belongs on a phone you can wipe.
@@ -86,7 +124,12 @@ A recovery-flashable ZIP for LineageOS recovery (`adb sideload`):
 
 ```
 META-INF/com/google/android/update-binary   shell installer
-op13/boot.img or init_boot.img              kernel + our initramfs
+op13/lineage/                               OS parts of one LineageOS build:
+                                            boot, init_boot, vendor_boot, dtbo,
+                                            vbmeta, vendor, odm, vendor_dlkm,
+                                            system_dlkm, MANIFEST.txt
+op13/firmware-reference.txt                 that build's firmware list (read-only check)
+op13/firmware_check.sh                      installer/firmware_check.sh
 op13/halium-system.img                      the Halium system (Decision 2)
 op13/arch-rootfs.tar.zst                    Arch root with lxc-android, libhybris, …
 op13/SHA256SUMS
@@ -99,14 +142,21 @@ Installer steps, each one checked before the next:
 2. Refuse unless the `MANIFEST.txt` of a backup made by
    `scripts/host/backup_partitions.sh` was pushed to recovery's `/tmp` first
    and names this phone's serial (the backup itself stays on the PC).
-3. Write only `boot` (or `init_boot`) of the active slot.
-4. Format `userdata` ext4, unpack the Arch root, put the Halium image in it.
-5. Leave every other partition alone.
+3. Run `firmware_check.sh` (read-only). On a difference, show the warning
+   and ask whether to go on; the firmware is never changed.
+4. Write only the partitions in the middle column of the table above, from
+   `op13/lineage/`, to the active slot. The write list is fixed in the
+   installer; every name in `firmware-reference.txt` is refused even if a
+   later edit adds it. The logical ones in `super` need `fastbootd` or
+   `lptools`; which one is settled when the installer is built.
+5. Format `userdata` ext4, unpack the Arch root, put the Halium image in it.
 
 ### Way back to stock
 
-1. Restore `boot`/`init_boot` from the backup (`fastboot flash boot_X …`), or
-   flash the official LineageOS 23.2 ZIP from recovery.
+1. Flash the official LineageOS ZIP for dodge from recovery, or restore the
+   OS partitions from the backup (`fastboot flash boot_X …`). The
+   LineageOS ZIP also writes its own firmware images; that is its normal
+   install, and your choice.
 2. Format data in recovery (Factory reset → Format data). Android starts
    fresh; the old data is gone since installation.
 

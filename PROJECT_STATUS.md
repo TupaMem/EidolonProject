@@ -12,18 +12,21 @@ the slot-B kernel without editing `gki_defconfig`.
 ## Summary
 
 Direction since 2026-12-13: a full OS installed from recovery in place of the
-Android system, on the phone's own kernel, vendor HALs and firmware, with Arch
-Linux ARM on top (`docs/FULL_OS_ARCHITECTURE.md`). Tested first in live mode,
+Android system, with the kernel, vendor modules and vendor HALs of the
+official LineageOS build for dodge shipped in the package (not taken from the
+phone) and Arch Linux ARM on top. The low-level OnePlus firmware partitions
+stay on the phone and are never written (`docs/FULL_OS_ARCHITECTURE.md`). Tested first in live mode,
 which writes nothing (`docs/LIVE_MODE.md`). Dual boot on slot B and the
 mainline 7.x image are parked.
 
 | Area | State |
 | --- | --- |
-| Target ROM | LineageOS 23.2, kernel `0c7e7eb` (Linux 6.6.144), pinned in `ci/kleaf/manifest.xml`. |
-| Live mode (current) | `ci/live/` builds `op13-live-template.img` in Actions (`live-boot-template.yml`). The whole chain (stage 1, kexec, stage 2, root image over the network, RAM overlay) passes in QEMU with a stand-in kernel, locally and in CI (run `49082091074`). Not run on a phone. |
+| Android base | The official LineageOS build for dodge, downloaded by `scripts/lineage/fetch_lineage.py` (SHA-256 checked) and split by `scripts/lineage/lineage_extract.py` into OS parts and a firmware list. Needs the Android 16 OxygenOS firmware on the phone. Kernel source for rebuilds pinned in `ci/kleaf/manifest.xml`. |
+| Live mode (current) | `ci/live/` builds `op13-live-template.img` in Actions (`live-boot-template.yml`); `live-lineage.yml` also puts the LineageOS kernel and first-stage modules in it (`op13-live-lineage-shell.img`). No copy from the phone; the device tree and bootconfig still come from the bootloader at boot. The whole chain passes in QEMU with a stand-in kernel, locally and in CI (run `49082091074`). Not run on a phone. |
+| Firmware check | `installer/firmware_check.sh`: read-only comparison of the phone's firmware partitions with the LineageOS build's list, with version strings; warns, never writes. Host-tested only. |
 | Full OS installer | Designed (`docs/FULL_OS_ARCHITECTURE.md`); four decisions are open, all the owner's. Not built; it comes after live mode works on the phone. |
 | Backup | `scripts/host/backup_partitions.sh`: read-only, every partition except userdata, SHA-256 checked. Not run on a phone. |
-| Kernel for the full OS | The stock kernel lacks options systemd needs. `ci/linux/` builds the LineageOS 6.6 kernel with them (run `49053649455`); its vendor modules are not rebuilt yet. |
+| Kernel for the full OS | The official LineageOS kernel lacks options systemd needs. `ci/linux/` builds the LineageOS 6.6 kernel with them (run `49053649455`); its vendor modules are not rebuilt yet. |
 | Arch rootfs | `scripts/live/make_live_rootfs.sh` (erofs, for live mode) and `scripts/arch_chroot.sh` (chroot under Android). Neither run on a phone. |
 | GPU | Planned: Turnip on KGSL with the community gen8 patches (Banners-Turnip A8xx Linux builds). Not tested. |
 | Phone tests | None. |
