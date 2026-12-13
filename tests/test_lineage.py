@@ -79,7 +79,8 @@ def make_payload(parts: dict[str, bytes], op_types: dict[str, int] | None = None
 def fake_kernel() -> bytes:
     head = bytearray(64)
     head[56:60] = b"ARM\x64"
-    return bytes(head) + b"Linux version 6.6.99-android16-lineage (x) " + b"\0" * 4096
+    cfg = gzip.compress(b"CONFIG_IKCONFIG=y\n# CONFIG_PID_NS is not set\n", mtime=0)
+    return bytes(head) + b"Linux version 6.6.99-android16-lineage (x) " + b"IKCFG_ST" + cfg + b"IKCFG_ED" + b"\0" * 4096
 
 
 def boot_img(kernel: bytes) -> bytes:
@@ -148,6 +149,7 @@ class PayloadTests(unittest.TestCase):
         out = self.tmp / "out"
         self.assertEqual(lx.main([str(z), str(out)]), 0)
         self.assertEqual((out / "kernel-release").read_text().strip(), "6.6.99-android16-lineage")
+        self.assertIn("# CONFIG_PID_NS is not set", (out / "kernel.config").read_text())
         self.assertTrue((out / "images/boot.img").read_bytes().startswith(b"ANDROID!"))
         self.assertTrue((out / "images/dtbo.img").read_bytes().startswith(b"DTBO"))
         self.assertEqual((out / "modules/vendor_boot/a.ko").read_bytes(), b"A" * 300)

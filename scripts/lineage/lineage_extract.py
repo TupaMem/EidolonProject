@@ -347,6 +347,20 @@ def copy_modules(tree: Path, dest: Path) -> int:
     return n
 
 
+def ikconfig(image: bytes) -> str | None:
+    """The kernel's own .config, when it was built with CONFIG_IKCONFIG."""
+    import gzip
+    start = image.find(b"IKCFG_ST")
+    if start < 0:
+        return None
+    end = image.find(b"IKCFG_ED", start)
+    blob = image[start + 8:end if end > 0 else None]
+    try:
+        return gzip.decompress(blob).decode("utf-8", "replace")
+    except (OSError, EOFError):
+        return None
+
+
 def version_string(path: Path) -> str:
     """First QC_IMAGE_VERSION_STRING in a firmware image, or '-'."""
     tail = b""
@@ -428,6 +442,10 @@ def run(zip_path: Path, out: Path, modem_files: bool) -> None:
     image = livepatch.decompress_kernel(livepatch.boot_kernel((images / "boot.img").read_bytes()))
     release = livepatch.kernel_release(image)
     (out / "kernel-release").write_text(release + "\n")
+    config = ikconfig(image)
+    if config:
+        (out / "kernel.config").write_text(config)
+        print("[+] kernel.config (from the kernel's built-in config)")
 
     n = first_stage_modules((images / "vendor_boot.img").read_bytes(), out / "modules/vendor_boot")
     print(f"[+] vendor_boot first-stage modules: {n}")
