@@ -52,6 +52,7 @@ Full procedure: [`docs/KLEAF_ACTIONS_BUILD.md`](docs/KLEAF_ACTIONS_BUILD.md).
 | `49086205538` | Failed (commit `151ca33`, `live-lineage.yml`): download of `lineage-24.0-20261208-nightly-dodge-signed.zip` and its SHA-256 check passed; the device check read post-build, which LineageOS fills with OnePlus's own fingerprint. Fixed in `39c5297`. |
 | `49086464317` | Failed (commit `39c5297`): `pre-device` holds OnePlus's names `OP5D0DL1,OP5D55L1`, not `dodge`. Fixed in `0f2bf81`. |
 | [`49086889666`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/49086889666) | **Passed** (commit `0f2bf81`, `live-lineage.yml`). From `lineage-24.0-20261208`: kernel `6.6.144-4k-g01ee97578159`, 399 first-stage, 498 vendor_dlkm and 95 system_dlkm modules, vendor `/firmware`; 30 firmware partitions listed, none extracted for writing. `op13-live-lineage-shell.img` 81,653,760 bytes (64 MiB slot; the boot partition is 96 MiB). QEMU chain test passed. Not run on a phone. |
+| [`49087901780`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/49087901780) | **Passed** (commit `7bf64e7`). Same build; `firmware-reference.txt` now carries Qualcomm's version strings (for example xbl `BOOT.MXF.2.5.1-00265-PAKALA-1.104700.25`, tz `TZ.XF.5.29-00450-PAKALA-1.104700.16`). Artifact `op13-live-lineage-4-1`. Not run on a phone. |
 
 Artifacts expire after 14 days and are not releases. None is flashable.
 
