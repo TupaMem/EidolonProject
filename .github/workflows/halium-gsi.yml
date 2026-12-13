@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       gsi_tag:
-        description: "Release tag in webOS-ports/halium-images (empty: newest release with a halium_arm64 image)"
+        description: "Another release tag in webOS-ports/halium-images (empty: the one in ci/halium/pins.env)"
         required: false
         default: ""
 
@@ -26,49 +26,38 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            python3 erofs-utils e2fsprogs android-sdk-libsparse-utils unzip xz-utils zstd lz4 file
+            python3 erofs-utils e2fsprogs android-sdk-libsparse-utils unzip bzip2 file
 
-      - name: Find and download the GSI (it is not uploaded again)
+      - name: Download the pinned GSI (it is not uploaded again)
         env:
           GH_TOKEN: ${{ github.token }}
-          GSI_TAG: ${{ inputs.gsi_tag }}
+          GSI_TAG_INPUT: ${{ inputs.gsi_tag }}
         run: |
           set -euo pipefail
-          repo=webOS-ports/halium-images
-          gh release list -R "$repo" --limit 15
-          tag="$GSI_TAG"
-          if [ -z "$tag" ]; then
-            for t in $(gh release list -R "$repo" --limit 30 --json tagName --jq '.[].tagName'); do
-              if gh release view "$t" -R "$repo" --json assets --jq '.assets[].name' | grep -q 'halium_arm64'; then
-                tag="$t"; break
-              fi
-            done
+          source ci/halium/pins.env
+          if [ -n "$GSI_TAG_INPUT" ]; then
+            # Another release: take its halium_arm64 Android 16 asset and report its hash.
+            GSI_TAG="$GSI_TAG_INPUT"
+            GSI_ASSET="$(gh release view "$GSI_TAG" -R "$GSI_REPO" --json assets --jq '.assets[].name' \
+              | grep -E 'halium-luneos-16\.[0-9]+-.*-halium_arm64\.tar\.bz2$' | head -n 1)"
+            GSI_SHA256=""
           fi
-          [ -n "$tag" ] || { echo "[!] no release with a halium_arm64 image" >&2; exit 1; }
-          echo "[*] release $tag"
-          gh release view "$tag" -R "$repo" --json assets --jq '.assets[] | "\(.name) \(.size)"'
-          asset="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' | grep 'halium_arm64' | grep -v -E '\.(sha|md5|asc|sig)' | head -n 1)"
           mkdir -p "$RUNNER_TEMP/gsi"
-          gh release download "$tag" -R "$repo" -p "$asset" -D "$RUNNER_TEMP/gsi"
-          f="$RUNNER_TEMP/gsi/$asset"
-          echo "[+] $asset sha256 $(sha256sum "$f" | cut -d' ' -f1)"
-          file "$f"
+          gh release download "$GSI_TAG" -R "$GSI_REPO" -p "$GSI_ASSET" -D "$RUNNER_TEMP/gsi"
+          f="$RUNNER_TEMP/gsi/$GSI_ASSET"
+          got="$(sha256sum "$f" | cut -d' ' -f1)"
+          echo "[+] $GSI_ASSET sha256 $got"
+          if [ -n "$GSI_SHA256" ] && [ "$got" != "$GSI_SHA256" ]; then
+            echo "[!] checksum differs from ci/halium/pins.env" >&2; exit 1
+          fi
           cd "$RUNNER_TEMP/gsi"
-          case "$asset" in
-            *.zip) unzip -q "$asset" ;;
-            *.tar.gz|*.tgz) tar -xzf "$asset" ;;
-            *.tar.xz) tar -xJf "$asset" ;;
-            *.tar.zst) tar --zstd -xf "$asset" ;;
-            *.img.xz) xz -dk "$asset" ;;
-            *.img.zst) zstd -dk "$asset" ;;
-            *.img) ;;
-            *) echo "[!] unknown archive: $asset" >&2; exit 1 ;;
-          esac
+          tar -xjf "$GSI_ASSET"
+          rm -f "$GSI_ASSET"
           find . -type f -printf '%s %p\n' | sort -k2 | head -n 50
           img="$(find . -type f -name 'system*.img' | head -n 1)"
-          [ -n "$img" ] || { echo "[!] no system image in $asset" >&2; exit 1; }
+          [ -n "$img" ] || { echo "[!] no system image in $GSI_ASSET" >&2; exit 1; }
           echo "GSI_IMG=$RUNNER_TEMP/gsi/${img#./}" >> "$GITHUB_ENV"
-          echo "GSI_TAG_USED=$tag" >> "$GITHUB_ENV"
+          echo "GSI_TAG_USED=$GSI_TAG $GSI_ASSET $got" >> "$GITHUB_ENV"
 
       - name: LineageOS vendor facts
         run: |
