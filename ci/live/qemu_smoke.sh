@@ -85,13 +85,14 @@ python3 -m http.server --bind 127.0.0.1 --directory "$Q/www" "$HTTP_PORT" >"$Q/h
 HTTP_PID=$!
 LOG="$Q/qemu.log"
 : > "$LOG"
+# romfile=: no PXE option ROM, so the ipxe package is not needed.
 # its=off: the GICv3 ITS of QEMU virt does not survive kexec here; the phone
 # is a separate question (see docs/LIVE_MODE.md).
 qemu-system-aarch64 -M virt,gic-version=3,its=off -cpu max -smp 2 -m 2048 -nographic -no-reboot \
     -kernel "$Q/live-kernel.Image" -initrd "$Q/abl-ramdisk.cpio" \
     -append "console=ttyAMA0 bootconfig op13.qemu" \
     -netdev user,id=n0,net=172.16.42.0/24,host=172.16.42.2 \
-    -device virtio-net-pci,netdev=n0 >"$LOG" 2>&1 &
+    -device virtio-net-pci,netdev=n0,romfile= >"$LOG" 2>&1 &
 QEMU_PID=$!
 cleanup() { kill "$QEMU_PID" "$HTTP_PID" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -107,7 +108,12 @@ sleep 2
 cleanup
 cp "$LOG" "$ARTIFACT_DIR/qemu-smoke.log"
 
-fail() { echo "[!] $*" >&2; grep -n "op13-live\|Kernel panic" "$LOG" >&2 || true; exit 1; }
+fail() {
+    echo "[!] $*" >&2
+    echo "---- last lines of the QEMU log ----" >&2
+    tail -n 60 "$LOG" >&2 || true
+    exit 1
+}
 [ "$result" = reached ] || fail "the chain did not reach the test root ($result)"
 grep -q "op13-live stage1: payload ok" "$LOG" || fail "stage 1 did not accept the payload"
 grep -q "op13-live stage1: bootconfig carried over" "$LOG" || fail "bootconfig was not carried over"
