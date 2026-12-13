@@ -317,3 +317,27 @@ class NoFirmwareWritesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VendorInfoTests(unittest.TestCase):
+    def test_props_and_vintf_hals(self) -> None:
+        le = lx
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp) / "vendor"
+            (tree / "etc/vintf/manifest").mkdir(parents=True)
+            (tree / "build.prop").write_text(
+                "ro.board.api_level=202504\nro.vendor.build.version.sdk=36\nro.other=1\n# c\n")
+            (tree / "etc/vintf/manifest.xml").write_text(
+                '<manifest version="8.0" type="device">'
+                '<hal format="aidl"><name>android.hardware.power</name><version>5</version>'
+                '<fqname>IPower/default</fqname></hal>'
+                '<hal format="hidl"><name>vendor.qti.hardware.x</name><transport>hwbinder</transport>'
+                '<version>1.0</version><interface><name>IX</name><instance>default</instance></interface></hal>'
+                '</manifest>')
+            (tree / "etc/vintf/manifest/bad.xml").write_text("<manifest")
+            self.assertEqual(le.read_props(tree / "build.prop", le.VENDOR_PROP_KEYS),
+                             ["ro.board.api_level=202504", "ro.vendor.build.version.sdk=36"])
+            self.assertEqual(le.vintf_hals(tree), [
+                "aidl android.hardware.power IPower/default",
+                "hidl vendor.qti.hardware.x 1.0 IX/default",
+            ])

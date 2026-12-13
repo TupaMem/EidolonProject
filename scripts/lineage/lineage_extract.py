@@ -329,6 +329,53 @@ def unpack_fs(img: Path, dest: Path) -> None:
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+VENDOR_PROP_KEYS = (
+    "ro.board.api_level", "ro.board.first_api_level", "ro.vendor.api_level",
+    "ro.vendor.build.version.sdk", "ro.vendor.build.version.release",
+    "ro.vendor.build.fingerprint", "ro.vndk.version", "ro.product.vendor.device",
+    "ro.vendor.build.security_patch",
+)
+
+
+def read_props(path: Path, keys: tuple[str, ...]) -> list[str]:
+    found = {}
+    if path.is_file():
+        for line in path.read_text(errors="replace").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() in keys:
+                found[key.strip()] = value.strip()
+    return [f"{k}={found[k]}" for k in keys if k in found]
+
+
+def vintf_hals(tree: Path) -> list[str]:
+    """HALs a vendor tree declares in its VINTF manifests: "format name version instance"."""
+    import xml.etree.ElementTree as ET
+    hals: set[str] = set()
+    folder = tree / "etc/vintf"
+    files = sorted(folder.glob("manifest*.xml")) + sorted((folder / "manifest").glob("*.xml"))
+    for xml in files:
+        try:
+            root = ET.parse(xml).getroot()
+        except ET.ParseError:
+            continue
+        for hal in root.iter("hal"):
+            fmt = hal.get("format", "hidl")
+            name = (hal.findtext("name") or "").strip()
+            versions = [v.text.strip() for v in hal.findall("version") if v.text] or ["-"]
+            for fq in hal.findall("fqname"):
+                if fq.text:
+                    hals.add(f"{fmt} {name} {fq.text.strip()}")
+            for iface in hal.findall("interface"):
+                iname = (iface.findtext("name") or "").strip()
+                for inst in iface.findall("instance"):
+                    for v in versions:
+                        hals.add(f"{fmt} {name} {v} {iname}/{(inst.text or '').strip()}")
+            if not hal.findall("fqname") and not hal.findall("interface"):
+                for v in versions:
+                    hals.add(f"{fmt} {name} {v}")
+    return sorted(hals)
+
+
 def copy_modules(tree: Path, dest: Path) -> int:
     loads = sorted(tree.rglob("modules.load"))
     if not loads:
@@ -456,6 +503,12 @@ def run(zip_path: Path, out: Path, modem_files: bool) -> None:
                 print(f"[+] {part} modules: {copy_modules(Path(tmp) / part, out / 'modules' / part)}")
         if (images / "vendor.img").exists():
             unpack_fs(images / "vendor.img", Path(tmp) / "vendor")
+            props = read_props(Path(tmp) / "vendor/build.prop", VENDOR_PROP_KEYS)
+            (out / "vendor-props.txt").write_text("\n".join(props) + "\n")
+            hals = vintf_hals(Path(tmp) / "vendor")
+            (out / "vendor-hals.txt").write_text("\n".join(hals) + "\n")
+            print(f"[+] vendor props: {', '.join(props) or 'none found'}")
+            print(f"[+] vendor VINTF HALs: {len(hals)}")
             if (Path(tmp) / "vendor/firmware").is_dir():
                 shutil.copytree(Path(tmp) / "vendor/firmware", out / "firmware/vendor_firmware", symlinks=True)
                 print("[+] vendor /firmware copied")

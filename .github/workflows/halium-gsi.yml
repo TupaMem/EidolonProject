@@ -1,0 +1,100 @@
+name: Halium GSI check against the LineageOS vendor
+
+on:
+  workflow_dispatch:
+    inputs:
+      gsi_tag:
+        description: "Release tag in webOS-ports/halium-images (empty: newest release with a halium_arm64 image)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  gsi:
+    name: LuneOS Halium GSI vs LineageOS 24.0 vendor (files only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            python3 erofs-utils e2fsprogs android-sdk-libsparse-utils unzip xz-utils zstd lz4 file
+
+      - name: Find and download the GSI (it is not uploaded again)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GSI_TAG: ${{ inputs.gsi_tag }}
+        run: |
+          set -euo pipefail
+          repo=webOS-ports/halium-images
+          gh release list -R "$repo" --limit 15
+          tag="$GSI_TAG"
+          if [ -z "$tag" ]; then
+            for t in $(gh release list -R "$repo" --limit 30 --json tagName --jq '.[].tagName'); do
+              if gh release view "$t" -R "$repo" --json assets --jq '.assets[].name' | grep -q 'halium_arm64'; then
+                tag="$t"; break
+              fi
+            done
+          fi
+          [ -n "$tag" ] || { echo "[!] no release with a halium_arm64 image" >&2; exit 1; }
+          echo "[*] release $tag"
+          gh release view "$tag" -R "$repo" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+          asset="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' | grep 'halium_arm64' | grep -v -E '\.(sha|md5|asc|sig)' | head -n 1)"
+          mkdir -p "$RUNNER_TEMP/gsi"
+          gh release download "$tag" -R "$repo" -p "$asset" -D "$RUNNER_TEMP/gsi"
+          f="$RUNNER_TEMP/gsi/$asset"
+          echo "[+] $asset sha256 $(sha256sum "$f" | cut -d' ' -f1)"
+          file "$f"
+          cd "$RUNNER_TEMP/gsi"
+          case "$asset" in
+            *.zip) unzip -q "$asset" ;;
+            *.tar.gz|*.tgz) tar -xzf "$asset" ;;
+            *.tar.xz) tar -xJf "$asset" ;;
+            *.tar.zst) tar --zstd -xf "$asset" ;;
+            *.img.xz) xz -dk "$asset" ;;
+            *.img.zst) zstd -dk "$asset" ;;
+            *.img) ;;
+            *) echo "[!] unknown archive: $asset" >&2; exit 1 ;;
+          esac
+          find . -type f -printf '%s %p\n' | sort -k2 | head -n 50
+          img="$(find . -type f -name 'system*.img' | head -n 1)"
+          [ -n "$img" ] || { echo "[!] no system image in $asset" >&2; exit 1; }
+          echo "GSI_IMG=$RUNNER_TEMP/gsi/${img#./}" >> "$GITHUB_ENV"
+          echo "GSI_TAG_USED=$tag" >> "$GITHUB_ENV"
+
+      - name: LineageOS vendor facts
+        run: |
+          set -euo pipefail
+          source ci/linux/pins-lineage-24.0.env
+          python3 scripts/lineage/fetch_lineage.py "$RUNNER_TEMP/lineage-zip" --file "$LINEAGE_BUILD_FILE" \
+            | tee "$RUNNER_TEMP/fetch.log"
+          zip="$(tail -n 1 "$RUNNER_TEMP/fetch.log")"
+          python3 scripts/lineage/lineage_extract.py "$zip" "$RUNNER_TEMP/lineage"
+          rm -f "$zip"
+          cat "$RUNNER_TEMP/lineage/vendor-props.txt"
+          wc -l "$RUNNER_TEMP/lineage/vendor-hals.txt"
+
+      - name: Compare
+        run: |
+          mkdir -p "$RUNNER_TEMP/report"
+          cp "$RUNNER_TEMP/lineage/vendor-props.txt" "$RUNNER_TEMP/lineage/vendor-hals.txt" "$RUNNER_TEMP/report/"
+          echo "gsi_release=$GSI_TAG_USED" > "$RUNNER_TEMP/report/BUILD_INFO.txt"
+          python3 ci/halium/inspect_gsi.py "$GSI_IMG" "$RUNNER_TEMP/lineage/vendor-props.txt" \
+            --report "$RUNNER_TEMP/report/gsi-check.txt"
+
+      - name: Upload report (no images)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: halium-gsi-check-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: warn
+          retention-days: 14
