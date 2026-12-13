@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Put the phone's own stock kernel into the live boot template.
+
+The template (ci/live/build_live_template.sh) is a boot.img whose kernel has a
+built-in initramfs with an empty 32 MiB payload slot. This tool reads the
+stock boot.img that scripts/live/pull_stock.sh copied from the phone, takes
+its kernel Image, and writes it gzip-packed into that slot together with meta.env (the
+SHA-256 of the live root image). The phone is not touched; the output is only
+for `fastboot boot`, never for `fastboot flash`.
+
+Subcommands:
+  check-template TEMPLATE
+  extract-kernel STOCK_BOOT -o Image
+  patch --template T --stock-boot B --root-sha256 HEX [--root-url URL] [--shell-only] -o OUT
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+BOOT_MAGIC = b"ANDROID!"
+SLOT_MAGIC = b"OP13LIVE-SLOT-01"
+PAYLOAD_MAGIC = b"OP13LIVEPAYLOAD1"
+PAYLOAD_HEADER = 128
+ARM64_MAGIC = b"ARM\x64"
+ROOT_URL_RE = re.compile(r"http://172\.16\.42\.2:[0-9]+/[A-Za-z0-9:/._-]*")
+DEFAULT_ROOT_URL = "http://172.16.42.2:8000/op13-live-root.erofs"
+
+
+class PatchError(Exception):
+    pass
+
+
+def _align(n: int, a: int) -> int:
+    return (n + a - 1) // a * a
+
+
+def boot_kernel(data: bytes) -> bytes:
+    """Return the kernel section of a header v3/v4 boot.img."""
+    if data[:8] != BOOT_MAGIC:
+        raise PatchError("not an Android boot image (no ANDROID! magic)")
+    kernel_size, ramdisk_size, _os_version, header_size = struct.unpack_from("<4I", data, 8)
+    header_version = struct.unpack_from("<I", data, 40)[0]
+    if header_version not in (3, 4):
+        raise PatchError(f"boot image header v{header_version}; only v3 and v4 are supported "
+                         "(the OnePlus 13 ships v4)")
+    page = 4096
+    if header_size > page or kernel_size == 0:
+        raise PatchError("boot image header is inconsistent")
+    start = page
+    end = start + kernel_size
+    if end > len(data) or _align(end, page) + ramdisk_size > len(data):
+        raise PatchError("boot image is shorter than its header says")
+    return data[start:end]
+
+
+def decompress_kernel(blob: bytes) -> bytes:
+    if blob[:2] == b"\x1f\x8b":
+        blob = gzip.decompress(blob)
+    elif blob[:4] in (b"\x02\x21\x4c\x18", b"\x04\x22\x4d\x18"):
+        lz4 = shutil.which("lz4")
+        if not lz4:
+            raise PatchError("stock kernel is lz4-compressed; install the lz4 tool")
+        blob = subprocess.run([lz4, "-dc"], input=blob, stdout=subprocess.PIPE, check=True).stdout
+    if len(blob) < 64 or blob[56:60] != ARM64_MAGIC:
+        raise PatchError("stock kernel is not an arm64 Image")
+    return blob
+
+
+def kernel_release(image: bytes) -> str:
+    m = re.search(rb"Linux version (\S+)", image)
+    return m.group(1).decode("ascii", "replace") if m else "unknown"
+
+
+def find_slot(img: bytes) -> tuple[int, int]:
+    first = img.find(SLOT_MAGIC)
+    if first < 0:
+        raise PatchError("no empty payload slot: wrong file, or the template was already patched")
+    if img.find(SLOT_MAGIC, first + 1) >= 0:
+        raise PatchError("payload slot marker occurs more than once")
+    size_field = img[first + 16:first + 36].decode("ascii", "replace").strip()
+    if not size_field.isdigit():
+        raise PatchError("payload slot has no size field")
+    size = int(size_field)
+    if size < PAYLOAD_HEADER or first + size > len(img):
+        raise PatchError("payload slot runs past the end of the image")
+    if any(img[first + 36:first + size]):
+        raise PatchError("payload slot is not empty")
+    return first, size
+
+
+def newc(entries: list[tuple[str, int, bytes]]) -> bytes:
+    """Minimal newc cpio writer: (name, mode, data); directories have data b''."""
+    out = bytearray()
+    ino = 1
+    for name, mode, data in entries + [("TRAILER!!!", 0, b"")]:
+        nb = name.encode() + b"\0"
+        hdr = "070701" + "".join(f"{v:08X}" for v in (
+            ino, mode, 0, 0, 2 if mode & 0o040000 else 1, 0, len(data), 0, 0, 0, 0, len(nb), 0))
+        out += hdr.encode() + nb
+        out += b"\0" * (_align(len(out), 4) - len(out))
+        out += data
+        out += b"\0" * (_align(len(out), 4) - len(out))
+        ino += 1
+    return bytes(out)
+
+
+def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = False) -> bytes:
+    if not re.fullmatch(r"[0-9a-f]{64}", root_sha256):
+        raise PatchError("--root-sha256 must be 64 lowercase hex digits")
+    if not ROOT_URL_RE.fullmatch(root_url):
+        raise PatchError("--root-url must be http://172.16.42.2:PORT/path (the PC end of the USB link)")
+    if not re.fullmatch(r"[A-Za-z0-9._+-]+", release):
+        release = "unknown"
+    meta = f"ROOT_SHA256={root_sha256}\nROOT_URL={root_url}\nSTOCK_RELEASE={release}\n"
+    if shell_only:
+        meta += "SHELL_ONLY=1\n"
+    return meta.encode()
+
+
+def build_payload(image: bytes, meta: bytes, slot_size: int) -> bytes:
+    packed = gzip.compress(image, compresslevel=9, mtime=0)
+    cpio = newc([("stock", 0o040755, b""), ("stock/Image.gz", 0o100644, packed),
+                 ("stock/meta.env", 0o100644, meta)])
+    if PAYLOAD_HEADER + len(cpio) > slot_size:
+        raise PatchError(f"stock kernel ({len(packed)} bytes packed) does not fit the {slot_size}-byte slot")
+    head = PAYLOAD_MAGIC + str(len(cpio)).rjust(20).encode() + hashlib.sha256(cpio).hexdigest().encode()
+    head += b"\0" * (PAYLOAD_HEADER - len(head))
+    return head + cpio
+
+
+def patch(template: bytes, stock_boot: bytes, root_sha256: str, root_url: str,
+          shell_only: bool = False) -> tuple[bytes, str]:
+    boot_kernel(template)  # the template must itself be a sane boot.img
+    image = decompress_kernel(boot_kernel(stock_boot))
+    release = kernel_release(image)
+    offset, size = find_slot(template)
+    payload = build_payload(image, make_meta(root_sha256, root_url, release, shell_only), size)
+    out = bytearray(template)
+    out[offset:offset + size] = payload + b"\0" * (size - len(payload))
+    return bytes(out), release
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check-template")
+    c.add_argument("template", type=Path)
+    e = sub.add_parser("extract-kernel")
+    e.add_argument("stock_boot", type=Path)
+    e.add_argument("-o", "--output", type=Path, required=True)
+    p = sub.add_parser("patch")
+    p.add_argument("--template", type=Path, required=True)
+    p.add_argument("--stock-boot", type=Path, required=True)
+    p.add_argument("--root-sha256", help="SHA-256 of op13-live-root.erofs (not needed with --shell-only)")
+    p.add_argument("--root-url", default=DEFAULT_ROOT_URL)
+    p.add_argument("--shell-only", action="store_true",
+                   help="stop after the USB link comes up: serial shell only, no Arch root")
+    p.add_argument("-o", "--output", type=Path, required=True)
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "check-template":
+            data = args.template.read_bytes()
+            boot_kernel(data)
+            offset, size = find_slot(data)
+            print(f"[+] template ok: payload slot of {size} bytes at offset {offset}")
+        elif args.cmd == "extract-kernel":
+            image = decompress_kernel(boot_kernel(args.stock_boot.read_bytes()))
+            args.output.write_bytes(image)
+            print(f"[+] {args.output}: {len(image)} bytes, Linux {kernel_release(image)}")
+        else:
+            if not args.root_sha256:
+                if not args.shell_only:
+                    raise PatchError("--root-sha256 is required unless --shell-only is given")
+                args.root_sha256 = "0" * 64
+            if args.output.exists():
+                raise PatchError(f"{args.output} exists; refusing to overwrite")
+            out, release = patch(args.template.read_bytes(), args.stock_boot.read_bytes(),
+                                 args.root_sha256, args.root_url, args.shell_only)
+            tmp = args.output.with_name(args.output.name + ".tmp")
+            tmp.write_bytes(out)
+            os.replace(tmp, args.output)
+            print(f"[+] {args.output}: stock kernel {release}; for `fastboot boot` only, never flash it")
+    except (PatchError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"[!] {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

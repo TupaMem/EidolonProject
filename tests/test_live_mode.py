@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import gzip
+import hashlib
+import importlib.util
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LIVE = ROOT / "ci/live"
+SCRIPTS = ROOT / "scripts/live"
+
+spec = importlib.util.spec_from_file_location("op13_live_patch", SCRIPTS / "op13_live_patch.py")
+patcher = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(patcher)
+
+SLOT = 1 << 20
+
+
+def fake_image(tag: bytes = b"stock") -> bytes:
+    head = bytearray(64)
+    head[56:60] = b"ARM\x64"
+    return bytes(head) + b"Linux version 6.6.144-android15-test (x) " + tag + b"\0" * 4096
+
+
+def boot_img(kernel: bytes, version: int = 4) -> bytes:
+    hdr = bytearray(4096)
+    hdr[:8] = b"ANDROID!"
+    struct.pack_into("<4I", hdr, 8, len(kernel), 0, 0, 1584 if version == 4 else 1580)
+    struct.pack_into("<I", hdr, 40, version)
+    pad = b"\0" * ((-len(kernel)) % 4096)
+    return bytes(hdr) + kernel + pad
+
+
+def template(slot: int = SLOT) -> bytes:
+    marker = patcher.SLOT_MAGIC + str(slot).rjust(20).encode()
+    kernel = fake_image(b"stage1") + b"cpio-before" + marker + b"\0" * (slot - len(marker)) + b"cpio-after"
+    return boot_img(kernel)
+
+
+SHA = "ab" * 32
+
+
+class PatcherTests(unittest.TestCase):
+    def test_patch_round_trip(self) -> None:
+        tpl = template()
+        out, release = patcher.patch(tpl, boot_img(fake_image()), SHA, patcher.DEFAULT_ROOT_URL)
+        self.assertEqual(release, "6.6.144-android15-test")
+        self.assertEqual(len(out), len(tpl))
+        off = tpl.find(patcher.SLOT_MAGIC)
+        self.assertEqual(out[:off], tpl[:off])
+        self.assertEqual(out[off + SLOT:], tpl[off + SLOT:])
+        slot = out[off:off + SLOT]
+        self.assertEqual(slot[:16], patcher.PAYLOAD_MAGIC)
+        length = int(slot[16:36].decode().strip())
+        digest = slot[36:100].decode()
+        cpio = slot[128:128 + length]
+        self.assertEqual(hashlib.sha256(cpio).hexdigest(), digest)
+        self.assertFalse(any(slot[128 + length:]))
+        self.assertIn(b"stock/Image.gz", cpio)
+        self.assertIn(b"ROOT_SHA256=" + SHA.encode(), cpio)
+        self.assertIn(b"TRAILER!!!", cpio)
+
+    def test_cpio_unpacks_with_cpio_tool(self) -> None:
+        if not shutil.which("cpio"):
+            self.skipTest("cpio not installed")
+        image = fake_image()
+        payload = patcher.build_payload(image, b"ROOT_SHA256=x\n", SLOT)
+        length = int(payload[16:36].decode().strip())
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["cpio", "-idm", "--quiet"], input=payload[128:128 + length], cwd=tmp, check=True)
+            got = gzip.decompress((Path(tmp) / "stock/Image.gz").read_bytes())
+            self.assertEqual(got, image)
+            self.assertEqual((Path(tmp) / "stock/meta.env").read_bytes(), b"ROOT_SHA256=x\n")
+
+    def test_patched_template_cannot_be_patched_again(self) -> None:
+        out, _ = patcher.patch(template(), boot_img(fake_image()), SHA, patcher.DEFAULT_ROOT_URL)
+        with self.assertRaises(patcher.PatchError):
+            patcher.patch(out, boot_img(fake_image()), SHA, patcher.DEFAULT_ROOT_URL)
+
+    def test_rejects_double_marker(self) -> None:
+        tpl = template() + patcher.SLOT_MAGIC
+        with self.assertRaises(patcher.PatchError):
+            patcher.find_slot(tpl)
+
+    def test_rejects_non_arm64_kernel(self) -> None:
+        with self.assertRaises(patcher.PatchError):
+            patcher.patch(template(), boot_img(b"\0" * 8192), SHA, patcher.DEFAULT_ROOT_URL)
+
+    def test_gzip_stock_kernel_is_unpacked(self) -> None:
+        image = fake_image()
+        self.assertEqual(patcher.decompress_kernel(gzip.compress(image)), image)
+
+    def test_rejects_old_header(self) -> None:
+        with self.assertRaises(patcher.PatchError):
+            patcher.boot_kernel(boot_img(fake_image(), version=2))
+
+    def test_rejects_kernel_bigger_than_slot(self) -> None:
+        big = fake_image() + bytes(range(256)) * 8192
+        with self.assertRaises(patcher.PatchError):
+            patcher.patch(template(slot=4096), boot_img(big), SHA, patcher.DEFAULT_ROOT_URL)
+
+    def test_meta_only_accepts_the_usb_link_address(self) -> None:
+        for url in ("http://10.0.0.1:8000/x", "http://172.16.42.2:8000/a b", "https://172.16.42.2:8000/x"):
+            with self.assertRaises(patcher.PatchError):
+                patcher.make_meta(SHA, url, "r")
+        with self.assertRaises(patcher.PatchError):
+            patcher.make_meta("AB" * 32, patcher.DEFAULT_ROOT_URL, "r")
+        self.assertIn(b"SHELL_ONLY=1", patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True))
+
+    def test_cli_refuses_to_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "tpl.img").write_bytes(template())
+            (t / "boot.img").write_bytes(boot_img(fake_image()))
+            (t / "out.img").write_bytes(b"keep")
+            rc = patcher.main(["patch", "--template", str(t / "tpl.img"), "--stock-boot", str(t / "boot.img"),
+                               "--root-sha256", SHA, "-o", str(t / "out.img")])
+            self.assertEqual(rc, 1)
+            self.assertEqual((t / "out.img").read_bytes(), b"keep")
+
+
+class BootconfigToolTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if not shutil.which("cc"):
+            self.skipTest("no C compiler")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.tool = self.dir / "op13-bootconfig"
+        subprocess.run(["cc", "-O2", "-Wall", "-Werror", "-o", str(self.tool),
+                        str(LIVE / "tools/op13-bootconfig.c")], check=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_trailer_matches_kernel_format(self) -> None:
+        initrd = self.dir / "initrd"
+        initrd.write_bytes(b"CPIO")
+        text = self.dir / "bc.txt"
+        text.write_text('androidboot.hardware = "qcom"\nandroidboot.slot_suffix = "_a"\n')
+        subprocess.run([str(self.tool), str(initrd), str(text)], check=True)
+        data = initrd.read_bytes()
+        self.assertEqual(data[-12:], b"#BOOTCONFIG\n")
+        self.assertEqual(len(data) % 4, 0)
+        size, csum = struct.unpack("<II", data[-20:-12])
+        body = data[-20 - size:-20]
+        self.assertEqual(sum(body) & 0xFFFFFFFF, csum)
+        self.assertTrue(body.startswith(text.read_bytes() + b"\0"))
+        self.assertEqual(data[:-20 - size], b"CPIO")
+
+    def test_refuses_second_trailer(self) -> None:
+        initrd = self.dir / "initrd"
+        initrd.write_bytes(b"CPIO")
+        text = self.dir / "bc.txt"
+        text.write_text("a = 1\n")
+        subprocess.run([str(self.tool), str(initrd), str(text)], check=True)
+        second = subprocess.run([str(self.tool), str(initrd), str(text)], capture_output=True)
+        self.assertNotEqual(second.returncode, 0)
+
+
+class LiveScriptTests(unittest.TestCase):
+    def test_stage1_has_no_slot_marker_or_payload_magic_literally(self) -> None:
+        for name in ("stage1/init", "stage2/init"):
+            text = (LIVE / name).read_bytes()
+            self.assertNotIn(patcher.SLOT_MAGIC, text, name)
+            self.assertNotIn(patcher.PAYLOAD_MAGIC, text, name)
+
+    def test_build_script_uses_the_patcher_slot_marker(self) -> None:
+        text = (LIVE / "build_live_template.sh").read_text()
+        self.assertIn('SLOT_MAGIC="' + patcher.SLOT_MAGIC.decode() + '"', text)
+        self.assertIn("INITRAMFS_COMPRESSION_NONE", text)
+
+    def test_stage1_kernel_drives_no_phone_storage(self) -> None:
+        lines = (LIVE / "stage1.config").read_text().splitlines()
+        on = {l.split("=")[0] for l in lines if l.startswith("CONFIG_") and not l.endswith("=n")}
+        for bad in ("CONFIG_SCSI_UFSHCD", "CONFIG_MMC", "CONFIG_USB", "CONFIG_BLOCK", "CONFIG_DRM"):
+            self.assertNotIn(bad, on)
+        self.assertIn("CONFIG_KEXEC", on)
+        self.assertIn("CONFIG_RANDOMIZE_BASE", on)
+
+    def test_stage2_never_mounts_phone_storage_writable(self) -> None:
+        text = (LIVE / "stage2/init").read_text()
+        self.assertIn("*ufs*|*rpmb*|*sdhci*|*mmc*", text)
+        self.assertIn("blockdev --setro", text)
+        self.assertNotIn("/dev/block/by-name", text)
+        self.assertNotIn("userdata", text)
+        for line in text.splitlines():
+            if line.strip().startswith("mount ") and "/dev/sd" in line:
+                self.fail(line)
+
+    def test_pull_stock_never_writes_to_the_phone(self) -> None:
+        text = (SCRIPTS / "pull_stock.sh").read_text()
+        for bad in ("fastboot", "adb push", "remount", "setprop", "dd of=", "adb reboot"):
+            for line in text.splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                self.assertNotIn(bad, line, f"{bad} in pull_stock.sh")
+
+
+if __name__ == "__main__":
+    unittest.main()

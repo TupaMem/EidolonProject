@@ -1,0 +1,267 @@
+#!/bin/busybox sh
+# Live boot, stage 2: the phone's own stock kernel, started by stage 1 with
+# kexec, running this init. UNTESTED ON A PHONE.
+#
+# Everything lives in RAM. The internal storage driver (ufs_qcom) is never
+# loaded, so the kernel has no disk to write to; if a block device shows up
+# anyway it is set read-only and the live system stops. The Arch root comes
+# from the PC over the USB cable (HTTP), is checked against the SHA-256 that
+# was packed into the boot image, and runs on a RAM overlay. A reboot returns
+# the phone to its normal Android boot.
+#
+# The stock kernel has no devtmpfs or fhandle, so systemd cannot be PID 1
+# here: busybox init stays PID 1 and starts Arch's sshd in the Arch root.
+set -u
+/bin/busybox mkdir -p /bin /sbin /usr/bin /usr/sbin /proc /sys /dev /run /tmp /etc
+/bin/busybox --install -s
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+
+log() {
+    echo "op13-live: $*" > /dev/kmsg 2>/dev/null || true
+    echo "op13-live: $*" >> /run/op13-live.log 2>/dev/null || true
+}
+
+if grep -qw devtmpfs /proc/filesystems; then
+    mount -t devtmpfs devtmpfs /dev
+else
+    mount -t tmpfs -o mode=0755,size=16m tmpfs /dev
+    mknod -m 0600 /dev/console c 5 1
+    mknod -m 0666 /dev/null c 1 3
+    mknod -m 0644 /dev/kmsg c 1 11
+fi
+mkdir -p /dev/pts /dev/shm
+mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
+if ! grep -qw devtmpfs /proc/filesystems; then
+    mdev -s
+    mdev -d 2>/dev/null || echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
+fi
+log "stage 2 on $(uname -r)"
+
+cmdline="$(cat /proc/cmdline)"
+has_flag() { case " $cmdline " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# meta.env from the PC: KEY=VALUE lines, read as data, never sourced.
+ROOT_SHA256=""
+ROOT_URL="http://172.16.42.2:8000/op13-live-root.erofs"
+SHELL_ONLY=0
+if [ -r /op13/meta.env ]; then
+    while IFS='=' read -r k v; do
+        case "$k" in
+            ROOT_SHA256) case "$v" in *[!0-9a-f]*|'') ;; *) [ ${#v} -eq 64 ] && ROOT_SHA256="$v" ;; esac ;;
+            ROOT_URL) case "$v" in http://172.16.42.2:[0-9]*/*) case "$v" in *[!A-Za-z0-9:/._-]*) ;; *) ROOT_URL="$v" ;; esac ;; esac ;;
+            SHELL_ONLY) [ "$v" = 1 ] && SHELL_ONLY=1 ;;
+        esac
+    done < /op13/meta.env
+fi
+
+stop_here() {
+    log "STOP: $*"
+    log "nothing was written; a root shell stays on the USB serial port"
+    STAY=1
+}
+STAY=0
+
+# --- Storage guard ----------------------------------------------------------
+# Module names never loaded: internal storage (UFS), its crypto and RPMB, and
+# SD/MMC hosts. Patterns are matched against the file name without .ko.
+is_blocked() {
+    case "$1" in
+        *ufs*|*rpmb*|*sdhci*|*mmc*) return 0 ;;
+    esac
+    [ -r /op13/modules.block ] && grep -qx "$1" /op13/modules.block && return 0
+    return 1
+}
+
+# Returns 0 when no disk-like block device exists, 1 (after making every one
+# read-only) when one does.
+guard_block_devices() {
+    found=0
+    for b in /sys/block/*; do
+        [ -e "$b" ] || continue
+        n="${b##*/}"
+        case "$n" in loop*|ram*|zram*|dm-*) continue ;; esac
+        found=1
+        [ -b "/dev/$n" ] || mknod "/dev/$n" b $(tr ':' ' ' < "$b/dev") 2>/dev/null
+        blockdev --setro "/dev/$n" 2>/dev/null
+        for p in "$b"/"$n"*; do
+            [ -e "$p/dev" ] || continue
+            pn="${p##*/}"
+            [ -b "/dev/$pn" ] || mknod "/dev/$pn" b $(tr ':' ' ' < "$p/dev") 2>/dev/null
+            blockdev --setro "/dev/$pn" 2>/dev/null
+        done
+        log "WARNING: block device $n appeared; set read-only"
+    done
+    return $found
+}
+
+load_list() {
+    # $1: directory with .ko files and modules.load
+    dir="$1"
+    [ -r "$dir/modules.load" ] || return 0
+    ok=0; bad=0; skipped=0
+    : > /run/op13-retry
+    while read -r m; do
+        m="${m##*/}"
+        [ -n "$m" ] || continue
+        name="${m%.ko}"
+        if is_blocked "$name"; then
+            skipped=$((skipped + 1)); continue
+        fi
+        [ -f "$dir/$m" ] || { bad=$((bad + 1)); continue; }
+        if insmod "$dir/$m" 2>>/run/op13-modules.err; then
+            ok=$((ok + 1))
+        else
+            echo "$m" >> /run/op13-retry
+        fi
+    done < "$dir/modules.load"
+    # One more pass for modules listed before something they depend on.
+    while read -r m; do
+        if insmod "$dir/$m" 2>>/run/op13-modules.err; then
+            ok=$((ok + 1))
+        else
+            bad=$((bad + 1)); echo "failed: $dir/$m" >> /run/op13-modules.err
+        fi
+    done < /run/op13-retry
+    log "modules from $dir: $ok loaded, $bad failed, $skipped blocked"
+}
+
+bc_lines=0
+[ -r /proc/bootconfig ] && bc_lines="$(grep -c . /proc/bootconfig 2>/dev/null)"
+log "bootconfig from the bootloader: ${bc_lines:-0} lines"
+load_list /lib/modules
+guard_block_devices || stop_here "a block device appeared after the first-stage modules"
+
+# --- USB link to the PC: NCM network + ACM serial shell ---------------------
+G=/sys/kernel/config/usb_gadget/op13
+UDC=""
+i=0
+while [ $i -lt 30 ]; do
+    UDC="$(ls /sys/class/udc 2>/dev/null | head -n 1)"
+    [ -n "$UDC" ] && break
+    sleep 1; i=$((i + 1))
+done
+IFACE=""
+if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
+    mkdir -p "$G" "$G/strings/0x409" "$G/configs/c.1/strings/0x409"
+    echo 0x1d6b > "$G/idVendor"
+    echo 0x0104 > "$G/idProduct"
+    echo "op13-live" > "$G/strings/0x409/serialnumber"
+    echo "OnePlus 13 live" > "$G/strings/0x409/product"
+    echo "op13" > "$G/configs/c.1/strings/0x409/configuration"
+    mkdir -p "$G/functions/ncm.usb0" "$G/functions/acm.GS0"
+    ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/" 2>/dev/null
+    ln -s "$G/functions/acm.GS0" "$G/configs/c.1/" 2>/dev/null
+    echo "$UDC" > "$G/UDC" || log "could not bind the USB gadget to $UDC"
+    sleep 2
+    IFACE="$(cat "$G/functions/ncm.usb0/ifname" 2>/dev/null)"
+    log "USB gadget on $UDC, network interface ${IFACE:-none}"
+else
+    log "no USB device controller came up"
+fi
+
+# Emulator check only (ci/live/qemu_smoke.sh): QEMU has no USB gadget, so its
+# virtual network card stands in for the USB link, with the PC at the same
+# address. On the phone op13.qemu is never on the command line.
+if [ -z "$IFACE" ] && has_flag op13.qemu && [ -d /sys/class/net/eth0 ]; then
+    IFACE=eth0
+    QEMU_NET=1
+    log "emulator network on eth0"
+fi
+
+if [ -n "$IFACE" ]; then
+    ip addr add 172.16.42.1/24 dev "$IFACE"
+    ip link set "$IFACE" up
+fi
+if [ -n "$IFACE" ] && [ "${QEMU_NET:-0}" = 0 ]; then
+    mkdir -p /run/udhcpd
+    cat > /run/udhcpd.conf <<EOF
+start 172.16.42.2
+end 172.16.42.2
+interface $IFACE
+lease_file /run/udhcpd/leases
+max_leases 1
+option subnet 255.255.255.0
+option lease 86400
+EOF
+    : > /run/udhcpd/leases
+    udhcpd -S /run/udhcpd.conf
+fi
+
+# --- Arch root in RAM ---------------------------------------------------------
+has_flag op13.shell && stop_here "op13.shell on the command line"
+[ "$SHELL_ONLY" = 1 ] && stop_here "built with --shell-only"
+[ -n "$ROOT_SHA256" ] || stop_here "no root image checksum was packed"
+[ -n "$IFACE" ] || stop_here "no USB network"
+
+if [ "$STAY" = 0 ]; then
+    mkdir -p /ram
+    mount -t tmpfs -o mode=0755,size=85% tmpfs /ram
+    mkdir -p /ram/lower /ram/rw/upper /ram/rw/work /newroot
+    log "fetching $ROOT_URL"
+    i=0; got=""
+    while [ $i -lt 150 ]; do
+        if wget -q -O /ram/root.erofs "$ROOT_URL" 2>/dev/null; then
+            got="$(sha256sum /ram/root.erofs | cut -d' ' -f1)"
+            [ "$got" = "$ROOT_SHA256" ] && break
+            log "checksum mismatch ($got), retrying"
+            rm -f /ram/root.erofs
+        fi
+        sleep 2; i=$((i + 1))
+    done
+    if [ "$got" != "$ROOT_SHA256" ]; then
+        stop_here "no root image with the expected checksum"
+    fi
+fi
+
+if [ "$STAY" = 0 ]; then
+    LOOP="$(losetup -f)"
+    if losetup -r "$LOOP" /ram/root.erofs &&
+       mount -t erofs -o ro "$LOOP" /ram/lower &&
+       mount -t overlay overlay -o lowerdir=/ram/lower,upperdir=/ram/rw/upper,workdir=/ram/rw/work /newroot &&
+       [ -f /newroot/etc/op13-live ]; then
+        log "Arch root mounted on a RAM overlay"
+    else
+        stop_here "root image did not mount or is not an op13 live root"
+    fi
+fi
+
+if [ "$STAY" = 0 ]; then
+    for d in dev proc sys run tmp; do mkdir -p "/newroot/$d"; done
+    mount --rbind /dev /newroot/dev
+    mount --rbind /proc /newroot/proc
+    mount --rbind /sys /newroot/sys
+    mount -t tmpfs -o mode=0755 tmpfs /newroot/run
+    mount -t tmpfs -o mode=1777 tmpfs /newroot/tmp
+    if [ -w /sys/module/firmware_class/parameters/path ]; then
+        printf '%s' /newroot/usr/lib/firmware > /sys/module/firmware_class/parameters/path
+    fi
+    # No Android ueventd here to answer firmware requests from user space.
+    [ -w /sys/class/firmware/timeout ] && echo 1 > /sys/class/firmware/timeout
+    M=/newroot/usr/lib/op13-live/modules
+    load_list "$M/system_dlkm"
+    load_list "$M/vendor_dlkm"
+    guard_block_devices || stop_here "a block device appeared after the vendor modules"
+fi
+
+# --- Hand over to busybox init (stays PID 1) --------------------------------
+{
+    echo "::sysinit:/bin/true"
+    [ -c /dev/ttyGS0 ] && echo "ttyGS0::respawn:-/bin/sh"
+    if [ "$STAY" = 0 ]; then
+        echo "::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/sshd-run"
+    fi
+    echo "::shutdown:/bin/sync"
+} > /etc/inittab
+if [ "$STAY" = 0 ]; then
+    log "ready: ssh root@172.16.42.1 (all changes stay in RAM)"
+else
+    log "stopped before the Arch root; a root shell is on the USB serial port if USB came up"
+fi
+exec /bin/busybox init

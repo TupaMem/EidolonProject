@@ -1,0 +1,121 @@
+#!/op13/busybox sh
+# Live boot, stage 1 (tiny mainline kernel, started by `fastboot boot`).
+#
+# UNTESTED ON A PHONE. This kernel has no storage, display or USB drivers, so
+# nothing here can write to the phone. It hands over to the phone's own stock
+# kernel with kexec, reusing everything the bootloader prepared for this boot:
+#   - the device tree the bootloader passed (/sys/firmware/fdt), unchanged,
+#   - the bootloader's kernel command line (chosen/bootargs),
+#   - the bootloader's bootconfig (/proc/bootconfig),
+#   - the first-stage modules the bootloader loaded from vendor_boot, which
+#     the kernel unpacked from its ramdisk into /lib/modules here.
+# The stock kernel Image comes from the payload that op13_live_patch.py wrote
+# into /op13/payload on the PC.
+set -u
+BB=/op13/busybox
+PATH=/op13/bin
+export PATH
+
+$BB mkdir -p /op13/bin /proc /sys /dev /tmp
+$BB --install -s /op13/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mount -t tmpfs -o size=512m,mode=0700 tmpfs /tmp
+
+log() {
+    echo "op13-live stage1: $*" > /dev/kmsg 2>/dev/null ||
+        echo "op13-live stage1: $*" > /dev/console 2>/dev/null || true
+}
+
+hold() {
+    log "STOP: $*"
+    log "nothing was written; restarting into the normal boot in 60 s"
+    sleep 60
+    echo b > /proc/sysrq-trigger
+    while :; do sleep 3600; done
+}
+
+# 1. The payload: header, then an uncompressed newc cpio with stock/Image.gz
+#    and stock/meta.env. Header: 16-byte magic, 20-byte decimal length,
+#    64-byte SHA-256 of the cpio, padding to 128 bytes.
+P=/op13/payload
+[ -f "$P" ] || hold "no payload file"
+magic="$(dd if="$P" bs=16 count=1 2>/dev/null)"
+want_magic="OP13LIVE""PAYLOAD1"
+[ "$magic" = "$want_magic" ] || hold "payload is empty: run op13_live_patch.py on the PC"
+len="$(dd if="$P" bs=1 skip=16 count=20 2>/dev/null | tr -d ' ')"
+sum="$(dd if="$P" bs=1 skip=36 count=64 2>/dev/null)"
+case "$len" in ''|*[!0-9]*) hold "bad payload length" ;; esac
+size="$(stat -c %s "$P")"
+[ "$len" -gt 0 ] && [ $((len + 128)) -le "$size" ] || hold "payload length out of range"
+dd if="$P" bs=128 skip=1 2>/dev/null | head -c "$len" > /tmp/payload.cpio
+got="$(sha256sum /tmp/payload.cpio | cut -d' ' -f1)"
+[ "$got" = "$sum" ] || hold "payload checksum mismatch"
+mkdir -p /tmp/p
+(cd /tmp/p && cpio -idm < /tmp/payload.cpio) 2>/dev/null || hold "payload cpio did not unpack"
+rm -f /tmp/payload.cpio
+[ -f /tmp/p/stock/Image.gz ] || hold "payload has no stock/Image.gz"
+[ -f /tmp/p/stock/meta.env ] || hold "payload has no stock/meta.env"
+gunzip -c /tmp/p/stock/Image.gz > /tmp/p/stock/Image || hold "stock kernel did not unpack"
+rm -f /tmp/p/stock/Image.gz
+# An arm64 Image has "ARMd" at offset 56.
+[ "$(dd if=/tmp/p/stock/Image bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || hold "stock kernel is not an arm64 Image"
+log "payload ok ($len bytes)"
+
+# 2. What the bootloader gave this boot.
+BOOTARGS=""
+if [ -r /proc/device-tree/chosen/bootargs ]; then
+    BOOTARGS="$(tr '\0' ' ' < /proc/device-tree/chosen/bootargs)"
+fi
+log "bootloader command line: $BOOTARGS"
+[ -r /sys/firmware/fdt ] || hold "no /sys/firmware/fdt"
+
+# 3. Stage 2 initramfs: our tree, the bootloader's first-stage modules, the
+#    payload's meta.env, then the bootloader's bootconfig as a trailer.
+S2=/tmp/s2
+mkdir -p "$S2"
+cp -a /op13/stage2/. "$S2/" || hold "could not copy stage 2"
+mkdir -p "$S2/lib/modules" "$S2/op13"
+n=0
+if [ -d /lib/modules ]; then
+    for f in /lib/modules/*; do
+        [ -f "$f" ] || continue
+        cp -p "$f" "$S2/lib/modules/" && n=$((n + 1))
+    done
+fi
+log "first-stage files from the bootloader ramdisk: $n"
+cp /tmp/p/stock/meta.env "$S2/op13/meta.env"
+printf '%s\n' "$BOOTARGS" > "$S2/op13/bootloader-cmdline"
+(cd "$S2" && find . | cpio -o -H newc > /tmp/stage2.cpio) 2>/dev/null || hold "could not pack stage 2"
+rm -rf "$S2"
+
+# /proc files report size 0, so copy first and test the copy.
+cat /proc/bootconfig > /tmp/bootconfig.txt 2>/dev/null || : > /tmp/bootconfig.txt
+if [ -s /tmp/bootconfig.txt ]; then
+    /op13/op13-bootconfig /tmp/stage2.cpio /tmp/bootconfig.txt || hold "could not append bootconfig"
+    log "bootconfig carried over ($(wc -l < /tmp/bootconfig.txt) lines)"
+fi
+
+# 4. Stage 2 command line: the bootloader's, minus any init choice, plus ours.
+#    op13.shell and op13.qemu pass through (fastboot boot -c can add them).
+CMD=""
+for w in $BOOTARGS; do
+    case "$w" in
+        rdinit=*|init=*|root=*|op13.live=*) ;;
+        *) CMD="$CMD $w" ;;
+    esac
+done
+CMD="${CMD# } rdinit=/init op13.live=1"
+# The stock kernel reads the bootconfig trailer only when told to.
+if [ -s /tmp/bootconfig.txt ]; then
+    case " $CMD " in *" bootconfig "*) ;; *) CMD="bootconfig $CMD" ;; esac
+fi
+
+log "loading the stock kernel"
+/op13/kexec -l /tmp/p/stock/Image --initrd=/tmp/stage2.cpio --command-line="$CMD" \
+    || hold "kexec -l failed"
+sync
+log "handing over"
+/op13/kexec -e
+hold "kexec -e returned"

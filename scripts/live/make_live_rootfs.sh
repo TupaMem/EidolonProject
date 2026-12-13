@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Make the Arch Linux ARM root image for the live (RAM-only) boot, on your PC.
+#
+#   ARCH_TARBALL=ArchLinuxARM-aarch64-latest.tar.gz \
+#   ARCH_TARBALL_SHA256=<checksum you verified> \
+#   STOCK_DIR=./op13-stock            # from scripts/live/pull_stock.sh
+#   SSH_PUBKEY=~/.ssh/id_ed25519.pub \
+#   OUT=op13-live-root.erofs \
+#   bash scripts/live/make_live_rootfs.sh
+#
+# Optional: TURNIP_ZIP and TURNIP_SHA256 (an A8xx Linux Turnip build, for
+# example The412Banner's Banners-Turnip "A8xx-Linux" release), unpacked to
+# /opt/op13-turnip with VK_ICD_FILENAMES set for login shells.
+#
+# The image is read-only (erofs). The phone downloads it into RAM and puts a
+# RAM overlay on top, so nothing you do in the live system is kept. It runs
+# without systemd: the phone's stock kernel lacks options systemd needs, so
+# the live boot's busybox init stays PID 1 and starts sshd inside this root.
+# Runs as your normal user under fakeroot: no loop mounts, no sudo.
+set -Eeuo pipefail
+
+die() {
+    echo "[!] $*" >&2
+    exit 1
+}
+: "${ARCH_TARBALL:?Set ARCH_TARBALL to the Arch Linux ARM aarch64 tarball}"
+: "${ARCH_TARBALL_SHA256:?Set ARCH_TARBALL_SHA256 to the checksum you verified}"
+: "${STOCK_DIR:?Set STOCK_DIR to the folder from pull_stock.sh}"
+: "${SSH_PUBKEY:?Set SSH_PUBKEY to your SSH public key file}"
+: "${OUT:?Set OUT to the image file to create}"
+TURNIP_ZIP="${TURNIP_ZIP:-}"
+TURNIP_SHA256="${TURNIP_SHA256:-}"
+
+hex64() { case "$1" in *[!0-9a-fA-F]*|'') return 1 ;; esac; [ "${#1}" -eq 64 ]; }
+hex64 "$ARCH_TARBALL_SHA256" || die "ARCH_TARBALL_SHA256 must be 64 hex characters."
+[ -f "$ARCH_TARBALL" ] || die "Tarball not found: $ARCH_TARBALL"
+[ -f "$STOCK_DIR/MANIFEST.txt" ] || die "$STOCK_DIR has no MANIFEST.txt; run pull_stock.sh first."
+[ -f "$SSH_PUBKEY" ] || die "SSH public key not found: $SSH_PUBKEY"
+grep -q '^ssh-' "$SSH_PUBKEY" || grep -q '^ecdsa-' "$SSH_PUBKEY" || die "$SSH_PUBKEY does not look like a public key."
+grep -q 'PRIVATE KEY' "$SSH_PUBKEY" && die "$SSH_PUBKEY is a private key; give the .pub file."
+[ ! -e "$OUT" ] || die "$OUT already exists; remove it yourself to rebuild."
+if [ -n "$TURNIP_ZIP" ]; then
+    [ -f "$TURNIP_ZIP" ] || die "TURNIP_ZIP not found: $TURNIP_ZIP"
+    hex64 "$TURNIP_SHA256" || die "Set TURNIP_SHA256 to the checksum of $TURNIP_ZIP."
+fi
+for tool in fakeroot mkfs.erofs tar sha256sum; do
+    command -v "$tool" >/dev/null || die "Missing $tool."
+done
+[ -z "$TURNIP_ZIP" ] || command -v unzip >/dev/null || die "Missing unzip."
+
+lower() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
+[ "$(sha256sum "$ARCH_TARBALL" | cut -d' ' -f1)" = "$(lower "$ARCH_TARBALL_SHA256")" ] ||
+    die "SHA-256 mismatch for $ARCH_TARBALL; refusing to use it."
+if [ -n "$TURNIP_ZIP" ]; then
+    [ "$(sha256sum "$TURNIP_ZIP" | cut -d' ' -f1)" = "$(lower "$TURNIP_SHA256")" ] ||
+        die "SHA-256 mismatch for $TURNIP_ZIP; refusing to use it."
+fi
+(cd "$STOCK_DIR" && sha256sum --quiet -c SHA256SUMS) || die "$STOCK_DIR does not match its SHA256SUMS."
+
+out_dir="$(cd "$(dirname "$OUT")" && pwd)"
+STAGING="$(mktemp -d "$out_dir/op13-live-staging.XXXXXX")"
+trap 'rm -rf -- "$STAGING"' EXIT
+STOCK_DIR="$(cd "$STOCK_DIR" && pwd)"
+export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP
+
+fakeroot -- bash -Eeuo pipefail -c '
+    root="$STAGING/root"
+    mkdir -p "$root"
+    tar -xpzf "$ARCH_TARBALL" -C "$root" --numeric-owner
+    [ -x "$root/usr/bin/sshd" ] || { echo "[!] no sshd in the tarball" >&2; exit 1; }
+
+    # Kernel modules, flattened: stage 2 loads DIR/modules.load in order with
+    # insmod, by file name.
+    for part in system_dlkm vendor_dlkm; do
+        src="$STOCK_DIR/modules/$part"
+        [ -f "$src/modules.load" ] || continue
+        dst="$root/usr/lib/op13-live/modules/$part"
+        mkdir -p "$dst"
+        find "$src" -name "*.ko" -exec cp -- {} "$dst/" \;
+        sed "s|.*/||" "$src/modules.load" > "$dst/modules.load"
+        for f in modules.blocklist modules.options; do
+            [ -f "$src/$f" ] && cp -- "$src/$f" "$dst/$f"
+        done
+        echo "[+] $part: $(grep -c . "$dst/modules.load") modules in load order"
+    done
+
+    # Firmware, flat, as Android looks it up (/vendor/firmware first).
+    fw="$root/usr/lib/firmware"
+    mkdir -p "$fw"
+    for d in vendor_firmware vendor_firmware_mnt_image; do
+        [ -d "$STOCK_DIR/firmware/$d" ] || continue
+        (cd "$STOCK_DIR/firmware/$d" && find . -type f) | while read -r f; do
+            if [ -e "$fw/$f" ]; then continue; fi
+            mkdir -p "$fw/$(dirname "$f")"
+            cp -- "$STOCK_DIR/firmware/$d/$f" "$fw/$f"
+        done
+    done
+
+    if [ -n "$TURNIP_ZIP" ]; then
+        mkdir -p "$root/opt/op13-turnip"
+        unzip -q "$TURNIP_ZIP" -d "$root/opt/op13-turnip"
+        icd="$(cd "$root" && find opt/op13-turnip -name "*icd*.json" | head -n 2)"
+        if [ "$(printf "%s\n" "$icd" | grep -c .)" = 1 ]; then
+            echo "export VK_ICD_FILENAMES=/$icd" > "$root/etc/profile.d/op13-turnip.sh"
+            echo "[+] Turnip ICD: /$icd"
+        else
+            echo "[!] Turnip zip unpacked to /opt/op13-turnip; set VK_ICD_FILENAMES by hand" >&2
+        fi
+    fi
+
+    mkdir -p "$root/root/.ssh"
+    chmod 0700 "$root/root/.ssh"
+    cp -- "$SSH_PUBKEY" "$root/root/.ssh/authorized_keys"
+    chmod 0600 "$root/root/.ssh/authorized_keys"
+    cat > "$root/usr/lib/op13-live/sshd-run" <<RUN
+#!/bin/sh
+# Started by the live boot (busybox init, PID 1) inside this root.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+mkdir -p /run/sshd
+ssh-keygen -A >/dev/null 2>&1
+exec /usr/bin/sshd -D -e -o PasswordAuthentication=no -o ListenAddress=172.16.42.1
+RUN
+    chmod 0755 "$root/usr/lib/op13-live/sshd-run"
+    cat > "$root/etc/op13-live" <<MARK
+OnePlus 13 live (RAM-only) root. Changes are lost on reboot.
+stock_kernel=$(cat "$STOCK_DIR/kernel-release")
+MARK
+    echo op13-live > "$root/etc/hostname"
+    cat > "$root/etc/motd" <<MOTD
+OnePlus 13 live system: Arch Linux ARM on the stock kernel, all in RAM.
+Nothing here is written to the phone. Reboot returns to Android.
+No systemd here (the stock kernel cannot run it); use the shell directly.
+MOTD
+    mkfs.erofs --quiet -zlz4hc "$OUT" "$root"
+'
+echo "[+] Wrote $OUT ($(stat -c %s "$OUT") bytes)."
+echo "    sha256: $(sha256sum "$OUT" | cut -d' ' -f1)  (pass it to op13_live_patch.py --root-sha256)"
