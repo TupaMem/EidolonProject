@@ -110,7 +110,7 @@ def vendor_boot(ramdisk: bytes) -> bytes:
     return bytes(hdr) + body + table
 
 
-def lineage_zip(path: Path, payload: bytes, device: str = "dodge", pre_build: bool = False,
+def lineage_zip(path: Path, payload: bytes, device: str = "OP5D0DL1,OP5D55L1", pre_build: bool = False,
                 fingerprint: str = "OnePlus/CPH2653EEA/OP5D55L1:16/BP2A/x:user/release-keys") -> None:
     meta = f"ota-type=AB\npost-build={fingerprint}\npre-device={device}\n"
     if pre_build:

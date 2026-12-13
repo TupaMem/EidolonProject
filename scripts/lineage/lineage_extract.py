@@ -63,6 +63,9 @@ VERSION_RE = re.compile(rb"(?:QC|OEM)_IMAGE_VERSION_STRING=([\x21-\x7e]{3,96})")
 WANTED = ("boot", "init_boot", "vendor_boot", "dtbo", "vendor_dlkm", "system_dlkm", "vendor", "odm")
 KEEP_IMAGES = ("boot", "init_boot", "vendor_boot", "dtbo")
 
+# Device names an OTA for the OnePlus 13 may carry in pre-device.
+DODGE_NAMES = {"dodge", "OP5D0DL1", "OP5D55L1"}
+
 # update_engine InstallOperation types usable in a full payload.
 OP_REPLACE, OP_REPLACE_BZ, OP_ZERO, OP_DISCARD, OP_REPLACE_XZ, OP_ZSTD = 0, 1, 6, 7, 8, 14
 FULL_OPS = {OP_REPLACE, OP_REPLACE_BZ, OP_ZERO, OP_DISCARD, OP_REPLACE_XZ, OP_ZSTD}
@@ -354,12 +357,13 @@ def ota_metadata(zf: zipfile.ZipFile, zip_name: str) -> dict[str, str]:
     kv = dict(l.split("=", 1) for l in meta.splitlines() if "=" in l)
     if kv.get("pre-build"):
         raise ExtractError("this is an incremental update; use the full LineageOS build")
-    # LineageOS keeps OnePlus's own build fingerprint in post-build, so the
-    # device is checked by pre-device (the device names the build accepts).
-    devices = kv.get("pre-device", "").split(",")
+    # LineageOS keeps OnePlus's own fingerprint in post-build and OnePlus's
+    # own device names in pre-device (OP5D0DL1,OP5D55L1 for dodge in
+    # lineage-24.0-20261208), so the device is checked against those.
+    devices = set(kv.get("pre-device", "").split(","))
     if not kv.get("pre-device") and "-dodge-" in zip_name:
-        devices = ["dodge"]  # older metadata without pre-device: go by the official file name
-    if "dodge" not in devices:
+        devices = {"dodge"}  # metadata without pre-device: go by the official file name
+    if not devices & DODGE_NAMES:
         raise ExtractError(f"build is for {kv.get('pre-device') or 'an unknown device'}, not the OnePlus 13 (dodge)")
     return kv
 
