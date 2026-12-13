@@ -1,0 +1,12 @@
+#!/bin/sh
+# Put back file capabilities the seed recorded (etc/op13-arch.caps), since
+# the unpack in the initramfs copies files without them. Runs once.
+set -eu
+list=/etc/op13-arch.caps
+while read -r path caps; do
+    [ -n "$path" ] || continue
+    case "$path" in /*) ;; *) continue ;; esac
+    [ -f "$path" ] && setcap "$caps" "$path"
+done < "$list"
+mkdir -p /var/lib/op13
+touch /var/lib/op13/caps-done

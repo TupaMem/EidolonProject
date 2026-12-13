@@ -1,0 +1,77 @@
+name: op13_seed base Arch image
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: "Run id of linux-kernel-build.yml whose modules go into the image (empty: no modules)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: op13-seed-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  seed:
+    name: Base Arch root (erofs) + QEMU unpack and boot check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            arch-install-scripts qemu-user-static binfmt-support libarchive-tools erofs-utils \
+            gnupg dirmngr libcap2-bin curl ca-certificates e2fsprogs cpio kmod \
+            qemu-system-arm clang-18 lld-18 llvm-18 bc bison flex make libelf-dev libssl-dev \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross python3
+          ls /proc/sys/fs/binfmt_misc/ | grep -q aarch64
+
+      - name: Kernel modules from the kernel build
+        if: inputs.kernel_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.kernel_run_id }}
+        run: |
+          set -euo pipefail
+          case "$RUN_ID" in *[!0-9]*) echo "kernel_run_id must be a number" >&2; exit 1 ;; esac
+          name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[0].name')"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/kernel"
+          cat "$RUNNER_TEMP/kernel/BUILD_INFO.txt"
+          echo "MODULES_TARBALL=$RUNNER_TEMP/kernel/modules.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Build the image
+        run: |
+          sudo --preserve-env=MODULES_TARBALL \
+            SEED_WORKSPACE="$RUNNER_TEMP/seed-ws" ARTIFACT_DIR="$RUNNER_TEMP/seed" \
+            bash ci/seed/build_seed.sh
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/seed"
+          cat "$RUNNER_TEMP/seed/BUILD_INFO.txt"
+
+      - name: QEMU unpack and boot check
+        run: bash ci/seed/qemu_seed.sh
+        env:
+          QEMU_WORKSPACE: ${{ runner.temp }}/seed-qemu
+          SEED_DIR: ${{ runner.temp }}/seed
+          LOG_DIR: ${{ runner.temp }}/seed-logs
+
+      - name: Upload image (not flashable on its own)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: op13-seed-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/seed/
+            ${{ runner.temp }}/seed-logs/
+          if-no-files-found: warn
+          retention-days: 14

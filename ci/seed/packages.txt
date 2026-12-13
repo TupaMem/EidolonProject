@@ -1,0 +1,8 @@
+# Installed on top of the Arch Linux ARM base. Halium pieces (lxc-android,
+# libhybris, the Android container) come once Decision 2 is settled.
+lxc
+openssh
+iwd
+nano
+less
+usbutils
