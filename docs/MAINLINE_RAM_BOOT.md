@@ -1,5 +1,10 @@
 # RAM-only test boot on mainline 7.x
 
+> **Parked.** The mainline 7.x image is kept as an experiment. The project now
+> uses the phone's own stock kernel ([`LIVE_MODE.md`](LIVE_MODE.md),
+> [`FULL_OS_ARCHITECTURE.md`](FULL_OS_ARCHITECTURE.md)), so modem, cameras and
+> the rest stay on the vendor's drivers. Its workflow runs only by hand.
+
 **Untested on a phone.** Nothing here writes to the phone. `fastboot boot`
 loads the image into RAM for one boot. Slot A, slot B, Android and its data
 stay as they are, and the next restart is Android again.

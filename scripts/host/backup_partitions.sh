@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Back up the phone's partitions to your PC before any installation.
+#
+#   adb root            # LineageOS: Developer options > Rooted debugging first
+#   bash scripts/host/backup_partitions.sh ./op13-backup
+#
+# Read-only on the phone: it reads each /dev/block/by-name entry with cat over
+# adb and checks the SHA-256 on both ends. It skips userdata (your Android
+# data, encrypted and specific to this install) and, unless INCLUDE_SUPER=1,
+# super (system/vendor/odm; large, and the LineageOS ZIP can rewrite it).
+# The folder holds device-unique data (modem calibration, keys): keep it
+# private, never upload or commit it.
+set -Eeuo pipefail
+
+OUT="${1:-}"
+INCLUDE_SUPER="${INCLUDE_SUPER:-0}"
+die() {
+    echo "[!] $*" >&2
+    exit 1
+}
+[ -n "$OUT" ] || die "Usage: backup_partitions.sh <output folder>"
+command -v adb >/dev/null || die "Missing adb (Android platform tools)."
+[ "$(adb devices | awk 'NR > 1 && $2 == "device"' | wc -l)" -eq 1 ] ||
+    die "Connect exactly one phone with Android booted and USB debugging on."
+if [ -e "$OUT" ] && [ -n "$(find "$OUT" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
+    die "$OUT is not empty; pick a new folder."
+fi
+ash() { adb shell "$@" | tr -d '\r'; }
+device="$(ash getprop ro.product.device)"
+[ "$device" = dodge ] || [ "$(ash getprop ro.lineage.device)" = dodge ] ||
+    die "This is '$device', not a OnePlus 13 (dodge)."
+[ "$(ash id -u)" = 0 ] ||
+    die "adb is not root. On LineageOS enable Developer options > Rooted debugging, then run: adb root"
+
+mkdir -p "$OUT/partitions"
+free_kb="$(df -Pk "$OUT" | awk 'NR == 2 {print $4}')"
+echo "[*] Free space here: $((free_kb / 1024 / 1024)) GiB"
+
+parts="$(ash 'ls /dev/block/by-name' | sort)"
+{
+    echo "device=$device"
+    echo "slot=$(ash getprop ro.boot.slot_suffix)"
+    echo "build=$(ash getprop ro.build.fingerprint)"
+    echo "serial=$(ash getprop ro.serialno)"
+    echo "backed_up_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$OUT/MANIFEST.txt"
+
+total=0
+for p in $parts; do
+    case "$p" in
+        userdata) echo "    skip $p (Android data)"; continue ;;
+        super) [ "$INCLUDE_SUPER" = 1 ] || { echo "    skip $p (set INCLUDE_SUPER=1 to include)"; continue; } ;;
+        *[!A-Za-z0-9_.-]*) echo "    skip odd name $p"; continue ;;
+    esac
+    node="/dev/block/by-name/$p"
+    want="$(ash "sha256sum $node 2>/dev/null" | cut -d' ' -f1)"
+    if [ -z "$want" ]; then
+        echo "    skip $p (not readable)"
+        continue
+    fi
+    adb exec-out "cat $node" > "$OUT/partitions/$p.img"
+    got="$(sha256sum "$OUT/partitions/$p.img" | cut -d' ' -f1)"
+    [ "$want" = "$got" ] || die "$p copy does not match the phone; check the cable and run again."
+    size="$(stat -c %s "$OUT/partitions/$p.img")"
+    total=$((total + size))
+    printf '%s  %s\n' "$got" "partitions/$p.img" >> "$OUT/SHA256SUMS"
+    echo "[+] $p ($size bytes)"
+done
+
+cat > "$OUT/RESTORE.txt" <<'TXT'
+Restoring from this backup (from fastboot or fastbootd):
+
+Safe to restore if needed, slot by slot (X = a or b):
+  boot_X, init_boot_X, vendor_boot_X, dtbo_X, vbmeta_X, vbmeta_system_X,
+  vendor_kernel_boot_X (if present), and super (only from fastbootd).
+  Example: fastboot flash boot_a partitions/boot_a.img
+
+Device-unique, restore only to this phone and only to repair it:
+  modemst1, modemst2, fsg, fsc, persist, and anything with "efs" or "nv"
+  in its name. These hold the modem calibration and IMEI data.
+
+Never restore (an older copy can trip anti-rollback and brick the phone):
+  xbl*, abl*, tz*, hyp*, devcfg*, aop*, keymaster*, uefi*, qupfw*, cpucp*,
+  shrm*, imagefv*, featenabler*, and every other bootloader or firmware
+  partition. Update those only with an official firmware or ROM package.
+
+The simplest way back to stock Android is still to flash the official
+LineageOS 23.2 ZIP from recovery and then Format data.
+TXT
+echo "[+] $((total / 1024 / 1024)) MiB in $OUT. Read $OUT/RESTORE.txt before restoring anything."
+echo "    Nothing on the phone was changed."

@@ -1,5 +1,11 @@
 # Plan: Arch Linux ARM on slot B
 
+> **Parked.** Dual boot on slot B is set aside: the project now builds a full
+> OS on the phone's own Android base ([`FULL_OS_ARCHITECTURE.md`](FULL_OS_ARCHITECTURE.md))
+> and tests it with live mode ([`LIVE_MODE.md`](LIVE_MODE.md)). This plan and its
+> CI (`ci/linux/`, `ci/kleaf/`) are kept for reference; their workflows run only
+> by hand.
+
 Design and test procedure only. Results and open problems are tracked in
 [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md). Nothing below has been run on a
 phone.
