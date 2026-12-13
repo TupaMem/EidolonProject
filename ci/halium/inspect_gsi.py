@@ -140,7 +140,7 @@ def check(system_root: Path, vendor: dict[str, str]) -> tuple[list[str], bool]:
 
 # --- binary interface ---------------------------------------------------------
 
-SYM_RE = re.compile(r"^\s*\d+:\s+[0-9a-fA-F]+\s+\d+\s+(\S+)\s+(\S+)\s+\S+\s+(\S+)\s+(\S+)")
+BINDS = {"LOCAL", "GLOBAL", "WEAK", "UNIQUE"}
 NEEDED_RE = re.compile(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]")
 
 
@@ -155,27 +155,45 @@ def is_elf(path: Path) -> bool:
 
 
 def elf_info(path: Path) -> tuple[list[str], set[str], set[str]]:
-    """DT_NEEDED, undefined strong symbols, defined symbols (name and name@version)."""
+    """DT_NEEDED, undefined strong symbols, defined symbols.
+
+    Defined symbols are recorded as name@version, and as name@* when the
+    library has no symbol versions at all (the linker then binds any
+    versioned reference to them)."""
     r = subprocess.run(["readelf", "-W", "-d", "--dyn-syms", str(path)], capture_output=True, text=True)
     needed = NEEDED_RE.findall(r.stdout)
     undef: set[str] = set()
-    defined: set[str] = set()
+    defs: list[str] = []
     for line in r.stdout.splitlines():
-        m = SYM_RE.match(line)
-        if not m:
+        tok = line.split()
+        if len(tok) < 8 or not tok[0].endswith(":") or not tok[0][:-1].isdigit():
             continue
-        kind, bind, ndx, name = m.groups()
-        if kind == "SECTION" or not name or name == "UND":
+        if tok[-1].startswith("(") and tok[-1].endswith(")"):
+            tok = tok[:-1]      # "(3)": version index after an undefined name
+        bind = next((t for t in tok[3:] if t in BINDS), "")
+        name, ndx = tok[-1], tok[-2]
+        if not bind or bind == "LOCAL" or ndx == name:
             continue
+        name = name.replace("@@", "@")
         if ndx == "UND":
             if bind != "WEAK":
-                undef.add(name.replace("@@", "@"))
-        elif bind in ("GLOBAL", "WEAK", "UNIQUE"):
-            base, _, ver = name.replace("@@", "@").partition("@")
-            defined.add(base)
-            if ver:
-                defined.add(f"{base}@{ver}")
+                undef.add(name)
+        elif ndx != "ABS" or "@" not in name:
+            defs.append(name)
+    versioned = any("@" in d for d in defs)
+    defined: set[str] = set()
+    for d in defs:
+        base, _, ver = d.partition("@")
+        defined.add(base)
+        defined.add(f"{base}@{ver}" if ver else (base if versioned else f"{base}@*"))
     return needed, undef, defined
+
+
+def satisfied(sym: str, defined: set[str]) -> bool:
+    if sym in defined:
+        return True
+    base, _, ver = sym.partition("@")
+    return bool(ver) and f"{base}@*" in defined
 
 
 def unpack_apexes(sysdir: Path, scratch: Path) -> list[Path]:
@@ -240,12 +258,14 @@ def abi_check(sysdir: Path, vendor_trees: list[Path], scratch: Path) -> tuple[li
     missing_libs: dict[str, set[str]] = {}
     missing_syms: dict[str, set[str]] = {}
     used_system: set[str] = set()
+    unbound: dict[str, set[str]] = {}
     for elf in users:
         needed, undef, _ = info(elf)
         # Breadth-first over the DT_NEEDED graph, as the Android linker searches it.
         defined: set[str] = set()
         seen: set[str] = set()
-        queue = list(needed)
+        # libc, libm and libdl are in the global group of every process.
+        queue = list(needed) + [n for n in ("libc.so", "libm.so", "libdl.so") if n in system_libs]
         while queue:
             name = queue.pop(0)
             if name in seen:
@@ -263,8 +283,13 @@ def abi_check(sysdir: Path, vendor_trees: list[Path], scratch: Path) -> tuple[li
         if any(n in missing_libs for n in seen):
             continue
         for sym in undef:
-            if sym not in defined:
+            if satisfied(sym, defined):
+                continue
+            if "@" in sym:
                 missing_syms.setdefault(sym, set()).add(elf.name)
+            else:
+                # Unversioned: may come from the program that loads it.
+                unbound.setdefault(sym, set()).add(elf.name)
     lines = [f"abi: {len(users)} vendor/odm AArch64 programs and libraries, "
              f"{len(used_system)} system libraries used: {', '.join(sorted(used_system))}"]
     ok = not missing_libs and not missing_syms
@@ -274,6 +299,9 @@ def abi_check(sysdir: Path, vendor_trees: list[Path], scratch: Path) -> tuple[li
     for sym in sorted(missing_syms):
         who = sorted(missing_syms[sym])
         lines.append(f"FAIL symbol {sym} undefined (used by {len(who)}: {', '.join(who[:5])})")
+    if unbound:
+        lines.append(f"note {len(unbound)} unversioned symbols not found in the libraries a file names "
+                     f"(they may come from the program that loads it): {', '.join(sorted(unbound)[:10])}")
     lines.append("ok   every library and symbol the vendor needs is in the system" if ok
                  else f"abi: {len(missing_libs)} libraries and {len(missing_syms)} symbols missing")
     return lines, ok

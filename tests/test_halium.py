@@ -130,3 +130,20 @@ class AbiCheckTests(unittest.TestCase):
             lines, ok = gsi.abi_check(sysdir, trees, Path(temp))
             self.assertFalse(ok)
             self.assertTrue(any("library libc.so not found" in line for line in lines), lines)
+
+
+class ElfInfoTests(unittest.TestCase):
+    def test_unversioned_provider_binds_versioned_reference(self):
+        self.assertTrue(gsi.satisfied("foo@LIBX", {"foo", "foo@*"}))
+        self.assertFalse(gsi.satisfied("foo@LIBX", {"foo", "foo@LIBY"}))
+        self.assertTrue(gsi.satisfied("foo", {"foo"}))
+
+    def test_ifunc_and_os_specific_types(self):
+        with tempfile.TemporaryDirectory() as temp:
+            so = Path(temp) / "libc.so"
+            build_so(so, "static int real(void){return 0;}\n"
+                         "static void *pick(void){return (void*)real;}\n"
+                         "int memcpy_like(void) __attribute__((ifunc(\"pick\")));\n",
+                     version_script="LIBC { global: memcpy_like; local: *; };\n")
+            _, _, defined = gsi.elf_info(so)
+            self.assertIn("memcpy_like@LIBC", defined)
