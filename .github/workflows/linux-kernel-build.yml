@@ -1,0 +1,43 @@
+name: Slot-B Linux kernel build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: op13-linux-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    name: LineageOS 23.2 kernel + Arch options (host only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install kernel host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            bc bison flex make cpio kmod dwarves libelf-dev libssl-dev \
+            clang-18 lld-18 llvm-18 python3 zstd
+
+      - name: Build Image and in-tree modules
+        run: bash ci/linux/build_kernel.sh
+        env:
+          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-linux-kernel
+          ARTIFACT_DIR: ${{ runner.temp }}/op13-linux-kernel-artifacts
+
+      - name: Upload build artifact (not a release, not flashable)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: op13-linux-kernel-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/op13-linux-kernel-artifacts/
+          if-no-files-found: error
+          retention-days: 14
