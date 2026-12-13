@@ -41,6 +41,14 @@ case "$WORKSPACE" in
         exit 2
         ;;
 esac
+# GNU C predefines the macros `linux` and `unix` as 1. Several vendor modules
+# pass their own folder unquoted as TRACE_INCLUDE_PATH, so a path with either
+# word in it (op13-linux-kernel) turns into op13-1-kernel and the trace
+# headers are not found.
+if [[ "$WORKSPACE" =~ (^|[^A-Za-z0-9_])(linux|unix)([^A-Za-z0-9_]|$) ]]; then
+    echo "[!] KERNEL_WORKSPACE must not contain the word linux or unix: $WORKSPACE" >&2
+    exit 2
+fi
 if [ -d "$WORKSPACE" ] && [ -n "$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
     echo "[!] Refusing to use a non-empty workspace: $WORKSPACE" >&2
     exit 2
@@ -112,26 +120,36 @@ RPATH="$(python3 -c 'import os,sys;print(os.path.relpath(*sys.argv[1:]))' "$EXT_
 FAILED=()
 LOGS="$ARTIFACT_DIR/ext-module-logs"
 mkdir -p "$LOGS"
+build_ext() {
+    local jobs="$1" path="$2" kind="$3" log="$4" target cmd
+    for target in "" "INSTALL_MOD_PATH=$STAGING INSTALL_MOD_STRIP=1 KERNEL_UAPI_HEADERS_DIR=$OUT modules_install"; do
+        # shellcheck disable=SC2086 # target is a list of make arguments
+        if [ "$kind" = kbuild ]; then
+            cmd=(make -j"$jobs" "${FLAGS[@]}" -C "$SRC" M="$RPATH/$path" O="$OUT" $target)
+        else
+            cmd=(make -j"$jobs" "${FLAGS[@]}" -C "$EXT_ROOT/$path" M="$RPATH/$path"
+                 KERNEL_SRC="$SRC" OUT_DIR="$OUT" O="$OUT" $target)
+        fi
+        "${cmd[@]}" >>"$log" 2>&1 || return 1
+    done
+}
 for entry in "${EXT_MODULES[@]}"; do
     path="${entry%%:*}"
     kind=""
     [ "$entry" != "$path" ] && kind="${entry#*:}"
     log="$LOGS/$(printf '%s' "$path" | tr '/.' '__').log"
     echo "::group::external module $entry"
-    for target in "" "INSTALL_MOD_PATH=$STAGING INSTALL_MOD_STRIP=1 KERNEL_UAPI_HEADERS_DIR=$OUT modules_install"; do
-        # shellcheck disable=SC2086 # target is a list of make arguments
-        if [ "$kind" = kbuild ]; then
-            cmd=(make -j"$JOBS" "${FLAGS[@]}" -C "$SRC" M="$RPATH/$path" O="$OUT" $target)
-        else
-            cmd=(make -j"$JOBS" "${FLAGS[@]}" -C "$EXT_ROOT/$path" M="$RPATH/$path"
-                 KERNEL_SRC="$SRC" OUT_DIR="$OUT" O="$OUT" $target)
-        fi
-        if ! "${cmd[@]}" >>"$log" 2>&1; then
+    if ! build_ext "$JOBS" "$path" "$kind" "$log"; then
+        # Some directories build the same sources twice through symlinks
+        # (video-driver: msm_video/driver and video/driver both point at
+        # driver/), which races under -j. Retry once, one job at a time.
+        echo "[*] $entry failed with -j$JOBS; retrying with -j1" | tee -a "$log"
+        if ! build_ext 1 "$path" "$kind" "$log"; then
             FAILED+=("$entry")
-            tail -n 40 "$log"
-            break
+            grep -E "error:|Error [0-9]|No such file|No rule" "$log" | head -n 20
+            tail -n 20 "$log"
         fi
-    done
+    fi
     echo "::endgroup::"
 done
 

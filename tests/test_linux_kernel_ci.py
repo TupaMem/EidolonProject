@@ -96,6 +96,20 @@ class LinuxKernelBuildTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertFalse((ROOT / "tmp-ws").exists())
 
+    def test_build_refuses_paths_with_predefined_macros(self) -> None:
+        for name in ("op13-linux-kernel", "unix"):
+            env = os.environ.copy()
+            with tempfile.TemporaryDirectory(prefix="op13-ws-") as temp:
+                env.update({"KERNEL_WORKSPACE": str(Path(temp) / name), "ARTIFACT_DIR": str(Path(temp) / "art")})
+                result = subprocess.run(
+                    ["bash", str(LINUX_CI / "build_kernel.sh")], env=env, text=True, capture_output=True, check=False
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("linux or unix", result.stderr)
+                self.assertFalse((Path(temp) / name).exists())
+        workflow = (ROOT / ".github/workflows/linux-kernel-build.yml").read_text(encoding="utf-8")
+        self.assertIn("KERNEL_WORKSPACE: ${{ runner.temp }}/op13-kernel\n", workflow)
+
     def test_workflow_is_manual_and_actions_are_pinned(self) -> None:
         workflow = (ROOT / ".github/workflows/linux-kernel-build.yml").read_text(encoding="utf-8")
         self.assertRegex(workflow, r"on:\n  workflow_dispatch:\n\n")

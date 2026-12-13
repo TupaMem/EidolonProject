@@ -54,18 +54,18 @@ jobs:
       - name: Build Image, in-tree and vendor modules, dtbs
         run: bash ci/linux/build_kernel.sh
         env:
-          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-linux-kernel
-          ARTIFACT_DIR: ${{ runner.temp }}/op13-linux-kernel-artifacts
+          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-kernel
+          ARTIFACT_DIR: ${{ runner.temp }}/op13-kernel-artifacts
 
       - name: Compare with the modules LineageOS ships
         if: always()
         run: |
           set -euo pipefail
-          art="$RUNNER_TEMP/op13-linux-kernel-artifacts"
-          test -s "$RUNNER_TEMP/op13-linux-kernel/modules-dir" || { echo "[!] No modules were installed"; exit 1; }
+          art="$RUNNER_TEMP/op13-kernel-artifacts"
+          test -s "$RUNNER_TEMP/op13-kernel/modules-dir" || { echo "[!] No modules were installed"; exit 1; }
           python3 ci/linux/compare_modules.py \
             --lineage "$RUNNER_TEMP/lineage" \
-            --modules "$(cat "$RUNNER_TEMP/op13-linux-kernel/modules-dir")" \
+            --modules "$(cat "$RUNNER_TEMP/op13-kernel/modules-dir")" \
             --release "$(cat "$art/kernel-release")" \
             --report "$art/module-compare.txt"
 
@@ -74,6 +74,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: op13-linux-kernel-${{ github.run_number }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/op13-linux-kernel-artifacts/
+          path: ${{ runner.temp }}/op13-kernel-artifacts/
           if-no-files-found: warn
           retention-days: 14
