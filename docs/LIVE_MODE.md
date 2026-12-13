@@ -70,6 +70,16 @@ we control, and it hands the bootloader's own DTB, command line and
 bootconfig to the LineageOS kernel. That kernel then sees almost exactly
 what it sees on a normal boot, minus Android's init.
 
+## On the test phone (PJZ110, ColorOS)
+
+The LineageOS build supports this model (`OP5D0DL1` in its device list).
+In live mode the device tree and bootconfig come from ColorOS's flashed
+`vendor_boot` and `dtbo`, so the first boot tests the LineageOS kernel on
+the ColorOS device tree. The bootloader's `androidboot.prjname = "23821"`
+is carried over unchanged. The bootloader must be unlocked; on ColorOS 16
+in China that needs OnePlus's "Deep Testing" application. Details:
+[`FULL_OS_ARCHITECTURE.md`](FULL_OS_ARCHITECTURE.md#test-phone-pjz110-china-model-coloros).
+
 ## What is still unknown (first things to test)
 
 | Question | How it shows |

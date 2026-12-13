@@ -34,7 +34,7 @@ and writes none of those partitions.
   modem, audio DSP, sensors DSP and radios are separate processors that load
   signed firmware from these partitions. The LineageOS kernel and vendor
   HALs talk to that firmware, so it must be new enough for them: LineageOS
-  for dodge expects the Android 16 OxygenOS firmware.
+  for dodge expects the Android 16 firmware (OxygenOS 16, or ColorOS 16 on the China PJZ110).
 - **Calibration** (`persist`, `modemst1/2`, `fsg`). Unique to each phone
   (IMEI, radio calibration, sensor data). Losing it cannot be undone.
 
@@ -119,8 +119,59 @@ wants to avoid.
    rebuilt with it, which is what every Halium port does. The other choice
    is the LineageOS kernel unchanged with a non-systemd init (OpenRC or
    busybox); Arch is built around systemd, so that costs more later.
-4. **Test device.** Live mode is zero-write. The installer is not, so its
-   first run belongs on a phone you can wipe.
+4. **Test device.** Decided (owner, 2026-12-13): a **PJZ110**, the China
+   model, on ColorOS. Live mode is zero-write; the installer is not, so it
+   runs there first. What that model changes is in the next section.
+
+## Test phone: PJZ110 (China model, ColorOS)
+
+Checked against the LineageOS device trees (`android_device_oneplus_dodge`,
+`android_device_oneplus_sm8750-common`) and the LineageOS 24.0 build:
+
+- **LineageOS accepts it.** The build's device list
+  (`TARGET_OTA_ASSERT_DEVICE`, and `pre-device` in the OTA) is
+  `OP5D0DL1,OP5D55L1`; `OP5D0DL1` is the PJZ110 (project `23821`),
+  `OP5D55L1` the global models (project `23893`). The LineageOS wiki lists
+  PJZ110 among the supported models.
+- **Model-specific files sit in `odm`** (touch panel firmware
+  `odm/firmware/tp/23821`, NFC and charging configs), picked at boot by
+  `ro.boot.prjname`, which the bootloader sets. The installer writes
+  LineageOS's `odm`, so they come along. Live mode carries the bootloader's
+  bootconfig over, so `prjname` reaches the LineageOS kernel too.
+- **Firmware.** LineageOS takes its firmware list from the global
+  `CPH2653_16.0.10.600(EX01)` firmware and its normal install writes that
+  onto every model, PJZ110 included. This package writes no firmware, so a
+  PJZ110 keeps ColorOS's own China firmware, and every hash in
+  `firmware-reference.txt` differs even when that firmware is current.
+  `firmware_check.sh` therefore also reads, read-only, the installed OS's
+  Android version and build (`my_manifest` or `system`, mounted read-only)
+  and the model from `prjname`. On a PJZ110 it treats the hash difference as
+  a note and warns only when the installed OS is not Android 16 (ColorOS 16).
+- **Untested combination.** LineageOS vendor parts (built from global
+  blobs) on ColorOS China firmware has not been reported working or broken.
+  Live mode does not start the modem or DSPs, so radio and audio show only
+  after installation. If they fail, the fix LineageOS itself uses is its
+  firmware: flashed once, the official way
+  ([LineageOS firmware steps for dodge](https://wiki.lineageos.org/devices/dodge/fw_update/)),
+  as the owner's own step. Going back to ColorOS afterwards takes a full
+  ColorOS flash. This project still never writes firmware.
+- **Bootloader unlock.** On ColorOS 16 in China OnePlus requires a "Deep
+  Testing" application before unlocking, one request every 30 days
+  ([Android Authority, Aug 2025](https://www.androidauthority.com/oneplus-bootloader-unlocking-restriction-coloros-16-3587810)).
+  Unlocking also wipes the phone. If this PJZ110 is already unlocked,
+  nothing changes.
+- **Android 17.** If the phone already runs ColorOS 17, the firmware is
+  newer than LineageOS 24.0 expects and the check warns. Do not downgrade
+  without checking anti-rollback first.
+- **`super` on ColorOS.** ColorOS keeps its `my_*` partitions in `super`, so
+  the free space measured on LineageOS (about 6.1 GB) is not what this phone
+  has now. The installer reads the layout first (`lpdump`, read-only) and
+  plans `op13_seed` from what it sees. Writing LineageOS's partitions
+  replaces ColorOS's, so the `my_*` ones have to go; that is part of
+  replacing the OS and is listed for the owner before it happens.
+- **Live mode on PJZ110.** The device tree comes from ColorOS's flashed
+  `vendor_boot` and `dtbo` (see `LIVE_MODE.md`): the LineageOS kernel on the
+  ColorOS device tree is the first thing to test.
 
 ## Installer package (planned)
 
@@ -153,11 +204,14 @@ Installer steps, each one checked before the next:
    installer; every name in `firmware-reference.txt` is refused even if a
    later edit adds it. The logical ones in `super` need `fastbootd` or
    `lptools`; which one is settled when the installer is built.
-5. Refuse if an update merge is pending in `super` (Virtual A/B
+5. Read the `super` layout (`lpdump`, read-only) and show what will be
+   replaced and how much room `op13_seed` gets. On ColorOS that includes
+   its `my_*` partitions.
+6. Refuse if an update merge is pending in `super` (Virtual A/B
    snapshot), since `super` cannot be changed then.
-6. Write `op13_seed` (create it in `super` the first time, resize it if the
+7. Write `op13_seed` (create it in `super` the first time, resize it if the
    new image is larger), then check it against the SHA-256 in the package.
-7. Format `userdata` ext4 and leave it empty. The first boot unpacks the
+8. Format `userdata` ext4 and leave it empty. The first boot unpacks the
    Arch root from `op13_seed`, the same path a factory reset takes, so that
    path is tested on every install.
 

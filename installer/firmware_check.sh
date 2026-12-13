@@ -9,15 +9,23 @@
 # was made from. The installer never writes those partitions; this check only
 # reads the phone's copies and says whether they are the ones that LineageOS
 # build was made with. A difference is a warning: the phone keeps its
-# firmware either way. LineageOS for dodge expects the Android 16 OxygenOS
-# firmware; update it the official way (OxygenOS update, or LineageOS's own
+# firmware either way. LineageOS for dodge expects the Android 16 firmware
+# (OxygenOS 16, or ColorOS 16 on the PJZ110); update it the official way (OS update, or LineageOS's own
 # firmware steps) before installing if the check says it is older.
 #
-# Exit status: 0 = checked (matches or only warnings), 1 = differs and
+# It also reads, read-only, the Android version of the installed OS (from
+# my_manifest or system, mounted read-only) and the model (androidboot.prjname:
+# 23821 is the China PJZ110, 23893 the global models). LineageOS builds its
+# firmware list from the global CPH2653 firmware, so on a PJZ110 still on
+# ColorOS's own firmware every hash differs even when it is current; there
+# the Android version is what counts.
+#
+# Exit status: 0 = checked (matches or only warnings), 1 = a warning and
 # --strict was given, 2 = could not run.
 #
 # Test hooks: OP13_BLOCK_DIR (default /dev/block/by-name), OP13_SLOT
-# (default: the running slot).
+# (default: the running slot), OP13_PRJNAME, OP13_OS_PROPS (a build.prop file
+# to read instead of mounting the installed OS).
 set -u
 
 REF="${1:-}"
@@ -38,6 +46,51 @@ if [ -z "$slot" ] && [ -r /proc/bootconfig ]; then
     slot="$(sed -n 's/^androidboot\.slot_suffix = "\(_[ab]\)"$/\1/p' /proc/bootconfig)"
 fi
 case "$slot" in _a|_b|'') ;; *) say "unexpected slot suffix '$slot'"; exit 2 ;; esac
+
+bootconfig_value() {
+    [ -r /proc/bootconfig ] || return 0
+    sed -n "s/^androidboot\.$1 = \"\([^\"]*\)\"$/\1/p" /proc/bootconfig | head -n 1
+}
+
+prjname="${OP13_PRJNAME:-}"
+if [ -z "$prjname" ] && command -v getprop >/dev/null 2>&1; then
+    prjname="$(getprop ro.boot.prjname 2>/dev/null)"
+fi
+[ -n "$prjname" ] || prjname="$(bootconfig_value prjname)"
+case "$prjname" in
+    23821) model="PJZ110 (China)" ;;
+    23893) model="global (CPH2649/CPH2653/CPH2655)" ;;
+    '') model="unknown" ;;
+    *) model="unknown (project $prjname)" ;;
+esac
+
+# Android version and build of the installed OS, read-only.
+prop() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1; }
+read_os_props() {
+    if [ -n "${OP13_OS_PROPS:-}" ]; then
+        cat "$OP13_OS_PROPS"
+        return 0
+    fi
+    mnt="/tmp/op13-fwcheck-mnt"
+    for part in my_manifest system; do
+        dev="/dev/block/mapper/$part$slot"
+        [ -e "$dev" ] || continue
+        mkdir -p "$mnt" || return 0
+        if mount -t erofs -o ro "$dev" "$mnt" 2>/dev/null ||
+           mount -t ext4 -o ro,noload "$dev" "$mnt" 2>/dev/null; then
+            cat "$mnt/build.prop" "$mnt/system/build.prop" 2>/dev/null
+            umount "$mnt" 2>/dev/null
+        fi
+        rmdir "$mnt" 2>/dev/null
+    done
+}
+props="/tmp/op13-fwcheck-props.$$"
+read_os_props > "$props" 2>/dev/null
+os_android="$(prop ro.build.version.release "$props")"
+os_build="$(prop ro.build.display.full_id "$props")"
+[ -n "$os_build" ] || os_build="$(prop ro.build.display.id "$props")"
+rm -f "$props"
+say "model: $model; installed OS: Android ${os_android:-unknown}${os_build:+, $os_build}"
 
 build="$(sed -n 's/^# Low-level firmware in \(.*\)\.$/\1/p' "$REF" | head -n 1)"
 say "comparing with the firmware of ${build:-the LineageOS build} (slot ${slot:-none}); reading only"
@@ -77,12 +130,27 @@ while read -r name size sha ref_ver; do
 done < "$REF"
 
 say "same: $same, different: $differ, not present: $missing"
+warn=0
+case "$os_android" in
+    16|16.*) ;;
+    '') say "could not read the installed Android version" ;;
+    *)
+        warn=1
+        say "WARNING: the installed OS is Android $os_android; this LineageOS build expects the Android 16 firmware."
+        say "Do not downgrade without checking anti-rollback first."
+        ;;
+esac
 if [ "$differ" -eq 0 ]; then
     say "the phone's firmware is the one this LineageOS build was made with"
-    exit 0
+elif [ "$prjname" = 23821 ]; then
+    say "NOTE: on a PJZ110 with ColorOS's own firmware every partition differs from LineageOS's"
+    say "list (taken from the global CPH2653 firmware), even when it is current. Nothing is changed."
+    say "This combination (LineageOS vendor parts on ColorOS firmware) is untested."
+else
+    warn=1
+    say "WARNING: the phone's firmware is not the one this LineageOS build was made with."
+    say "Nothing is changed. If it is older, update it to the Android 16 firmware the official"
+    say "way before installing; the kernel and vendor parts may not work otherwise."
 fi
-say "WARNING: the phone's firmware is not the one this LineageOS build was made with."
-say "Nothing is changed. If it is older, update it to the Android 16 OxygenOS firmware"
-say "the official way before installing; the kernel and vendor parts may not work otherwise."
-[ "$STRICT" -eq 1 ] && exit 1
+[ "$STRICT" -eq 1 ] && [ "$warn" -eq 1 ] && exit 1
 exit 0

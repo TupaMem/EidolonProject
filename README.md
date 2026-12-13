@@ -26,7 +26,7 @@ Test without touching the phone's storage: [`docs/LIVE_MODE.md`](docs/LIVE_MODE.
 The Android base is the **official LineageOS build for `dodge`** (Linux 6.6
 GKI), downloaded from LineageOS and checked against its published SHA-256
 (`scripts/lineage/fetch_lineage.py`). LineageOS for this phone expects the
-Android 16 OxygenOS firmware underneath. The kernel source used for rebuilds
+Android 16 firmware (OxygenOS 16, or ColorOS 16 on the China PJZ110) underneath. The kernel source used for rebuilds
 is pinned in [`ci/kleaf/manifest.xml`](ci/kleaf/manifest.xml).
 
 ## What is in the repository

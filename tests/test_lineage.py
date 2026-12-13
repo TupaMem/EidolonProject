@@ -230,8 +230,11 @@ class FirmwareCheckTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp)
 
-    def run_check(self, *extra: str) -> subprocess.CompletedProcess:
-        env = dict(os.environ, OP13_BLOCK_DIR=str(self.blocks), OP13_SLOT="_a")
+    def run_check(self, *extra: str, prjname: str = "23893", android: str = "16") -> subprocess.CompletedProcess:
+        props = self.tmp / "build.prop"
+        props.write_text(f"ro.build.version.release={android}\nro.build.display.full_id=TEST_16.0.1\n")
+        env = dict(os.environ, OP13_BLOCK_DIR=str(self.blocks), OP13_SLOT="_a",
+                   OP13_PRJNAME=prjname, OP13_OS_PROPS=str(props))
         return subprocess.run(["sh", str(self.SCRIPT), str(self.ref), *extra], env=env,
                               capture_output=True, text=True)
 
@@ -254,6 +257,21 @@ class FirmwareCheckTests(unittest.TestCase):
         self.assertEqual(self.run_check("--strict").returncode, 1)
         self.assertEqual((self.blocks / "modem_a").read_bytes(), old)
 
+    def test_china_model_difference_is_a_note_not_a_failure(self) -> None:
+        (self.blocks / "modem_a").write_bytes(self.modem.replace(b"MPSS.NEW-2", b"MPSS.CN-2"))
+        (self.blocks / "xbl_a").write_bytes(b"xbl?")
+        r = self.run_check("--strict", prjname="23821")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("model: PJZ110 (China); installed OS: Android 16, TEST_16.0.1", r.stdout)
+        self.assertIn("NOTE: on a PJZ110", r.stdout)
+
+    def test_wrong_android_version_warns(self) -> None:
+        (self.blocks / "modem_a").write_bytes(self.modem)
+        (self.blocks / "xbl_a").write_bytes(b"xbl!")
+        r = self.run_check("--strict", prjname="23821", android="17")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("installed OS is Android 17", r.stdout)
+
     def test_missing_partition_is_reported(self) -> None:
         r = self.run_check()
         self.assertIn("not present: 2", r.stdout)
@@ -262,11 +280,15 @@ class FirmwareCheckTests(unittest.TestCase):
 class NoFirmwareWritesTests(unittest.TestCase):
     def test_check_script_only_reads(self) -> None:
         text = (ROOT / "installer/firmware_check.sh").read_text()
-        for bad in ("of=", "> /dev", ">/dev/block", "--setrw", "blockdev", "flash", "mount "):
+        for bad in ("of=", "> /dev", ">/dev/block", "--setrw", "blockdev", "flash", "remount", "rw,"):
             for line in text.splitlines():
                 if line.lstrip().startswith("#"):
                     continue
                 self.assertNotIn(bad, line)
+        mounts = [l for l in text.splitlines() if " mount " in f" {l.strip()} " and not l.lstrip().startswith("#")]
+        self.assertTrue(mounts)
+        for line in mounts:
+            self.assertRegex(line, r"mount -t (erofs -o ro|ext4 -o ro,noload) ")
 
     def test_workflow_uploads_no_firmware_or_vendor_files(self) -> None:
         text = (ROOT / ".github/workflows/live-lineage.yml").read_text()
