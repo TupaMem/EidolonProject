@@ -129,9 +129,9 @@ wants to avoid.
      unsigned packages, generic mainline-kernel images), and the hybris
      stack ships systemd units (`lxc-android`, phosh, pulseaudio drop-ins)
      that would need rewriting, with elogind or seatd for the compositor.
-   - Decided path (recommended): Arch with systemd, on the LineageOS 6.6
+   - Decided (owner, 2026-12-13): Arch with systemd, on the LineageOS 6.6
      kernel rebuilt from the same source and commit with these options
-     (`ci/linux/` already builds that tree). Changing core options changes
+     (`ci/linux/build_kernel.sh`, workflow `linux-kernel-build.yml`, pinned in `ci/linux/pins-lineage-24.0.env`). Changing core options changes
      struct layouts and symbol CRCs, so the LineageOS-built vendor modules
      do not load on the rebuilt kernel: CI also rebuilds them from
      `LineageOS/android_kernel_oneplus_sm8750-modules` (display, KGSL,

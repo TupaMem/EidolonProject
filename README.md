@@ -42,14 +42,14 @@ is pinned in [`ci/kleaf/manifest.xml`](ci/kleaf/manifest.xml).
 | `scripts/host/backup_partitions.sh` | Read-only backup of every partition except userdata, with SHA-256 and restore notes. Run it before any installation. |
 | `scripts/android_preflight.sh` | Read-only inventory of the phone: slots, bootloader/AVB state, encryption, partitions, kernel config. |
 | `scripts/arch_chroot.sh` | Arch Linux ARM in a chroot under rooted Android, for early GPU tests. No boot or partition change. Untested on a phone. |
-| `ci/linux/` | LineageOS 6.6 kernel from the pinned source with extra options (systemd); the likely kernel for the installed OS (decision 3 in the architecture document). |
+| `ci/linux/`, `linux-kernel-build.yml` | The LineageOS 24.0 dodge kernel rebuilt from the same commits with the options systemd and Halium need, plus every vendor module LineageOS builds (from `android_kernel_oneplus_sm8750-modules`) and the device trees. The kernel of the installed OS (decision 3 in the architecture document). Not boot-tested. |
 | `tests/` | Host tests. |
 
 ### Parked (kept for reference, workflows run only by hand)
 
 | Path | What it was |
 | --- | --- |
-| `docs/ARCH_SLOT_B_PLAN.md`, `ci/kleaf/`, `kernel-build.yml`, `linux-kernel-build.yml` | Dual boot on slot B. Set aside. |
+| `docs/ARCH_SLOT_B_PLAN.md`, `ci/kleaf/`, `kernel-build.yml` | Dual boot on slot B. Set aside. |
 | `ci/mainline/`, `mainline-test-image.yml`, `scripts/host/{make_rootfs_image,serve_rootfs,pull_firmware}.sh`, [`docs/MAINLINE_RAM_BOOT.md`](docs/MAINLINE_RAM_BOOT.md) | Mainline 7.x RAM boot (community port). Kept as an experiment. |
 | `module-src/`, `modules/*.zip`, `scripts/package_module.py`, `scripts/check_module_kmi.py` | Fail-closed dual-boot manager preview module and the old KMI check. |
 

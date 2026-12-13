@@ -1,4 +1,4 @@
-name: Slot-B Linux kernel build
+name: LineageOS kernel rebuild for Arch (systemd) and Halium
 
 on:
   workflow_dispatch:
@@ -12,32 +12,68 @@ concurrency:
 
 jobs:
   kernel:
-    name: LineageOS 23.2 kernel + Arch options (host only)
+    name: LineageOS 24.0 kernel + vendor modules (host only)
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 340
     steps:
       - name: Checkout project
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
 
-      - name: Install kernel host dependencies
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell /usr/local/share/chromium /usr/share/swift \
+            /usr/local/.ghcup /opt/az /usr/local/share/vcpkg
+          df -h "$RUNNER_TEMP"
+
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             bc bison flex make cpio kmod dwarves libelf-dev libssl-dev \
-            clang-18 lld-18 llvm-18 python3 zstd
+            clang-18 lld-18 llvm-18 python3 zstd lz4 file e2fsprogs erofs-utils device-tree-compiler
 
-      - name: Build Image and in-tree modules
+      - name: Download the LineageOS build the pins come from
+        run: |
+          set -euo pipefail
+          source ci/linux/pins-lineage-24.0.env
+          python3 scripts/lineage/fetch_lineage.py "$RUNNER_TEMP/lineage-zip" --file "$LINEAGE_BUILD_FILE" \
+            | tee "$RUNNER_TEMP/fetch.log"
+          zip="$(tail -n 1 "$RUNNER_TEMP/fetch.log")"
+          python3 scripts/lineage/lineage_extract.py "$zip" "$RUNNER_TEMP/lineage"
+          rm -f "$zip"
+          cat "$RUNNER_TEMP/lineage/MANIFEST.txt"
+          release="$(cat "$RUNNER_TEMP/lineage/kernel-release")"
+          case "$release" in
+            *-g"${KERNEL_COMMIT:0:12}") echo "[+] Pinned kernel commit matches $release" ;;
+            *) echo "[!] The build's kernel is $release, not commit ${KERNEL_COMMIT:0:12}; update the pins." >&2; exit 1 ;;
+          esac
+
+      - name: Build Image, in-tree and vendor modules, dtbs
         run: bash ci/linux/build_kernel.sh
         env:
           KERNEL_WORKSPACE: ${{ runner.temp }}/op13-linux-kernel
           ARTIFACT_DIR: ${{ runner.temp }}/op13-linux-kernel-artifacts
 
+      - name: Compare with the modules LineageOS ships
+        if: always()
+        run: |
+          set -euo pipefail
+          art="$RUNNER_TEMP/op13-linux-kernel-artifacts"
+          test -s "$RUNNER_TEMP/op13-linux-kernel/modules-dir" || { echo "[!] No modules were installed"; exit 1; }
+          python3 ci/linux/compare_modules.py \
+            --lineage "$RUNNER_TEMP/lineage" \
+            --modules "$(cat "$RUNNER_TEMP/op13-linux-kernel/modules-dir")" \
+            --release "$(cat "$art/kernel-release")" \
+            --report "$art/module-compare.txt"
+
       - name: Upload build artifact (not a release, not flashable)
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: op13-linux-kernel-${{ github.run_number }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/op13-linux-kernel-artifacts/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
