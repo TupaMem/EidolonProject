@@ -22,6 +22,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Free runner disk space (vendor and odm are unpacked)
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+          df -h "$RUNNER_TEMP"
+
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -66,7 +71,7 @@ jobs:
           python3 scripts/lineage/fetch_lineage.py "$RUNNER_TEMP/lineage-zip" --file "$LINEAGE_BUILD_FILE" \
             | tee "$RUNNER_TEMP/fetch.log"
           zip="$(tail -n 1 "$RUNNER_TEMP/fetch.log")"
-          python3 scripts/lineage/lineage_extract.py "$zip" "$RUNNER_TEMP/lineage"
+          python3 scripts/lineage/lineage_extract.py --os-images "$zip" "$RUNNER_TEMP/lineage"
           rm -f "$zip"
           cat "$RUNNER_TEMP/lineage/vendor-props.txt"
           wc -l "$RUNNER_TEMP/lineage/vendor-hals.txt"
@@ -77,6 +82,8 @@ jobs:
           cp "$RUNNER_TEMP/lineage/vendor-props.txt" "$RUNNER_TEMP/lineage/vendor-hals.txt" "$RUNNER_TEMP/report/"
           echo "gsi_release=$GSI_TAG_USED" > "$RUNNER_TEMP/report/BUILD_INFO.txt"
           python3 ci/halium/inspect_gsi.py "$GSI_IMG" "$RUNNER_TEMP/lineage/vendor-props.txt" \
+            --vendor-image "$RUNNER_TEMP/lineage/images/vendor.img" \
+            --odm-image "$RUNNER_TEMP/lineage/images/odm.img" \
             --report "$RUNNER_TEMP/report/gsi-check.txt"
 
       - name: Upload report (no images)

@@ -71,3 +71,62 @@ class GsiCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def build_so(out: Path, source: str, needed: list[Path] = (), version_script: str | None = None) -> None:
+    import shutil
+    import subprocess
+    if not shutil.which("clang") or not shutil.which("ld.lld"):
+        raise unittest.SkipTest("clang and ld.lld are needed")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    src = out.with_suffix(".c")
+    src.write_text(source)
+    cmd = ["clang", "--target=aarch64-linux-gnu", "-fuse-ld=lld", "-nostdlib", "-shared", "-fPIC",
+           "-o", str(out), str(src), f"-Wl,-soname,{out.name}"]
+    if version_script:
+        vs = out.with_suffix(".map")
+        vs.write_text(version_script)
+        cmd.append(f"-Wl,--version-script={vs}")
+    cmd += [str(p) for p in needed]
+    subprocess.run(cmd, check=True, capture_output=True)
+    src.unlink()
+
+
+class AbiCheckTests(unittest.TestCase):
+    def tree(self, temp: Path, with_bar: bool) -> tuple[Path, list[Path]]:
+        sysdir = temp / "system"
+        body = "int foo(void){return 1;}\n" + ("int bar(void){return 2;}\n" if with_bar else "")
+        script = "LIBC { global: foo; local: *; };\n" + ("LIBC_W { global: bar; } LIBC;\n" if with_bar else "")
+        build_so(sysdir / "lib64/libc.so", body, version_script=script)
+        vendor = temp / "vendor"
+        build_so(vendor / "lib64/libhalutil.so", "int foo(void); int util(void){return foo();}\n",
+                 [sysdir / "lib64/libc.so"])
+        # The HAL itself is linked against a libc that has bar@LIBC_W.
+        stub = temp / "stub/libc.so"
+        build_so(stub, "int foo(void){return 1;}\nint bar(void){return 2;}\n",
+                 version_script="LIBC { global: foo; local: *; };\nLIBC_W { global: bar; } LIBC;\n")
+        build_so(vendor / "bin/hw/hal", "int util(void); int bar(void); int run(void){return util()+bar();}\n",
+                 [vendor / "lib64/libhalutil.so", stub])
+        return sysdir, [vendor]
+
+    def test_all_symbols_present(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sysdir, trees = self.tree(Path(temp), with_bar=True)
+            lines, ok = gsi.abi_check(sysdir, trees, Path(temp))
+            self.assertTrue(ok, lines)
+            self.assertIn("libc.so", lines[0])
+
+    def test_missing_versioned_symbol(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sysdir, trees = self.tree(Path(temp), with_bar=False)
+            lines, ok = gsi.abi_check(sysdir, trees, Path(temp))
+            self.assertFalse(ok)
+            self.assertTrue(any("bar@LIBC_W" in line and "hal" in line for line in lines), lines)
+
+    def test_missing_library(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sysdir, trees = self.tree(Path(temp), with_bar=True)
+            (sysdir / "lib64/libc.so").unlink()
+            lines, ok = gsi.abi_check(sysdir, trees, Path(temp))
+            self.assertFalse(ok)
+            self.assertTrue(any("library libc.so not found" in line for line in lines), lines)

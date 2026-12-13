@@ -63,6 +63,9 @@ VERSION_PARTITIONS = ("modem", "abl", "xbl", "xbl_config", "tz", "aop", "hyp", "
 VERSION_RE = re.compile(rb"QC_IMAGE_VERSION_STRING=([\x21-\x7e]{3,96})")
 WANTED = ("boot", "init_boot", "vendor_boot", "dtbo", "vendor_dlkm", "system_dlkm", "vendor")
 KEEP_IMAGES = ("boot", "init_boot", "vendor_boot", "dtbo")
+# --os-images: also what the full-OS installer writes from LineageOS, kept as
+# images (vendor, odm, vendor_dlkm and system_dlkm are kept too).
+INSTALLER_EXTRA = ("odm", "vbmeta")
 
 # Device names an OTA for the OnePlus 13 may carry in pre-device.
 DODGE_NAMES = {"dodge", "OP5D0DL1", "OP5D55L1"}
@@ -439,7 +442,7 @@ def ota_metadata(zf: zipfile.ZipFile, zip_name: str) -> dict[str, str]:
     return kv
 
 
-def run(zip_path: Path, out: Path, modem_files: bool) -> None:
+def run(zip_path: Path, out: Path, modem_files: bool, os_images: bool = False) -> None:
     if out.exists() and any(out.iterdir()):
         raise ExtractError(f"{out} is not empty; pick a new folder")
     out.mkdir(parents=True, exist_ok=True)
@@ -480,6 +483,8 @@ def run(zip_path: Path, out: Path, modem_files: bool) -> None:
                     print(f"[+] super group {g['name']}: limit {g['size']}, used {used} "
                           f"({', '.join(g['partitions'])})")
             wanted = [p for p in WANTED if p in payload.partitions]
+            if os_images:
+                wanted += [p for p in INSTALLER_EXTRA if p in payload.partitions and p not in wanted]
             if modem_files and "modem" in payload.partitions:
                 wanted.append("modem")
             for name in wanted:
@@ -521,6 +526,8 @@ def run(zip_path: Path, out: Path, modem_files: bool) -> None:
                            check=True)
             print("[+] modem partition files copied (for the live system in RAM only)")
     for name in ("vendor_dlkm", "system_dlkm", "vendor", "odm", "modem"):
+        if os_images and name != "modem":
+            continue
         (images / f"{name}.img").unlink(missing_ok=True)
 
     (out / "MANIFEST.txt").write_text(
@@ -539,11 +546,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("zip", type=Path, help="official LineageOS build for dodge (full ZIP)")
     ap.add_argument("out", type=Path)
+    ap.add_argument("--os-images", action="store_true",
+                    help="also keep odm, vbmeta, vendor, vendor_dlkm and system_dlkm as images (installer package, GSI check)")
     ap.add_argument("--modem-files", action="store_true",
                     help="also unpack the modem partition's files for the live system (RAM only)")
     args = ap.parse_args(argv)
     try:
-        run(args.zip, args.out, args.modem_files)
+        run(args.zip, args.out, args.modem_files, args.os_images)
     except (ExtractError, livepatch.PatchError, OSError, KeyError, subprocess.CalledProcessError) as exc:
         print(f"[!] {exc}", file=sys.stderr)
         return 1

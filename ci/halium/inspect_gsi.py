@@ -13,6 +13,12 @@ has to match, and what this checks from the files alone:
   declares its level as ro.board.api_level / ro.vendor.api_level (YYYYMM from
   Android 15 on) or ro.vendor.build.version.sdk.
 - VNDK: a vendor with ro.vndk.version needs that VNDK APEX in the system.
+- Binary interface (with --vendor-image/--odm-image): every library the
+  vendor's and odm's programs and libraries need that they do not carry
+  themselves (libc, liblog, libbinder_ndk, ...) must be in the system image
+  or one of its APEXes, and must define every symbol and symbol version they
+  use. A system older than the vendor can still pass this; it says the
+  vendor's code can load against it, not that every HAL will behave.
 
 Exit 0 when everything checked matches, 1 when something does not, 2 on a
 usage error. The report goes to stdout and to --report.
@@ -24,7 +30,9 @@ import argparse
 import struct
 import subprocess
 import sys
+import re
 import tempfile
+import zipfile
 from pathlib import Path
 
 SPARSE_MAGIC = 0xED26FF3A
@@ -130,11 +138,154 @@ def check(system_root: Path, vendor: dict[str, str]) -> tuple[list[str], bool]:
     return lines, ok
 
 
+# --- binary interface ---------------------------------------------------------
+
+SYM_RE = re.compile(r"^\s*\d+:\s+[0-9a-fA-F]+\s+\d+\s+(\S+)\s+(\S+)\s+\S+\s+(\S+)\s+(\S+)")
+NEEDED_RE = re.compile(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]")
+
+
+def is_elf(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def elf_info(path: Path) -> tuple[list[str], set[str], set[str]]:
+    """DT_NEEDED, undefined strong symbols, defined symbols (name and name@version)."""
+    r = subprocess.run(["readelf", "-W", "-d", "--dyn-syms", str(path)], capture_output=True, text=True)
+    needed = NEEDED_RE.findall(r.stdout)
+    undef: set[str] = set()
+    defined: set[str] = set()
+    for line in r.stdout.splitlines():
+        m = SYM_RE.match(line)
+        if not m:
+            continue
+        kind, bind, ndx, name = m.groups()
+        if kind == "SECTION" or not name or name == "UND":
+            continue
+        if ndx == "UND":
+            if bind != "WEAK":
+                undef.add(name.replace("@@", "@"))
+        elif bind in ("GLOBAL", "WEAK", "UNIQUE"):
+            base, _, ver = name.replace("@@", "@").partition("@")
+            defined.add(base)
+            if ver:
+                defined.add(f"{base}@{ver}")
+    return needed, undef, defined
+
+
+def unpack_apexes(sysdir: Path, scratch: Path) -> list[Path]:
+    """Unpack system/apex/*.apex and *.capex payloads; return their lib64 folders."""
+    out: list[Path] = []
+    for apex in sorted(list(sysdir.glob("apex/*.apex")) + list(sysdir.glob("apex/*.capex"))):
+        dest = scratch / "apex" / apex.stem
+        try:
+            with zipfile.ZipFile(apex) as z:
+                if "original_apex" in z.namelist():
+                    inner = scratch / f"{apex.stem}.inner"
+                    inner.write_bytes(z.read("original_apex"))
+                    z = zipfile.ZipFile(inner)
+                if "apex_payload.img" not in z.namelist():
+                    continue
+                payload = scratch / f"{apex.stem}.payload"
+                payload.write_bytes(z.read("apex_payload.img"))
+        except zipfile.BadZipFile:
+            continue
+        try:
+            unpack(payload, dest, scratch)
+        except (SystemExit, subprocess.CalledProcessError):
+            continue
+        finally:
+            payload.unlink(missing_ok=True)
+        for sub in ("lib64", "lib64/bionic"):
+            if (dest / sub).is_dir():
+                out.append(dest / sub)
+    return out
+
+
+def library_index(dirs: list[Path]) -> dict[str, Path]:
+    index: dict[str, Path] = {}
+    for d in dirs:
+        for p in sorted(d.rglob("*.so")):
+            if is_elf(p):
+                index.setdefault(p.name, p)
+    return index
+
+
+def abi_check(sysdir: Path, vendor_trees: list[Path], scratch: Path) -> tuple[list[str], bool]:
+    vendor_dirs = [t / "lib64" for t in vendor_trees if (t / "lib64").is_dir()]
+    vendor_libs = library_index(vendor_dirs)
+    system_dirs = [sysdir / "lib64"] + unpack_apexes(sysdir, scratch)
+    system_libs = library_index([d for d in system_dirs if d.is_dir()])
+    cache: dict[Path, tuple[list[str], set[str], set[str]]] = {}
+
+    def info(p: Path):
+        if p not in cache:
+            cache[p] = elf_info(p)
+        return cache[p]
+
+    def find(name: str) -> tuple[Path | None, str]:
+        if name in vendor_libs:
+            return vendor_libs[name], "vendor"
+        if name in system_libs:
+            return system_libs[name], "system"
+        return None, ""
+
+    users = [p for t in vendor_trees for sub in ("bin", "lib64") if (t / sub).is_dir()
+             for p in sorted((t / sub).rglob("*")) if is_elf(p) and elf_machine(p) == "AArch64"]
+    missing_libs: dict[str, set[str]] = {}
+    missing_syms: dict[str, set[str]] = {}
+    used_system: set[str] = set()
+    for elf in users:
+        needed, undef, _ = info(elf)
+        # Breadth-first over the DT_NEEDED graph, as the Android linker searches it.
+        defined: set[str] = set()
+        seen: set[str] = set()
+        queue = list(needed)
+        while queue:
+            name = queue.pop(0)
+            if name in seen:
+                continue
+            seen.add(name)
+            path, where = find(name)
+            if path is None:
+                missing_libs.setdefault(name, set()).add(elf.name)
+                continue
+            if where == "system":
+                used_system.add(name)
+            n2, _, d2 = info(path)
+            defined |= d2
+            queue.extend(n2)
+        if any(n in missing_libs for n in seen):
+            continue
+        for sym in undef:
+            if sym not in defined:
+                missing_syms.setdefault(sym, set()).add(elf.name)
+    lines = [f"abi: {len(users)} vendor/odm AArch64 programs and libraries, "
+             f"{len(used_system)} system libraries used: {', '.join(sorted(used_system))}"]
+    ok = not missing_libs and not missing_syms
+    for name in sorted(missing_libs):
+        who = sorted(missing_libs[name])
+        lines.append(f"FAIL library {name} not found (needed by {len(who)}: {', '.join(who[:5])})")
+    for sym in sorted(missing_syms):
+        who = sorted(missing_syms[sym])
+        lines.append(f"FAIL symbol {sym} undefined (used by {len(who)}: {', '.join(who[:5])})")
+    lines.append("ok   every library and symbol the vendor needs is in the system" if ok
+                 else f"abi: {len(missing_libs)} libraries and {len(missing_syms)} symbols missing")
+    return lines, ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("system_img", type=Path)
     ap.add_argument("vendor_props", type=Path, help="vendor-props.txt from scripts/lineage/lineage_extract.py")
     ap.add_argument("--report", type=Path, required=True)
+    ap.add_argument("--vendor-image", type=Path, help="LineageOS vendor.img, for the binary-interface check")
+    ap.add_argument("--odm-image", type=Path, help="LineageOS odm.img, for the binary-interface check")
     args = ap.parse_args()
     if not args.system_img.is_file() or not args.vendor_props.is_file():
         print("[!] both files must exist", file=sys.stderr)
@@ -143,12 +294,25 @@ def main() -> int:
         tree = Path(temp) / "system"
         kind = unpack(args.system_img, tree, Path(temp))
         lines, ok = check(tree, props(args.vendor_props))
+        trees = []
+        for label, img in (("vendor", args.vendor_image), ("odm", args.odm_image)):
+            if img:
+                unpack(img, Path(temp) / label, Path(temp))
+                trees.append(Path(temp) / label)
+        abi_ok = True
+        if trees:
+            sysdir = tree / "system" if (tree / "system/build.prop").is_file() else tree
+            abi_lines, abi_ok = abi_check(sysdir, trees, Path(temp))
+            lines += abi_lines
     lines.insert(0, f"image: {args.system_img.name} ({kind}, {args.system_img.stat().st_size} bytes)")
     lines.append("verdict: " + ("matches" if ok else "does not match"))
+    if args.vendor_image or args.odm_image:
+        lines.append("abi verdict: " + ("vendor code can load against this system" if abi_ok
+                                        else "vendor code needs libraries or symbols this system lacks"))
     text = "\n".join(lines) + "\n"
     args.report.write_text(text)
     print(text)
-    return 0 if ok else 1
+    return 0 if ok and abi_ok else 1
 
 
 if __name__ == "__main__":
