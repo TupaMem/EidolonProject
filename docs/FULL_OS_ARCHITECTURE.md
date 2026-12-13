@@ -112,13 +112,35 @@ wants to avoid.
    (webOS-ports), already used with a vendor kernel on the CMF Phone 1 by
    cmf-phone1-arch. Later, our own minimal system built from the same
    LineageOS release to match the vendor exactly.
-3. **Kernel.** The official LineageOS kernel lacks options systemd needs (`FHANDLE`,
-   `DEVTMPFS`, `AUTOFS`, `USER_NS`, `PID_NS`, `SYSVIPC`, `POSIX_MQUEUE`).
-   Recommended: the LineageOS 6.6 kernel rebuilt from the same source with
-   those options (`ci/linux/` already builds it) plus the vendor modules
-   rebuilt with it, which is what every Halium port does. The other choice
-   is the LineageOS kernel unchanged with a non-systemd init (OpenRC or
-   busybox); Arch is built around systemd, so that costs more later.
+3. **Kernel and init.** Measured from the LineageOS 24.0 build's own
+   `/proc/config.gz` (CI run 49092647734, `kernel.config` in the artifact):
+   `FHANDLE`, `DEVTMPFS`, `AUTOFS_FS`, `SYSVIPC`, `POSIX_MQUEUE`, `PID_NS`,
+   `IPC_NS`, `USER_NS`, `TMPFS_POSIX_ACL`, `TMPFS_XATTR` and `VT` are off;
+   `CGROUPS`, `CGROUP_BPF`, `NET_NS`, `UTS_NS`, `ANDROID_BINDERFS`, `DRM`
+   and `INPUT_EVDEV` are on. All of the missing ones except `AUTOFS_FS` are
+   built-in only, so no module can add them.
+   - systemd cannot start without `FHANDLE`, and udev needs `DEVTMPFS`.
+   - Halium needs `DEVTMPFS`, `SYSVIPC` and the namespaces whatever the init:
+     the Halium kernel fragments list them, and lxc-android runs Android in
+     a container, which needs `PID_NS`, `IPC_NS` and `USER_NS`.
+   - So a non-systemd init (Artix: OpenRC, runit, s6, dinit) does **not**
+     avoid the rebuild: it removes only `FHANDLE` and `AUTOFS_FS` from the
+     list. Artix for aarch64 is also a community port only (ARMtix:
+     unsigned packages, generic mainline-kernel images), and the hybris
+     stack ships systemd units (`lxc-android`, phosh, pulseaudio drop-ins)
+     that would need rewriting, with elogind or seatd for the compositor.
+   - Decided path (recommended): Arch with systemd, on the LineageOS 6.6
+     kernel rebuilt from the same source and commit with these options
+     (`ci/linux/` already builds that tree). Changing core options changes
+     struct layouts and symbol CRCs, so the LineageOS-built vendor modules
+     do not load on the rebuilt kernel: CI also rebuilds them from
+     `LineageOS/android_kernel_oneplus_sm8750-modules` (display, KGSL,
+     camera, audio, Wi-Fi, data, video, DSP, BT, OPlus drivers; the list is
+     `TARGET_KERNEL_EXT_MODULES` in `android_device_oneplus_sm8750-common`)
+     with DTBs from `android_kernel_oneplus_sm8750-devicetrees`. Each
+     LineageOS update means rebuilding at the new kernel and modules
+     commits; the vendor and odm partitions themselves stay as LineageOS
+     built them. This is what every Halium port does.
 4. **Test device.** Decided (owner, 2026-12-13): a **PJZ110**, the China
    model, on ColorOS. Live mode is zero-write; the installer is not, so it
    runs there first. What that model changes is in the next section.
@@ -160,6 +182,14 @@ Checked against the LineageOS device trees (`android_device_oneplus_dodge`,
   ([Android Authority, Aug 2025](https://www.androidauthority.com/oneplus-bootloader-unlocking-restriction-coloros-16-3587810)).
   Unlocking also wipes the phone. If this PJZ110 is already unlocked,
   nothing changes.
+- **Now on EvolutionX (owner, 2026-12-13).** The bootloader is already
+  unlocked, so the Deep Testing step is done. EvolutionX is LineageOS-based
+  and installs firmware the LineageOS way, so the firmware on the phone is
+  whatever EvolutionX's last install left, probably the global LineageOS
+  set; hashes may well match `firmware-reference.txt`. On a custom ROM the
+  Android version does not date the firmware, so `firmware_check.sh`
+  detects one (`ro.lineage.*`, `ro.evolution.*`, `ro.modversion`) and goes
+  by the partition hashes alone, warning on any difference.
 - **Android 17.** If the phone already runs ColorOS 17, the firmware is
   newer than LineageOS 24.0 expects and the check warns. Do not downgrade
   without checking anti-rollback first.

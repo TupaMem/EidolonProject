@@ -70,14 +70,21 @@ we control, and it hands the bootloader's own DTB, command line and
 bootconfig to the LineageOS kernel. That kernel then sees almost exactly
 what it sees on a normal boot, minus Android's init.
 
-## On the test phone (PJZ110, ColorOS)
+## On the test phone (PJZ110, now EvolutionX)
 
 The LineageOS build supports this model (`OP5D0DL1` in its device list).
-In live mode the device tree and bootconfig come from ColorOS's flashed
+In live mode the device tree and bootconfig come from the flashed
 `vendor_boot` and `dtbo`, so the first boot tests the LineageOS kernel on
-the ColorOS device tree. The bootloader's `androidboot.prjname = "23821"`
+that device tree. The bootloader's `androidboot.prjname = "23821"`
 is carried over unchanged. The bootloader must be unlocked; on ColorOS 16
-in China that needs OnePlus's "Deep Testing" application. Details:
+in China that needs OnePlus's "Deep Testing" application.
+
+The owner's PJZ110 now runs EvolutionX, so it is already unlocked and the
+device tree comes from EvolutionX's `vendor_boot` and `dtbo`. EvolutionX is
+built from the same LineageOS device trees, so that device tree is likely
+much closer to the LineageOS kernel than ColorOS's would be. Run
+`installer/firmware_check.sh` first: it recognises the custom ROM and
+compares the firmware hashes only. Details:
 [`FULL_OS_ARCHITECTURE.md`](FULL_OS_ARCHITECTURE.md#test-phone-pjz110-china-model-coloros).
 
 ## What is still unknown (first things to test)

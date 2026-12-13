@@ -89,8 +89,14 @@ read_os_props > "$props" 2>/dev/null
 os_android="$(prop ro.build.version.release "$props")"
 os_build="$(prop ro.build.display.full_id "$props")"
 [ -n "$os_build" ] || os_build="$(prop ro.build.display.id "$props")"
+# A custom ROM (LineageOS, EvolutionX, ...) carries its own version, which
+# says nothing about how old the firmware underneath is.
+custom=""
+if grep -qE '^ro\.(lineage|evolution|modversion|crdroid)' "$props" 2>/dev/null; then
+    custom=1
+fi
 rm -f "$props"
-say "model: $model; installed OS: Android ${os_android:-unknown}${os_build:+, $os_build}"
+say "model: $model; installed OS: Android ${os_android:-unknown}${os_build:+, $os_build}${custom:+ (custom ROM)}"
 
 build="$(sed -n 's/^# Low-level firmware in \(.*\)\.$/\1/p' "$REF" | head -n 1)"
 say "comparing with the firmware of ${build:-the LineageOS build} (slot ${slot:-none}); reading only"
@@ -131,9 +137,10 @@ done < "$REF"
 
 say "same: $same, different: $differ, not present: $missing"
 warn=0
-case "$os_android" in
-    16|16.*) ;;
-    '') say "could not read the installed Android version" ;;
+case "$custom:$os_android" in
+    1:*) say "a custom ROM is installed, so its Android version does not date the firmware; go by the partitions below" ;;
+    :16|:16.*) ;;
+    :) say "could not read the installed Android version" ;;
     *)
         warn=1
         say "WARNING: the installed OS is Android $os_android; this LineageOS build expects the Android 16 firmware."
@@ -142,7 +149,7 @@ case "$os_android" in
 esac
 if [ "$differ" -eq 0 ]; then
     say "the phone's firmware is the one this LineageOS build was made with"
-elif [ "$prjname" = 23821 ]; then
+elif [ "$prjname" = 23821 ] && [ -z "$custom" ]; then
     say "NOTE: on a PJZ110 with ColorOS's own firmware every partition differs from LineageOS's"
     say "list (taken from the global CPH2653 firmware), even when it is current. Nothing is changed."
     say "This combination (LineageOS vendor parts on ColorOS firmware) is untested."

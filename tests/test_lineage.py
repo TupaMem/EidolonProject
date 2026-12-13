@@ -232,9 +232,10 @@ class FirmwareCheckTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp)
 
-    def run_check(self, *extra: str, prjname: str = "23893", android: str = "16") -> subprocess.CompletedProcess:
+    def run_check(self, *extra: str, prjname: str = "23893", android: str = "16",
+                  more_props: str = "") -> subprocess.CompletedProcess:
         props = self.tmp / "build.prop"
-        props.write_text(f"ro.build.version.release={android}\nro.build.display.full_id=TEST_16.0.1\n")
+        props.write_text(f"ro.build.version.release={android}\nro.build.display.full_id=TEST_16.0.1\n{more_props}")
         env = dict(os.environ, OP13_BLOCK_DIR=str(self.blocks), OP13_SLOT="_a",
                    OP13_PRJNAME=prjname, OP13_OS_PROPS=str(props))
         return subprocess.run(["sh", str(self.SCRIPT), str(self.ref), *extra], env=env,
@@ -273,6 +274,16 @@ class FirmwareCheckTests(unittest.TestCase):
         r = self.run_check("--strict", prjname="23821", android="17")
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("installed OS is Android 17", r.stdout)
+
+    def test_custom_rom_on_pjz110_goes_by_the_partitions(self) -> None:
+        (self.blocks / "modem_a").write_bytes(self.modem.replace(b"MPSS.NEW-2", b"MPSS.OLD-1"))
+        (self.blocks / "xbl_a").write_bytes(b"xbl!")
+        r = self.run_check("--strict", prjname="23821", more_props="ro.evolution.version=11\n")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("(custom ROM)", r.stdout)
+        self.assertIn("does not date the firmware", r.stdout)
+        self.assertIn("phone has MPSS.OLD-1", r.stdout)
+        self.assertNotIn("NOTE: on a PJZ110", r.stdout)
 
     def test_missing_partition_is_reported(self) -> None:
         r = self.run_check()
