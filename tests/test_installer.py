@@ -250,6 +250,30 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("init_boot", r.stderr)
 
+    def test_make_package_output_installs(self):
+        src = self.tmp / "src"
+        (src / "lineage/images").mkdir(parents=True)
+        (src / "boot").mkdir()
+        for name in ("dtbo", "vbmeta", "vendor", "odm", "vendor_dlkm", "system_dlkm"):
+            (src / "lineage/images" / f"{name}.img").write_bytes(name.encode())
+        for name in ("boot", "init_boot", "vendor_boot"):
+            (src / "boot" / f"{name}.img").write_bytes(name.encode())
+        (src / "lineage/firmware-reference.txt").write_text("modem 1 " + "0" * 64 + " x\n")
+        (src / "lineage/MANIFEST.txt").write_text("zip=lineage.zip\nbuild=b\nkernel_release=r\n")
+        (src / "gsi.img").write_bytes(b"gsi")
+        (src / "seed.erofs").write_bytes(b"seed" * 10)
+        out = self.tmp / "made"
+        r = subprocess.run(["bash", str(ROOT / "installer/make_package.sh"), "--lineage", str(src / "lineage"),
+                            "--gsi", str(src / "gsi.img"), "--seed", str(src / "seed.erofs"),
+                            "--boot", str(src / "boot"), "--out", str(out)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("lineage_zip=lineage.zip", (out / "PACKAGE.txt").read_text())
+        self.pkg = out
+        r, writes = self.run_install("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("create   op13_seed_a  (40 bytes)", r.stdout)
+        self.assertEqual(writes, [])
+
     def test_never_writes_forbidden_names(self):
         text = INSTALL.read_text()
         for name in ("recovery", "metadata", "persist", "vbmeta_system"):

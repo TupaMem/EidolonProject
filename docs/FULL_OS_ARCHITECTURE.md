@@ -19,7 +19,7 @@ UBports, Droidian and others, with Arch as the distribution.
 | --- | --- | --- | --- |
 | Low-level firmware partitions: `xbl`, `xbl_config`, `abl`, `tz`, `hyp`, `aop`, `devcfg`, `modem`, `dsp`, `bluetooth`, `keymaster`, … (every name in `firmware-reference.txt`), and the calibration data `persist`, `modemst1/2`, `fsg` | `vendor_boot`, `dtbo`, `vbmeta`, and in `super`: `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`, plus our `op13_seed` (base Arch image); `boot`/`init_boot` with the LineageOS kernel (or our rebuild of it, **Decision 3**) and our initramfs | `system`: a minimal Halium system image, run in a container | `userdata`: formatted for the Arch root (**Decision 1**), so every Android app and file is gone |
 
-The OS parts come from the LineageOS ZIP bundled in the package (taken out
+The OS parts come from the official LineageOS ZIP, put into the package (taken out
 by `scripts/lineage/lineage_extract.py`), never from what the phone had. The
 official LineageOS ZIP for dodge does carry firmware images too
 (`ships_fw: true` in the LineageOS wiki data); this package leaves them out
@@ -203,47 +203,64 @@ Checked against the LineageOS device trees (`android_device_oneplus_dodge`,
   `vendor_boot` and `dtbo` (see `LIVE_MODE.md`): the LineageOS kernel on the
   ColorOS device tree is the first thing to test.
 
-## Installer package (planned)
+## Installer (written, not tested on a phone)
 
-A recovery-flashable ZIP for LineageOS recovery (`adb sideload`):
+The installer runs on the PC: `installer/install.sh` drives LineageOS
+recovery over adb and then fastbootd. Creating and resizing logical
+partitions in `super` (`op13_seed`, the Halium system) needs fastbootd, the
+userspace fastboot that LineageOS recovery starts with `adb reboot
+fastboot`; a sideload ZIP would need a static `lptools` of our own inside
+recovery. This way every write goes through the phone's own fastbootd code.
+
+The package is a folder made by `installer/make_package.sh` (it holds vendor
+files and a GSI, so it stays on the PC and is never uploaded):
 
 ```
-META-INF/com/google/android/update-binary   shell installer
-op13/lineage/                               OS parts of one LineageOS build:
-                                            boot, init_boot, vendor_boot, dtbo,
-                                            vbmeta, vendor, odm, vendor_dlkm,
-                                            system_dlkm, MANIFEST.txt
-op13/firmware-reference.txt                 that build's firmware list (read-only check)
-op13/firmware_check.sh                      installer/firmware_check.sh
-op13/halium-system.img                      the Halium system (Decision 2)
-op13/op13-seed.erofs                        the base Arch root, read-only (see below)
-op13/SHA256SUMS
+images/dtbo.img vbmeta.img vendor.img odm.img vendor_dlkm.img system_dlkm.img
+                                  from lineage_extract.py --os-images
+images/boot.img init_boot.img vendor_boot.img
+                                  rebuilt kernel and our early-boot init
+images/system.img                 the Halium system (Decision 2)
+images/op13_seed.img              the base Arch root (see below)
+firmware-reference.txt            that LineageOS build's firmware list
+firmware_check.sh install.sh PACKAGE.txt SHA256SUMS
 ```
 
-Installer steps, each one checked before the next:
+`install.sh PACKAGE --backup op13-backup/MANIFEST.txt [--dry-run]`, each
+step checked before the next:
 
-1. Refuse unless the device is `dodge`, the bootloader is unlocked and the
-   ZIP's checksums match.
-2. Refuse unless the `MANIFEST.txt` of a backup made by
-   `scripts/host/backup_partitions.sh` was pushed to recovery's `/tmp` first
-   and names this phone's serial (the backup itself stays on the PC).
-3. Run `firmware_check.sh` (read-only). On a difference, show the warning
-   and ask whether to go on; the firmware is never changed.
-4. Write only the partitions in the middle column of the table above, from
-   `op13/lineage/`, to the active slot. The write list is fixed in the
-   installer; every name in `firmware-reference.txt` is refused even if a
-   later edit adds it. The logical ones in `super` need `fastbootd` or
-   `lptools`; which one is settled when the installer is built.
-5. Read the `super` layout (`lpdump`, read-only) and show what will be
-   replaced and how much room `op13_seed` gets. On ColorOS that includes
-   its `my_*` partitions.
-6. Refuse if an update merge is pending in `super` (Virtual A/B
-   snapshot), since `super` cannot be changed then.
-7. Write `op13_seed` (create it in `super` the first time, resize it if the
-   new image is larger), then check it against the SHA-256 in the package.
-8. Format `userdata` ext4 and leave it empty. The first boot unpacks the
-   Arch root from `op13_seed`, the same path a factory reset takes, so that
-   path is tested on every install.
+1. Package: every file matches `SHA256SUMS`; every image is on the fixed
+   write list; none is named in `firmware-reference.txt` or on the
+   never-write list (`persist`, `modemst1/2`, `fsg`, `metadata`, `misc`,
+   `frp`, `recovery`, `vbmeta_system`, `vbmeta_vendor`, ...).
+2. Recovery (adb): exactly one phone, `dodge`, with the serial named in the
+   backup's `MANIFEST.txt` (made by `scripts/host/backup_partitions.sh`).
+   `firmware_check.sh` runs read-only; a difference is shown in the plan,
+   the firmware is never changed.
+3. fastbootd: the same serial, `is-userspace` yes, `unlocked` yes,
+   `snapshot-update-status` none (no update merge pending), the active
+   slot, and the logical partitions of that slot. `system_ext`, `product`
+   and ColorOS's `my_*` are deleted (the Halium system replaces them); any
+   other unknown logical partition stops the install.
+4. The plan is printed. Nothing is written until `yes` is typed.
+   `--dry-run` stops here.
+5. Active slot only: delete the partitions above; flash `system` (GSI),
+   `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`; create or resize
+   `op13_seed` and flash it; flash `boot`, `init_boot`, `vendor_boot`,
+   `dtbo`; flash `vbmeta` with verity and verification off (our boot images
+   are not signed by LineageOS); `format:ext4 userdata`. The other slot is
+   never touched.
+
+The first boot unpacks Arch from `op13_seed` into the empty `userdata`, the
+same path a factory reset takes. LineageOS recovery's factory reset formats
+`userdata` as f2fs, so the early-boot init has to accept an empty f2fs
+`userdata` as well as ext4.
+
+Tested only against fake `adb` and `fastboot` (`tests/test_installer.py`):
+the exact write sequence for slot a and b, the dry run, and every refusal.
+Untested on a phone: whether fastbootd on dodge formats `userdata` from
+the PC and accepts `create-logical-partition` while the other slot's
+partitions exist.
 
 ### Arch base image (`op13_seed`) and restore after a factory reset
 
@@ -266,7 +283,7 @@ checked once the image is built.
 | **`op13_seed` in `super` (chosen)** | yes | yes, about 6 GB free | One more logical partition; the installer already writes logical partitions, and it never touches vendor ones beyond the table above. |
 | Inside the `system` image, next to Halium | yes | yes | Ties every Arch base update to a Halium image rebuild. |
 | `boot`/`init_boot` ramdisk | yes | no: `boot` is 96 MiB and the kernel takes about 40 MB | — |
-| Only in the ZIP on the PC | no | — | After a reset you sideload the ZIP again. Stays the fallback anyway. |
+| Only in the package on the PC | no | — | After a reset you run the installer again. Stays the fallback anyway. |
 
 **How the restore works** (in our initramfs, before `switch_root`):
 
@@ -284,7 +301,7 @@ checked once the image is built.
 
 What it brings back is the clean base from the last install: user files in
 `/home` and anything installed later are gone after a reset, and `pacman
--Syu` brings the system up to date. Installing a newer ZIP refreshes
+-Syu` brings the system up to date. Installing a newer package refreshes
 `op13_seed`. Rejected alternative: running Arch as an overlay on top of the
 read-only seed, which avoids the copy but makes every package update
 shadow files in the seed and leaves two layers to keep in step.
