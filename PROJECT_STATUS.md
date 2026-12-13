@@ -11,17 +11,23 @@ the slot-B kernel without editing `gki_defconfig`.
 
 ## Summary
 
+Direction since 2026-12-13: a full OS installed from recovery in place of the
+Android system, on the phone's own kernel, vendor HALs and firmware, with Arch
+Linux ARM on top (`docs/FULL_OS_ARCHITECTURE.md`). Tested first in live mode,
+which writes nothing (`docs/LIVE_MODE.md`). Dual boot on slot B and the
+mainline 7.x image are parked.
+
 | Area | State |
 | --- | --- |
 | Target ROM | LineageOS 23.2, kernel `0c7e7eb` (Linux 6.6.144), pinned in `ci/kleaf/manifest.xml`. |
-| Kernel build | Slot-B kernel from the LineageOS 23.2 tree with `ci/linux/op13-linux.config` (systemd options): Image and in-tree modules build in Actions (run `49053649455`). The older common-GKI build (`kernel-build.yml`) is kept but is not the ROM's kernel base. Nothing boot-tested. |
-| Vendor module KMI | No longer a blocker for slot B: LineageOS builds its kernel from source, so slot B ships modules built with its own kernel. The old EvolutionX check (72 CRC mismatches) is kept below for reference. |
-| Arch rootfs | `scripts/arch_chroot.sh` sets up Arch Linux ARM in a chroot under Android (untested on a phone). No bootable rootfs yet. |
-| RAM test boot (mainline) | `ci/mainline/` builds `op13-ramboot.img` for `fastboot boot` in Actions (run `49060563637`): the community OnePlus 13 port on 7.3-rc6, no UFS driver, root image served from the PC over USB. Not run on a phone. See `docs/MAINLINE_RAM_BOOT.md`. |
-| Boot integration (slot B) | Not started; design only, see `docs/ARCH_SLOT_B_PLAN.md`. |
-| GPU / display | Adreno 830 is now supported by upstream drm/msm and Mesa; a community mainline port reports GPU and display working on the OnePlus 13. Not tested here. |
-| Phone tests | None. The read-only preflight has not been run on the target yet. |
-| Android-side module | Fail-closed status preview only. Not an installer, does not block OTA. |
+| Live mode (current) | `ci/live/` builds `op13-live-template.img` in Actions (`live-boot-template.yml`). The whole chain (stage 1, kexec, stage 2, root image over the network, RAM overlay) passes in QEMU with a stand-in kernel, locally and in CI (run `49082091074`). Not run on a phone. |
+| Full OS installer | Designed (`docs/FULL_OS_ARCHITECTURE.md`); four decisions are open, all the owner's. Not built; it comes after live mode works on the phone. |
+| Backup | `scripts/host/backup_partitions.sh`: read-only, every partition except userdata, SHA-256 checked. Not run on a phone. |
+| Kernel for the full OS | The stock kernel lacks options systemd needs. `ci/linux/` builds the LineageOS 6.6 kernel with them (run `49053649455`); its vendor modules are not rebuilt yet. |
+| Arch rootfs | `scripts/live/make_live_rootfs.sh` (erofs, for live mode) and `scripts/arch_chroot.sh` (chroot under Android). Neither run on a phone. |
+| GPU | Planned: Turnip on KGSL with the community gen8 patches (Banners-Turnip A8xx Linux builds). Not tested. |
+| Phone tests | None. |
+| Parked | Slot-B dual boot (`docs/ARCH_SLOT_B_PLAN.md`, `ci/kleaf/`), mainline RAM image (`ci/mainline/`, run `49060563637`), the dual-boot manager preview module. Workflows run only by hand. |
 
 ## Kernel build results
 
@@ -38,6 +44,8 @@ Full procedure: [`docs/KLEAF_ACTIONS_BUILD.md`](docs/KLEAF_ACTIONS_BUILD.md).
 | [`41966055592`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/41966055592) | **Passed** (commit `cf78b8d`). Same build plus `vmlinux.symvers` and `kernel_aarch64_Module.symvers` (artifact `op13-gki-base-image-8-1`). |
 | [`49053649455`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/49053649455) | **Passed** (commit `0c69ae6`, `linux-kernel-build.yml`). Slot-B kernel from the LineageOS 23.2 tree: `6.6.144-4k-g0c7e7eb67745`, all 10 `op13-linux.config` options present, 427 in-tree modules (artifact `op13-linux-kernel-1-1`). Vendor modules (display, KGSL) not built. Not boot-tested. |
 | [`49060563637`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/49060563637) | **Passed** (commit `5025c9d`, `mainline-test-image.yml`). RAM-only `op13-ramboot.img`, 43,999,232 bytes, on `7.3.0-rc6-g6cc4b65df980`; all 53 platform and 32 mainline options present in both stages; 1157 in-tree modules (artifact `op13-mainline-test-image-3-1`). Not run on a phone. |
+| `49080554038` | Failed (commit `380ac62`, `live-boot-template.yml`): template built; QEMU check stopped because the runner has no PXE ROM for the emulated network card. Fixed in `6818ca5`. |
+| [`49082091074`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/49082091074) | **Passed** (commit `6818ca5`, `live-boot-template.yml`). `op13-live-template.img`, 48,099,328 bytes, 32 MiB payload slot; all 37 stage-1 options present; QEMU chain test passed end to end (artifact `op13-live-template-2-1`). Not run on a phone. |
 
 Artifacts expire after 14 days and are not releases. None is flashable.
 
@@ -60,20 +68,22 @@ LineageOS 23.2 build in use.
 
 ## Open problems
 
-1. **First RAM boot.** Path B (mainline) was chosen on 2026-12-13. Nobody
-   has run `op13-ramboot.img` yet; stage 1 has only ever booted on OxygenOS's
-   DTB in the community port, not on LineageOS's.
-2. **Vendor modules for path A.** Only if path A is revived:
-   `ci/linux/build_kernel.sh` builds in-tree modules only.
-3. **Rootfs location without repartitioning.** The RAM test uses an image on
-   the PC over USB. For daily use it is still undecided; options are in the plan.
-4. **GPU.** Path A needs the vendor KGSL/display modules and a Turnip build
-   with the KGSL backend; path B uses upstream drm/msm and Mesa. Neither tested.
-5. **OTA.** Android A/B OTA writes the inactive slot. Nothing blocks it yet; OTA
-   on slot A would overwrite slot B.
-6. **Bootloader state.** Every slot-B path needs an unlocked bootloader.
-   Unlocking wipes user data, so it must already be unlocked on a phone whose
-   data must survive.
+1. **Kexec into the stock kernel.** Omamobile showed mainline → mainline
+   kexec on this phone; stock GKI 6.6 after a mainline stage 1 is untested
+   (Gunyah, SMMU and GIC state). This is the first thing live mode answers.
+2. **Vendor modules without Android's init.** Stage 2 loads the first-stage
+   and dlkm modules in `modules.load` order with plain `insmod`, and has no
+   ueventd. Some modules may need properties or user-space helpers.
+3. **Kernel for the installed OS.** Stock kernel with a non-systemd init, or
+   the LineageOS kernel rebuilt with Halium options and its vendor modules
+   rebuilt with it (recommended). Owner's decision.
+4. **Halium system.** LuneOS Halium 16 GSI first, or a minimal system built
+   from LineageOS 23.2. Owner's decision.
+5. **Installing erases Android data.** The recommended layout formats
+   `userdata` for the Arch root. Owner's decision, and the first install
+   belongs on a phone that can be wiped.
+6. **GPU on Adreno 830** needs community Turnip patches until Mesa carries
+   gen8 support for KGSL on this chip.
 
 ## Removed on 2026-12-13
 
