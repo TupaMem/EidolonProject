@@ -1,7 +1,7 @@
 # Pinned Kleaf build on GitHub Actions
 
 The workflow `.github/workflows/kernel-build.yml` is a manual, host-only build
-of the pinned common GKI base Image intended for the OnePlus 13 `sun/perf` port.
+of the pinned common GKI base Image for the OnePlus 13 slot-B Linux port.
 Start it from **GitHub → Actions → OnePlus 13 GKI base Image build → Run
 workflow**. It is intentionally not triggered by pushes or pull requests: a
 full Kleaf compile consumes hours and substantial runner disk space.
@@ -50,62 +50,26 @@ remain unvalidated.
 ## Pins and changes
 
 - `manifest.xml` locks the common kernel, Kleaf/build dependencies, and the
-  pinned OnePlus kernel/modules/device-tree source revisions used by the wider
-  project. Only the common GKI target is built by this workflow.
+  LineageOS 23.2 kernel/modules/device-tree revisions of the reference ROM.
+  Only the common GKI target is built by this workflow.
 - `pins.env` records the pinned repo client, upstream manifest provenance and
   OnePlus helper revision. The exact project overlay patch and USER_NS fragment
   are included in the artifact.
 - The repo client launcher checksum and source commit are verified before
   initialization; `repo init` fetches that exact commit from the official
   Gerrit remote.
-- Kleaf compatibility patches for a future vendor-module build remain under
-  `ci/kleaf/patches/`; this GKI Image workflow applies only the USER_NS overlay.
-  Changes to any pin or build patch require review and a fresh successful
-  Actions build. The first run starts with an empty Bazel cache and may take
+- `ci/kleaf/patches/` holds only the USER_NS overlay patch and its fragment.
+  Kernel options for Arch userspace go into `op13-userns.fragment`, never into
+  `gki_defconfig`. Changes to any pin, patch or fragment require review and a
+  fresh successful Actions build with the ABI gate. The first run starts with an empty Bazel cache and may take
   several hours. GitHub-hosted runner limits or source-host throttling can stop
   it; in that case the artifact/log records the failure, and no local fallback
   build should be started automatically.
 
-## Current status
+## Results
 
-Actions run `41669250057` reached vendor-module `modpost` but failed with
-unresolved symbols: the pinned GKI KMI does not export
-`make_kuid`/`from_kuid_munged` while this profile enables `USER_NS`. Follow-up
-run `41781537334` confirmed that `make_goals=["Image"]` cannot be used on the
-mixed-tree `//msm-kernel:sun_perf` target: Kbuild reports `No rule to make
-target 'vmlinux', needed by 'Image'`. Its common dependency completed, but its
-GKI Image was not collected. New run [`41832263687`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/41832263687),
-commit `27d4536`, completed successfully: `CONFIG_USER_NS=y` was applied, the
-pinned `//common:kernel_aarch64_abi_diff` gate passed, and the raw Image was
-built and collected. Image SHA-256:
-`bc7e05a335cde38dafe232355d9ac26ce767ffad5f689b98ffec7056d9450d30`.
-The artifact is `op13-gki-base-image-7-1`. This validates the pinned common GKI
-baseline only; it does not build or validate matching OnePlus vendor modules,
-the Arch Linux ARM rootfs, bootability, or device behavior. The ABI log also
-contains STG `multiple IDs found` warnings; the enforced diff nevertheless
-returned success.
-
-Run [`41966055592`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/41966055592),
-commit `cf78b8d`, completed with the updated collector. Its artifact
-`op13-gki-base-image-8-1` contains both symvers files, and all entries in
-`SHA256SUMS` verified. The raw Image SHA-256 is recorded in that artifact.
-Comparing the 587 modules extracted from the matching EvolutionX payload against
-that GKI produced **no vendor KMI pass**: across all 587 vendor/system modules,
-33,128 imports matched, 72 CRC references mismatched across five interconnect
-symbols (`devm_of_icc_get`, `icc_put`, `icc_set_bw`, `icc_set_tag`, `of_icc_get`),
-and eight `zram.ko` imports were unresolved against the GKI tables and extracted
-peer modules. Vendor-only comparison had the same 72 CRC mismatches and no
-unresolved imports; system-only comparison had no CRC mismatches but those eight
-unresolved `zram.ko` imports. There were no conflicting provider CRCs. The
-ROM→GKI CRC pairs were: `devm_of_icc_get` `d9261ec1→cc6ed93c`, `icc_put`
-`a5520429→c3da920e`, `icc_set_bw` `912111d7→54401b7c`, `icc_set_tag`
-`e96fdcf5→27eaa7a4`, and `of_icc_get` `a5fa9ca9→b1cf4f18`.
-
-This is a static ABI metadata incompatibility signal for the tested common GKI
-artifact, not proof about boot behavior or the active device kernel. Do not claim
-OnePlus vendor-module KMI compatibility for this Image. The CRC parser agreed
-with `modprobe --dump-modversions` on all 587 modules; additionally, 4,182
-module-to-module import references matched the parsed peer-export CRCs.
+Run results, artifact checksums and the vendor-module KMI findings are recorded
+only in [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md).
 
 ## Local validation without compiling the kernel
 

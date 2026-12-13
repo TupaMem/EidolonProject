@@ -1,85 +1,85 @@
-# Project status and validation limits
+# Project status
 
-## Current state
+This is the single status file. Other documents describe design and procedures
+and link here for results.
 
-This is an experimental source repository, not a validated OnePlus 13 dual-boot solution. The original uploaded archive contained a corrupted `.git` directory, which was not imported. The repository has a fresh Git history.
+Last updated: 2026-12-13.
 
-The module has been reworked into a **read-only preview** and rebuilt from `module-src/`:
+## Summary
 
-- updater commands that would write partitions, change slots, reboot, install Linux, restore images, or flash OTA now fail closed;
-- the slot guardian is a status/disabled-operation stub;
-- the early boot hook does not set block devices read-only;
-- boot service does not run an automatic guardian;
-- the web page is static, has no root bridge or remote JavaScript, and reports no simulated success;
-- the package install script identifies itself as preview-only.
-- it does **not** disable the Android OTA updater; OTA blocking is only part of the proposed design.
+| Area | State |
+| --- | --- |
+| Target ROM | LineageOS 23.2, kernel `0c7e7eb` (Linux 6.6.144), pinned in `ci/kleaf/manifest.xml`. |
+| Kernel build | Common GKI `Image` with `CONFIG_USER_NS=y` builds in CI and passes the pinned GKI ABI gate. Not boot-tested. |
+| Vendor module KMI | **Open.** Checked once against EvolutionX modules, not LineageOS 23.2 modules; 72 CRC mismatches on five interconnect symbols. |
+| Arch rootfs | Not started. |
+| Boot integration (slot B) | Not started; design only, see `docs/ARCH_SLOT_B_PLAN.md`. |
+| GPU / display | Not started; feasibility unknown for the Adreno 830. |
+| Phone tests | None. The read-only preflight has not been run on the target yet. |
+| Android-side module | Fail-closed status preview only. Not an installer, does not block OTA. |
 
-The preview module is not an installer and must not be used as a device protection mechanism. Re-enabling device operations requires device-specific implementation, recovery procedures, and hardware testing.
+## Kernel build results
 
-The selected userspace direction is Arch Linux ARM for AArch64; see
-[`docs/LINUX_SYSTEM_PLAN.md`](docs/LINUX_SYSTEM_PLAN.md). This means a
-device-specific rootfs/port based on Arch, not a new distro from scratch. The
-proposed Android-A/Linux-B boot/handoff concept is documented in
-[`docs/BOOT_FLOW.md`](docs/BOOT_FLOW.md), but physical slot mapping, Android
-unlock integration, Linux handoff, Wayland, and OTA suppression are not
-validated or implemented.
+Full procedure: [`docs/KLEAF_ACTIONS_BUILD.md`](docs/KLEAF_ACTIONS_BUILD.md).
 
-## Changes in the hardening pass
+| Run | Result |
+| --- | --- |
+| `41604285375` | Failed: missing device-tree workspace link. Fixed in `ced1409`. |
+| `41609054119` | Failed: duplicate UFS query structs. Fixed in `eca0dd4`. |
+| `41619891068` | Failed: UFS includes escaped the Bazel sandbox. Fixed in `6f01414`. |
+| `41669250057` | Failed at vendor `modpost`: OPlus/QTI symbols missing, and `make_kuid`/`from_kuid_munged` not in the pinned KMI with `CONFIG_USER_NS=y`. |
+| `41781537334` | Failed (commit `25c551f`): mixed-tree `//msm-kernel:sun_perf` has no `vmlinux` rule for an `Image`-only goal. |
+| [`41832263687`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/41832263687) | **Passed** (commit `27d4536`). ABI gate passed, common GKI `Image` collected, SHA-256 `bc7e05a335cde38dafe232355d9ac26ce767ffad5f689b98ffec7056d9450d30`. |
+| [`41966055592`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/41966055592) | **Passed** (commit `cf78b8d`). Same build plus `vmlinux.symvers` and `kernel_aarch64_Module.symvers` (artifact `op13-gki-base-image-8-1`). |
 
-- Added `scripts/merge_kconfig.py`: idempotent Kconfig merge, conflicting assignments rejected by default, explicit override flag, atomic file replacement.
-- Hardened `scripts/import_and_patch_lineageos.sh`: KernelSU and thermal bypass disabled by default, patches apply-or-fail instead of silently continuing, already-applied patches handled idempotently, Kconfig conflicts surfaced, KernelSU setup script requires an explicit URL and SHA-256.
-- Reduced `scripts/enter_headless.sh` to stopping selected Android services and saving which were running. CPU/GPU/thermal/swap/sysctl changes and broad process kills were removed. Restore is best-effort and only starts saved services.
-- Reframed `runtime/setup_micro_glibc.sh` as a staging helper for an existing AArch64 glibc tree; it fails when the loader or libc is missing and refuses to overwrite a populated destination by default.
-- Added maintainable module sources and deterministic ZIP packaging via `scripts/package_module.py`.
-- Added `docs/BOOT_FLOW.md` and `scripts/android_preflight.sh` as the first implementation phase: capture non-secret device facts before designing the Android unlock/handoff. The preflight has no partition-write or key-reading path.
-- Recorded Arch Linux ARM as the AArch64 userspace direction and added a staged end-user roadmap. No Arch rootfs or device port exists yet.
-- Replaced the original workflow (which cloned kernel code and ran a remote installer) with offline host checks. Added a separate manual-only, SHA-pinned Kleaf workflow at `.github/workflows/kernel-build.yml`; run `41832263687` successfully applied `CONFIG_USER_NS=y`, passed the pinned common GKI ABI diff, and collected the raw GKI base Image. SHA-256: `bc7e05a335cde38dafe232355d9ac26ce767ffad5f689b98ffec7056d9450d30`. It does not create boot images, include ABL, validate OnePlus vendor-module KMI, publish a Release, or access a device. See [`docs/KLEAF_ACTIONS_BUILD.md`](docs/KLEAF_ACTIONS_BUILD.md).
+Artifacts expire after 14 days and are not releases. None is flashable.
 
-## Tests
+## Vendor module KMI check (run `41966055592`)
 
-Run:
+`scripts/check_module_kmi.py` compared 587 modules extracted from an
+**EvolutionX** payload with the symvers above:
 
-```bash
-bash tests/run_tests.sh
-```
+- 33,128 imports matched.
+- 72 CRC mismatches, all on `devm_of_icc_get`, `icc_put`, `icc_set_bw`,
+  `icc_set_tag` and `of_icc_get` (ROM→GKI: `d9261ec1→cc6ed93c`,
+  `a5520429→c3da920e`, `912111d7→54401b7c`, `e96fdcf5→27eaa7a4`,
+  `a5fa9ca9→b1cf4f18`).
+- Eight `zram.ko` imports unresolved in the system-only comparison.
 
-This includes:
+The mismatch means the pinned common commit is not the GKI the ROM's modules
+were built against. Because the target ROM is now LineageOS 23.2, this check has
+to be repeated with the `vendor_dlkm`/`system_dlkm` modules of the exact
+LineageOS 23.2 build in use.
 
-- unit tests for Kconfig conflicts, override behavior, and merge idempotence;
-- patch application against synthetic fixtures only;
-- source-to-ZIP consistency, ZIP CRC/path checks, and shell syntax checks for packaged scripts;
-- static checks that the preview module has no partition-write operations or simulated WebUI controls;
-- C build with `-Wall -Wextra -Werror`, AddressSanitizer and UndefinedBehaviorSanitizer, followed by runtime checks for System V IPC cleanup, clock/syscall calls, actual allowed CPU affinity and exact atomic count, and full GEMM result correctness.
+## Open problems
 
-Latest host-suite run passed: **22 Python tests**, synthetic patch fixtures, module ZIP rebuild/validation, shell syntax checks, and the sanitized C test binary. Environment: Linux x86_64, GCC 16.2, glibc 2.44, 4 allowed CPUs. Run `41832263687` also passed the pinned-source ABI gate and produced the checksummed common GKI Image. `actionlint` was unavailable in the local environment. Host tests and this build do not validate device behavior. No target-device preflight, unlock, handoff, OTA blocking, or partition modification is implemented.
+1. **Vendor KMI.** Repeat the CRC check against LineageOS 23.2 modules. If
+   interconnect CRCs still differ, pin `kernel/common` to the GKI release that
+   LineageOS 23.2 ships, or use the ROM's own kernel for slot B (see the plan).
+2. **systemd requirements.** The pinned LineageOS `gki_defconfig` has
+   `# CONFIG_FHANDLE is not set` and `# CONFIG_PID_NS is not set`. systemd needs
+   `CONFIG_FHANDLE`. Adding it to `ci/kleaf/patches/op13-userns.fragment` must go
+   through the ABI gate in a new CI run. The preflight reports what the phone's
+   running kernel actually has.
+3. **Rootfs location without repartitioning.** Undecided. Options and their
+   problems are in the plan.
+4. **GPU.** Requires the ROM's KGSL and display vendor modules plus a Mesa
+   driver for the Adreno 830; support has not been checked.
+5. **OTA.** Android A/B OTA writes the inactive slot. Nothing blocks it yet; OTA
+   on slot A would overwrite slot B.
+6. **Bootloader state.** Every slot-B path needs an unlocked bootloader.
+   Unlocking wipes user data, so it must already be unlocked on a phone whose
+   data must survive.
 
-`python3 tests/verify_kernel_patches.py --kernel-tree PATH` checks textual patch applicability against a real checkout without calling that a successful build. Its default synthetic fixture is deliberately not described as a LineageOS tree.
+## Removed on 2026-12-13
 
-## Remaining known limitations
+- `scripts/import_and_patch_lineageos.sh`, `scripts/merge_kconfig.py`,
+  `patches/` and `tests/verify_kernel_patches.py`: the patches did not apply to
+  the real LineageOS tree, and editing `gki_defconfig` breaks the GKI KMI.
+  The thermal-bypass patch is gone with them.
+- `ci/kleaf/prepare_oplus_workspace.sh`, Kleaf patches `0003`–`0005`,
+  `sun-perf-headless.config`: unused leftovers of the `sun_perf` build attempt.
+- `scripts/enter_headless.sh`, `runtime/setup_micro_glibc.sh`,
+  `tests/advanced_suite.c`: the earlier "glibc runtime inside Android" idea.
 
-1. No OnePlus 13 device, boot image, recovery image, or rootfs has been tested or included.
-2. The kernel patch still changes thermal trip handling. It is skipped by default, has no safety proof, and should not be enabled for device use.
-3. The kernel importer still fetches a mutable LineageOS branch and does not build the kernel. Review/pin the exact upstream commit yourself.
-4. Optional KernelSU setup runs a downloaded script after a user-supplied digest check. That digest only helps if the URL and expected digest were independently reviewed.
-5. The glibc script stages files only; it does not build glibc, validate all ABI dependencies, or make Android vendor/Bionic libraries glibc-compatible.
-6. The C tests run using the host's glibc and kernel. Timing values are not portable and are not device performance claims.
-7. `enter_headless.sh` can stop Android UI services. ADB persistence, service names, and recovery from an interrupted script have not been tested on the target ROM.
-8. No license is specified. Public visibility does not grant reuse rights.
-9. Actions run `41604285375` exposed a missing device-tree workspace link;
-   commit `ced1409` fixed it. Run `41609054119` found duplicate UFS query
-   structs; `eca0dd4` enabled the pinned OnePlus UFS settings. Run
-   `41619891068` then found sandbox-escaping UFS includes; commit `6f01414`
-   corrected them. Run `41669250057` passed source sync and compilation but
-   failed at modpost, so no `Image` was produced. Its log reported missing
-   OPlus device-info/bootmode and QTI charger symbols, plus `make_kuid` and
-   `from_kuid_munged` absent from the pinned KMI with `CONFIG_USER_NS=y`.
-   Commit `25c551f` tried Image-only on `//msm-kernel:sun_perf`, preserving
-   KMI and `USER_NS`, but run `41781537334` failed: mixed-tree Kbuild has no
-   `vmlinux` rule for that target (`No rule to make target 'vmlinux', needed by
-    'Image'`). The common GKI base target built as a dependency, but its Image
-    was not collected. Run `41832263687` later built the common GKI Image with
-    `CONFIG_USER_NS=y`, passed the common ABI gate, and collected SHA-256
-    `bc7e05a335cde38dafe232355d9ac26ce767ffad5f689b98ffec7056d9450d30`.
-    OnePlus vendor modules, Arch Linux ARM rootfs, and the device port remain
-    unvalidated. The `.113` attempt ended before source sync completed. No host
-    build validates bootability or device-side features.
+All of these remain available in Git history.
