@@ -101,7 +101,9 @@ echo "[*] Static aarch64 tools"
     sed -i -e 's/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/' \
         -e 's/^CONFIG_TC=y$/# CONFIG_TC is not set/' \
         -e 's/^CONFIG_FEATURE_TC_INGRESS=y$/# CONFIG_FEATURE_TC_INGRESS is not set/' .config
-    yes "" | make -s ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" oldconfig >/dev/null
+    # Only defaults are left to answer; </dev/null avoids a `yes` pipe, which
+    # pipefail would turn into a failure when make closes it.
+    make -s ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" oldconfig </dev/null >/dev/null
     for opt in STATIC NBDCLIENT SWITCH_ROOT UDHCPD SETSID; do
         grep -q "^CONFIG_$opt=y$" .config || { echo "[!] busybox lacks CONFIG_$opt" >&2; exit 1; }
     done
@@ -122,7 +124,10 @@ LIBFDT_SRCS=("$LIBFDT"/fdt.c "$LIBFDT"/fdt_ro.c "$LIBFDT"/fdt_rw.c "$LIBFDT"/fdt
 cc -O2 -Wall -I"$LIBFDT" -o "$TOOLS/fdt-setmem-host" "$HERE/chain/fdt-setmem.c" "${LIBFDT_SRCS[@]}"
 cc -O2 -o "$TOOLS/gen_init_cpio" "$SRC/usr/gen_init_cpio.c"
 for bin in "$TOOLS/busybox/busybox" "$TOOLS/kexec-tools/build/sbin/kexec" "$TOOLS/fdt-setmem"; do
-    file "$bin" | grep -q 'ARM aarch64.*statically linked' || { echo "[!] not a static aarch64 binary: $bin" >&2; exit 1; }
+    case "$(file -b "$bin")" in
+        *"ARM aarch64"*"statically linked"*) ;;
+        *) echo "[!] not a static aarch64 binary: $bin" >&2; exit 1 ;;
+    esac
 done
 
 echo "[*] Stage 2 DTB (Omamobile stage2-dtb.py: splash buffer and simple-framebuffer)"
