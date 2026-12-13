@@ -14,7 +14,7 @@ the slot-B kernel without editing `gki_defconfig`.
 | Area | State |
 | --- | --- |
 | Target ROM | LineageOS 23.2, kernel `0c7e7eb` (Linux 6.6.144), pinned in `ci/kleaf/manifest.xml`. |
-| Kernel build | Slot-B kernel from the LineageOS 23.2 tree with `ci/linux/op13-linux.config` (systemd options): config verified; Image build added (`linux-kernel-build.yml`). The older common-GKI build (`kernel-build.yml`) is kept but is not the ROM's kernel base. Nothing boot-tested. |
+| Kernel build | Slot-B kernel from the LineageOS 23.2 tree with `ci/linux/op13-linux.config` (systemd options): Image and in-tree modules build in Actions (run `49053649455`). The older common-GKI build (`kernel-build.yml`) is kept but is not the ROM's kernel base. Nothing boot-tested. |
 | Vendor module KMI | No longer a blocker for slot B: LineageOS builds its kernel from source, so slot B ships modules built with its own kernel. The old EvolutionX check (72 CRC mismatches) is kept below for reference. |
 | Arch rootfs | `scripts/arch_chroot.sh` sets up Arch Linux ARM in a chroot under Android (untested on a phone). No bootable rootfs yet. |
 | Boot integration (slot B) | Not started; design only, see `docs/ARCH_SLOT_B_PLAN.md`. |
@@ -35,6 +35,7 @@ Full procedure: [`docs/KLEAF_ACTIONS_BUILD.md`](docs/KLEAF_ACTIONS_BUILD.md).
 | `41781537334` | Failed (commit `25c551f`): mixed-tree `//msm-kernel:sun_perf` has no `vmlinux` rule for an `Image`-only goal. |
 | [`41832263687`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/41832263687) | **Passed** (commit `27d4536`). ABI gate passed, common GKI `Image` collected, SHA-256 `bc7e05a335cde38dafe232355d9ac26ce767ffad5f689b98ffec7056d9450d30`. |
 | [`41966055592`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/41966055592) | **Passed** (commit `cf78b8d`). Same build plus `vmlinux.symvers` and `kernel_aarch64_Module.symvers` (artifact `op13-gki-base-image-8-1`). |
+| [`49053649455`](https://github.com/TupaMem/oneplus13-headless-linux-sm8750/actions/runs/49053649455) | **Passed** (commit `0c69ae6`, `linux-kernel-build.yml`). Slot-B kernel from the LineageOS 23.2 tree: `6.6.144-4k-g0c7e7eb67745`, all 10 `op13-linux.config` options present, 427 in-tree modules (artifact `op13-linux-kernel-1-1`). Vendor modules (display, KGSL) not built. Not boot-tested. |
 
 Artifacts expire after 14 days and are not releases. None is flashable.
 
