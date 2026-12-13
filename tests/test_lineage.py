@@ -155,7 +155,7 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(ref["modem"][3], "MPSS.SUN.1.0-00123-TEST-1")
         self.assertEqual(ref["xbl"][3], "-")
         self.assertEqual(len(ref["modem"][2]), 64)
-        self.assertIn("device=dodge", (out / "MANIFEST.txt").read_text())
+        self.assertIn("device=OP5D0DL1,OP5D55L1", (out / "MANIFEST.txt").read_text())
         res = subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=out)
         self.assertEqual(res.returncode, 0)
 
