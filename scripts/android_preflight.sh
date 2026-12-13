@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Read-only Android/OnePlus inventory for the proposed A=Android, B=Linux design.
+# Read-only Android/OnePlus inventory for the proposed A=Android, B=Arch Linux design.
 # It deliberately does not read key blobs or device identifiers, and never
 # changes partition flags, mounts, slots, files, or boot state.
 set -u
@@ -37,6 +37,34 @@ for name in \
     ro.crypto.volume.options; do
     print_property "$name"
 done
+
+KERNEL_RELEASE="$(uname -r 2>/dev/null || true)"
+printf 'kernel.release=%s\n' "${KERNEL_RELEASE:-unknown}"
+
+# Kernel options that systemd/Arch userspace depends on. Read from the
+# running kernel's embedded config (CONFIG_IKCONFIG_PROC) when present.
+KCONFIG_FILE="${KCONFIG_FILE:-/proc/config.gz}"
+KCONFIG_TEXT=""
+if [ -r "$KCONFIG_FILE" ]; then
+    if command -v zcat >/dev/null 2>&1; then
+        KCONFIG_TEXT="$(zcat "$KCONFIG_FILE" 2>/dev/null || true)"
+    elif command -v gzip >/dev/null 2>&1; then
+        KCONFIG_TEXT="$(gzip -dc "$KCONFIG_FILE" 2>/dev/null || true)"
+    fi
+fi
+if [ -z "$KCONFIG_TEXT" ]; then
+    printf 'kconfig=unavailable\n'
+else
+    for option in FHANDLE USER_NS PID_NS NET_NS IPC_NS UTS_NS CGROUPS MEMCG \
+        SYSVIPC POSIX_MQUEUE DEVTMPFS AUTOFS_FS TMPFS_POSIX_ACL TMPFS_XATTR \
+        SECCOMP_FILTER BPF_SYSCALL CGROUP_BPF VT DRM; do
+        value="$(printf '%s\n' "$KCONFIG_TEXT" | awk -v name="CONFIG_${option}" '
+            index($0, name "=") == 1 { print substr($0, length(name) + 2); found=1; exit }
+            $0 == "# " name " is not set" { print "n"; found=1; exit }
+            END { if (!found) print "absent" }')"
+        printf 'kconfig.%s=%s\n' "$option" "$value"
+    done
+fi
 
 if [ -r /proc/mounts ]; then
     awk '$2 == "/data" { print "data.filesystem=" $3; print "data.mount_options=" $4; found=1 }

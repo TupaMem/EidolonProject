@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import os
 import subprocess
 import sys
@@ -163,6 +164,9 @@ class ProjectArtifactTests(unittest.TestCase):
             mapper = root / "mapper"
             mapper.mkdir()
             (mapper / "system_a").symlink_to(boot_b)
+            kconfig = root / "config.gz"
+            with gzip.open(kconfig, "wt", encoding="utf-8") as handle:
+                handle.write("CONFIG_USER_NS=y\n# CONFIG_FHANDLE is not set\nCONFIG_DRM=y\n")
             before = {path.name: path.read_bytes() for path in partitions.iterdir()}
             result = subprocess.run(
                 ["sh", str(script)],
@@ -171,6 +175,7 @@ class ProjectArtifactTests(unittest.TestCase):
                     "PATH": f"{fake_bin}:{os.environ['PATH']}",
                     "PARTITION_DIR": str(partitions),
                     "MAPPER_DIR": str(mapper),
+                    "KCONFIG_FILE": str(kconfig),
                 },
                 text=True,
                 capture_output=True,
@@ -184,6 +189,10 @@ class ProjectArtifactTests(unittest.TestCase):
             self.assertIn("data.available_kb=90000", result.stdout)
             self.assertIn("partition.boot_b.size_bytes=23", result.stdout)
             self.assertIn("mapper.system_a.size_bytes=23", result.stdout)
+            self.assertIn("kconfig.USER_NS=y", result.stdout)
+            self.assertIn("kconfig.FHANDLE=n", result.stdout)
+            self.assertIn("kconfig.PID_NS=absent", result.stdout)
+            self.assertIn("kernel.release=", result.stdout)
             self.assertEqual(before, {path.name: path.read_bytes() for path in partitions.iterdir()})
 
 
