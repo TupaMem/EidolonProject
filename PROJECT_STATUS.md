@@ -17,6 +17,7 @@ the slot-B kernel without editing `gki_defconfig`.
 | Kernel build | Slot-B kernel from the LineageOS 23.2 tree with `ci/linux/op13-linux.config` (systemd options): Image and in-tree modules build in Actions (run `49053649455`). The older common-GKI build (`kernel-build.yml`) is kept but is not the ROM's kernel base. Nothing boot-tested. |
 | Vendor module KMI | No longer a blocker for slot B: LineageOS builds its kernel from source, so slot B ships modules built with its own kernel. The old EvolutionX check (72 CRC mismatches) is kept below for reference. |
 | Arch rootfs | `scripts/arch_chroot.sh` sets up Arch Linux ARM in a chroot under Android (untested on a phone). No bootable rootfs yet. |
+| RAM test boot (mainline) | `ci/mainline/` builds `op13-ramboot.img` for `fastboot boot`: the community OnePlus 13 port on 7.3-rc6, no UFS driver, root image served from the PC over USB. Not run on a phone. See `docs/MAINLINE_RAM_BOOT.md`. |
 | Boot integration (slot B) | Not started; design only, see `docs/ARCH_SLOT_B_PLAN.md`. |
 | GPU / display | Adreno 830 is now supported by upstream drm/msm and Mesa; a community mainline port reports GPU and display working on the OnePlus 13. Not tested here. |
 | Phone tests | None. The read-only preflight has not been run on the target yet. |
@@ -58,14 +59,13 @@ LineageOS 23.2 build in use.
 
 ## Open problems
 
-1. **Kernel path.** Choose between the downstream LineageOS kernel (path A)
-   and a mainline 7.x kernel with the community OnePlus 13 board support
-   (path B). See `docs/ARCH_SLOT_B_PLAN.md`.
-2. **Vendor modules for path A.** `ci/linux/build_kernel.sh` builds in-tree
-   modules only; display (`msm_drm`) and GPU (`msm_kgsl`) come from
-   `sm8750-modules` and are not built yet.
-3. **Rootfs location without repartitioning.** Undecided. Options and their
-   problems are in the plan.
+1. **First RAM boot.** Path B (mainline) was chosen on 2026-12-13. Nobody
+   has run `op13-ramboot.img` yet; stage 1 has only ever booted on OxygenOS's
+   DTB in the community port, not on LineageOS's.
+2. **Vendor modules for path A.** Only if path A is revived:
+   `ci/linux/build_kernel.sh` builds in-tree modules only.
+3. **Rootfs location without repartitioning.** The RAM test uses an image on
+   the PC over USB. For daily use it is still undecided; options are in the plan.
 4. **GPU.** Path A needs the vendor KGSL/display modules and a Turnip build
    with the KGSL backend; path B uses upstream drm/msm and Mesa. Neither tested.
 5. **OTA.** Android A/B OTA writes the inactive slot. Nothing blocks it yet; OTA

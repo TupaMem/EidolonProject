@@ -1,7 +1,8 @@
 # OnePlus 13 / SM8750: Arch Linux ARM on slot B
 
-> **Experimental, nothing has run on a phone yet.** No boot image, rootfs or
-> installer exists in this repository. Do not flash anything from here. Current
+> **Experimental, nothing has run on a phone yet.** The only boot image is a
+> RAM-only test image for `fastboot boot`; there is no installer. Do not flash
+> anything from here. Current
 > state and open problems: [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 
 ## Goal
@@ -25,6 +26,8 @@ Change the pins, and re-run the checks below, if you target another ROM.
 
 | Path | What it is |
 | --- | --- |
+| `ci/mainline/`, `.github/workflows/mainline-test-image.yml` | Manual build of `op13-ramboot.img`: the community OnePlus 13 port on mainline 7.x, no UFS driver, two-stage kexec chain for `fastboot boot`. Untested on a phone. See [`docs/MAINLINE_RAM_BOOT.md`](docs/MAINLINE_RAM_BOOT.md). |
+| `scripts/host/` | PC side of the RAM test: build the Arch root image, serve it over USB (NBD), copy the GPU zap shader read-only over adb. |
 | `ci/linux/`, `.github/workflows/linux-kernel-build.yml` | Manual build of the slot-B kernel from the pinned LineageOS 23.2 tree with the ROM's configs plus `op13-linux.config` (systemd options). Image and in-tree modules, not flashable. |
 | `ci/kleaf/`, `.github/workflows/kernel-build.yml` | Older manual Kleaf build of the common GKI `Image`, ABI-gated. Not the ROM's kernel base. See [`docs/KLEAF_ACTIONS_BUILD.md`](docs/KLEAF_ACTIONS_BUILD.md). |
 | `scripts/check_module_kmi.py` | Offline CRC check of ROM vendor modules against a GKI build's symvers. |

@@ -47,7 +47,7 @@ and a slot-B kernel can be built from the same tree with extra options.
 | Path | Kernel | GPU / display | State |
 | --- | --- | --- | --- |
 | A. Downstream | LineageOS 23.2 tree + `ci/linux/op13-linux.config` (`ci/linux/build_kernel.sh`) | Qualcomm vendor modules: `msm_kgsl` GPU, `msm_drm` display; Mesa Turnip/freedreno over KGSL | Config verified, Image build in CI. Vendor modules from `sm8750-modules` not built yet. |
-| B. Mainline | Linux 7.x with a OnePlus 13 board DT from the community port | Upstream `drm/msm` (Adreno 830 landed in 2026) + upstream Mesa freedreno/Turnip | Not started here; see below. |
+| B. Mainline | Linux 7.x with the community OnePlus 13 port (`ci/mainline/pins.env`) | Upstream `drm/msm` (Adreno 830 landed in 2026) + upstream Mesa freedreno/Turnip | **Chosen on 2026-12-13.** RAM-only test image: `ci/mainline/`, see [MAINLINE_RAM_BOOT.md](MAINLINE_RAM_BOOT.md). Not booted here. |
 
 Path A keeps the Android vendor stack and has to build and load ~30 external
 vendor module trees; the ROM's own `vendor_dlkm` modules will not load into a
@@ -63,10 +63,12 @@ test with a non-systemd init, because it has no `CONFIG_FHANDLE`.
   Support for Adreno 830 GPU"); the SM8750 device-tree patches were applied on
   2026-09-29. The cover letter says Mesa support and firmware are already
   upstream, with a chip-ID fix pending in Mesa.
-- **OnePlus 13 (`dodge`) on mainline:** an open pull request in
-  `derekross/linux-omarchy-mobile` (#115) brings the board up on 7.3-rc6 and
-  reports display, touch, GPU, Wi-Fi, Bluetooth, audio, UFS and USB working,
-  tested with `fastboot boot` from RAM only. The `kpanuragh/oneplus13` repo has
+- **OnePlus 13 (`dodge`) on mainline:** Martin Lund's bring-up on 7.3-rc6
+  (review in `derekross/linux-omarchy-mobile` #115; tag `dodge-v3-20261101`
+  in `mrlund/linux-omarchy-mobile`) reports display, touch, GPU, Wi-Fi,
+  Bluetooth, audio, UFS and USB working on their phone, on OxygenOS. Its RAM
+  boots use a two-stage kexec chain, because this bootloader ignores the
+  ramdisk of an uploaded `boot.img` and keeps the flashed `vendor_boot` DTB. The `kpanuragh/oneplus13` repo has
   a separate DT and boot tooling, not yet booted on hardware.
 - **Mesa on KGSL (path A):** community Turnip builds for Snapdragon 8 Elite
   (A830) exist and run on Android's KGSL; their notes say the A830 base entries
@@ -79,11 +81,12 @@ is worth evaluating before investing in path A's vendor modules.
 
 | Option | Repartitioning | Problem |
 | --- | --- | --- |
-| USB-C SSD or flash drive | None | Needs USB host mode in early boot; simplest for testing. |
+| Image on the PC, served over the USB cable (NBD) | None | Test only: the phone needs the PC and the cable. Used by the RAM test boot. |
+| USB-C SSD or flash drive | None | Needs USB host mode in early boot, which on this board comes from pmic_glink and the ADSP firmware. |
 | Image file on Android `/data` | None | `/data` is FBE-encrypted; Linux cannot read it without Android's vold/KeyMint unlock flow. |
 | Free space in `super` | Yes (metadata) | Breaks the "no repartitioning" constraint and conflicts with Virtual A/B OTA. |
 
-Use the USB drive for all early tests.
+The RAM test boot uses the PC-served image, because the USB gadget link works without any firmware. A USB drive stays the candidate for later.
 
 ## Proposed boot flow
 
@@ -131,10 +134,11 @@ Each step needs the previous one. None writes slot A or user data.
 1. **Arch in a chroot under Android.** `scripts/arch_chroot.sh` (see below).
    No boot chain change at all. Tests packages, userspace and, with the KGSL
    device node, whether Turnip runs.
-2. **RAM boot, no flashing.** `fastboot boot` a test `boot.img` (slot-B kernel
-   plus the custom initramfs) with the rootfs on USB. Nothing is written; a normal
-   reboot returns to Android on slot A. The community mainline port reports that
-   the OnePlus 13 bootloader accepts `fastboot boot`; not confirmed here.
+2. **RAM boot, no flashing.** `fastboot boot op13-ramboot.img` from
+   `ci/mainline/`, with the root image served from the PC over the USB cable.
+   The test kernel has no UFS driver, so nothing on the phone can be written;
+   a restart returns to Android on slot A. Procedure and risks:
+   [MAINLINE_RAM_BOOT.md](MAINLINE_RAM_BOOT.md). Not run on a phone yet.
 3. **Write slot B only.** Only after step 2 works, and with explicit approval:
    back up `boot_b`, `init_boot_b`, `vendor_boot_b`, `dtbo_b`, `vbmeta_b`,
    write the tested images to them, and switch slots with fastboot. Return path:

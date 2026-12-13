@@ -1,0 +1,44 @@
+name: Mainline RAM-only test image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: op13-mainline-test-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Mainline 7.x kernel + fastboot-boot chain (host only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            bc bison flex make cpio kmod libelf-dev libssl-dev \
+            clang-18 lld-18 llvm-18 python3 zstd device-tree-compiler file \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross autoconf automake
+
+      - name: Build the test image
+        run: bash ci/mainline/build_test_image.sh
+        env:
+          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-mainline
+          ARTIFACT_DIR: ${{ runner.temp }}/op13-mainline-artifacts
+
+      - name: Upload build artifact (for fastboot boot only, never flash)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: op13-mainline-test-image-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/op13-mainline-artifacts/
+          if-no-files-found: error
+          retention-days: 14
