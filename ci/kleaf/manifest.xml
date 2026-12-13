@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Locked repo manifest for the OnePlus 13 sun/perf host build.
+  Locked repo manifest for the OnePlus 13 common GKI Image build.
   AOSP projects are pinned to `repo manifest -r` revisions from upstream
   manifest commit 1863b57ae47bf254a3a08d21ba6c8c2ac13ff239.
-  LineageOS kernel, vendor modules and device trees are pinned separately below.
+  The LineageOS 23.2 kernel, vendor modules and device trees are pinned below
+  as the reference ROM sources; run_build.sh checks their revisions but only
+  //common:kernel_aarch64 is built.
   This manifest intentionally excludes bootloader/ABL projects.
 -->
 <manifest>

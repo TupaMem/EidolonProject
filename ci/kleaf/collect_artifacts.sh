@@ -108,7 +108,6 @@ oneplus_kernel_commit_pinned_not_used_as_image_source=${KERNEL_COMMIT}
 oneplus_modules_commit_pinned_not_built=${KERNEL_MODULES_COMMIT}
 device_tree_commit_pinned_not_built=${DEVICE_TREE_COMMIT}
 kernel_build_commit=${KERNEL_BUILD_COMMIT}
-oplus_kleaf_commit_not_used=${OPLUS_KLEAF_COMMIT}
 repo_tool_commit=${REPO_TOOL_COMMIT}
 upstream_kernel_manifest_commit=${UPSTREAM_KERNEL_MANIFEST_COMMIT}
 bazel_jobs=1
