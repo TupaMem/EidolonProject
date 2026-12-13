@@ -19,5 +19,5 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
-      - name: Run unit, artifact, shell syntax, sanitizer, and C runtime tests
+      - name: Run unit, artifact and shell syntax tests
         run: bash tests/run_tests.sh

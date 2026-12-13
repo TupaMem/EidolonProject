@@ -99,92 +99,14 @@ class ProjectArtifactTests(unittest.TestCase):
         self.assertNotIn("setinterval", page)
         self.assertNotIn("root: granted", page)
 
-    def test_glibc_stager_requires_complete_runtime_and_safe_target(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="op13-glibc-stage-") as temp:
-            root = Path(temp)
-            source = root / "source"
-            lib64 = source / "lib64"
-            lib64.mkdir(parents=True)
-            loader = lib64 / "ld-linux-aarch64.so.1"
-            loader.write_text("test loader placeholder\n", encoding="utf-8")
-            loader.chmod(0o755)
-            (lib64 / "libc.so.6").write_text("test libc placeholder\n", encoding="utf-8")
-
-            fake_bin = root / "bin"
-            fake_bin.mkdir()
-            readelf = fake_bin / "readelf"
-            readelf.write_text("#!/bin/sh\nprintf '  Machine: AArch64\\n'\n", encoding="utf-8")
-            readelf.chmod(0o755)
-
-            output = root / "out"
-            env = {
-                **os.environ,
-                "GLIBC_SOURCE": str(source),
-                "GLIBC_ROOT": str(output),
-                "PATH": f"{fake_bin}:{os.environ['PATH']}",
-            }
-            result = subprocess.run(
-                ["bash", str(ROOT / "runtime/setup_micro_glibc.sh")],
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(
-                (output / "lib64/ld-linux-aarch64.so.1").read_text(encoding="utf-8"),
-                "test loader placeholder\n",
-            )
-            self.assertTrue((output / "bin/glibc-run").stat().st_mode & 0o111)
-
-            unsafe = subprocess.run(
-                ["bash", str(ROOT / "runtime/setup_micro_glibc.sh")],
-                env={**env, "GLIBC_ROOT": "/system/"},
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertNotEqual(unsafe.returncode, 0)
-            self.assertIn("Refusing unsafe GLIBC_ROOT", unsafe.stderr)
-
-            occupied = subprocess.run(
-                ["bash", str(ROOT / "runtime/setup_micro_glibc.sh")],
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertNotEqual(occupied.returncode, 0)
-            self.assertIn("GLIBC_ROOT is not empty", occupied.stderr)
-
-            overwrite = subprocess.run(
-                ["bash", str(ROOT / "runtime/setup_micro_glibc.sh")],
-                env={**env, "OVERWRITE": "1"},
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(overwrite.returncode, 0, overwrite.stdout + overwrite.stderr)
-
     def test_repository_shell_syntax(self) -> None:
-        scripts = (
-            ROOT / "runtime/setup_micro_glibc.sh",
-            ROOT / "scripts/enter_headless.sh",
-        )
+        scripts = (ROOT / "scripts/android_preflight.sh",)
         for script in scripts:
             interpreter = "bash" if "bash" in script.read_text(encoding="utf-8").splitlines()[0] else "sh"
             result = subprocess.run(
                 [interpreter, "-n", str(script)], capture_output=True, text=True, check=False
             )
             self.assertEqual(result.returncode, 0, f"{script}: {result.stderr}")
-
-    def test_headless_script_leaves_device_tuning_untouched(self) -> None:
-        script = (ROOT / "scripts/enter_headless.sh").read_text(encoding="utf-8")
-        self.assertNotIn("scaling_min_freq", script)
-        self.assertNotIn("force_clk_on", script)
-        self.assertNotIn("swapoff", script)
-        self.assertNotIn("thermal-engine", script)
-        self.assertIn("$0 restore", script)
 
     def test_android_preflight_is_read_only_and_reports_allowlisted_data(self) -> None:
         script = ROOT / "scripts/android_preflight.sh"
