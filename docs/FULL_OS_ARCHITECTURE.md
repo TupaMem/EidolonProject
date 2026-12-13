@@ -17,7 +17,7 @@ UBports, Droidian and others, with Arch as the distribution.
 
 | On the phone, never written | Written from the package (LineageOS build) | Replaced | Erased |
 | --- | --- | --- | --- |
-| Low-level firmware partitions: `xbl`, `xbl_config`, `abl`, `tz`, `hyp`, `aop`, `devcfg`, `modem`, `dsp`, `bluetooth`, `keymaster`, … (every name in `firmware-reference.txt`), and the calibration data `persist`, `modemst1/2`, `fsg` | `vendor_boot`, `dtbo`, `vbmeta`, and in `super`: `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`; `boot`/`init_boot` with the LineageOS kernel (or our rebuild of it, **Decision 3**) and our initramfs | `system`: a minimal Halium system image, run in a container | `userdata`: formatted for the Arch root (**Decision 1**), so every Android app and file is gone |
+| Low-level firmware partitions: `xbl`, `xbl_config`, `abl`, `tz`, `hyp`, `aop`, `devcfg`, `modem`, `dsp`, `bluetooth`, `keymaster`, … (every name in `firmware-reference.txt`), and the calibration data `persist`, `modemst1/2`, `fsg` | `vendor_boot`, `dtbo`, `vbmeta`, and in `super`: `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`, plus our `op13_seed` (base Arch image); `boot`/`init_boot` with the LineageOS kernel (or our rebuild of it, **Decision 3**) and our initramfs | `system`: a minimal Halium system image, run in a container | `userdata`: formatted for the Arch root (**Decision 1**), so every Android app and file is gone |
 
 The OS parts come from the LineageOS ZIP bundled in the package (taken out
 by `scripts/lineage/lineage_extract.py`), never from what the phone had. The
@@ -65,7 +65,12 @@ systemd and ordinary Arch packages.
 ```
 ABL → kernel (boot) + our initramfs (busybox)
    first-stage vendor modules from vendor_boot, in modules.load order
-   mount userdata (ext4) → Arch root; mount vendor/odm/vendor_dlkm read-only
+   mount userdata (ext4 or f2fs)
+     Arch root there → go on
+     userdata empty (first boot, or after a factory reset) → restore the
+       base Arch from the op13_seed partition (see "Arch base image"), go on
+     anything else → stop and say so; never format, never write over files
+   mount vendor/odm/vendor_dlkm read-only
    switch_root → systemd (needs kernel options, see Decision 3)
 Arch (systemd)
    ├─ lxc-android: Halium system image in an LXC container
@@ -99,11 +104,10 @@ wants to avoid.
 
 ## Decisions only the owner can make
 
-1. **Where Arch lives.** Recommended: `userdata`, formatted ext4. That is
-   what Droidian, UBports and cmf-phone1-arch do, and it needs no change to
-   the partition table. It erases all Android data. The alternative,
-   a logical partition in `super` after `wipe-super`, also erases Android
-   and makes the way back longer.
+1. **Where Arch lives.** Decided (owner, 2026-12-13): `userdata`, formatted
+   ext4, plus a read-only base image that a factory reset does not touch and
+   that early boot unpacks into an empty `userdata`. See "Arch base image".
+   It erases all Android data, as replacing Android does anyway.
 2. **Halium system source.** Recommended first: the LuneOS Halium 16 GSI
    (webOS-ports), already used with a vendor kernel on the CMF Phone 1 by
    cmf-phone1-arch. Later, our own minimal system built from the same
@@ -131,7 +135,7 @@ op13/lineage/                               OS parts of one LineageOS build:
 op13/firmware-reference.txt                 that build's firmware list (read-only check)
 op13/firmware_check.sh                      installer/firmware_check.sh
 op13/halium-system.img                      the Halium system (Decision 2)
-op13/arch-rootfs.tar.zst                    Arch root with lxc-android, libhybris, …
+op13/op13-seed.erofs                        the base Arch root, read-only (see below)
 op13/SHA256SUMS
 ```
 
@@ -149,12 +153,64 @@ Installer steps, each one checked before the next:
    installer; every name in `firmware-reference.txt` is refused even if a
    later edit adds it. The logical ones in `super` need `fastbootd` or
    `lptools`; which one is settled when the installer is built.
-5. Format `userdata` ext4, unpack the Arch root, put the Halium image in it.
+5. Refuse if an update merge is pending in `super` (Virtual A/B
+   snapshot), since `super` cannot be changed then.
+6. Write `op13_seed` (create it in `super` the first time, resize it if the
+   new image is larger), then check it against the SHA-256 in the package.
+7. Format `userdata` ext4 and leave it empty. The first boot unpacks the
+   Arch root from `op13_seed`, the same path a factory reset takes, so that
+   path is tested on every install.
+
+### Arch base image (`op13_seed`) and restore after a factory reset
+
+A factory reset in recovery formats `userdata`, and with it the Arch root.
+So the package keeps a compressed copy of the base Arch root where a reset
+does not reach, and early boot unpacks it whenever `userdata` is empty.
+
+**Placement: a logical partition `op13_seed` in `super`.** Measured on
+`lineage-24.0-20261208` (run `49090081470`, `super-layout.txt`): the group
+`oneplus_dynamic_partitions` allows 13,325,303,808 bytes per slot, and the
+build uses 7,216,775,168 of it (odm 2.5 GB, vendor 0.36 GB, system +
+system_ext + product 4.29 GB, dlkm 0.07 GB). That leaves about 6.1 GB, and
+the Halium system is smaller than LineageOS's system + system_ext + product,
+which frees more. A base Arch with lxc-android, libhybris, Mesa and the
+usual tools is expected near 1 GB as erofs (lz4hc); 1.5 GiB is the budget,
+checked once the image is built.
+
+| Place | Survives a reset | Fits | Cost |
+| --- | --- | --- | --- |
+| **`op13_seed` in `super` (chosen)** | yes | yes, about 6 GB free | One more logical partition; the installer already writes logical partitions, and it never touches vendor ones beyond the table above. |
+| Inside the `system` image, next to Halium | yes | yes | Ties every Arch base update to a Halium image rebuild. |
+| `boot`/`init_boot` ramdisk | yes | no: `boot` is 96 MiB and the kernel takes about 40 MB | — |
+| Only in the ZIP on the PC | no | — | After a reset you sideload the ZIP again. Stays the fallback anyway. |
+
+**How the restore works** (in our initramfs, before `switch_root`):
+
+1. Mount `userdata`. If it holds `/op13/arch` with the marker
+   `/op13/arch/etc/op13-arch`, boot it.
+2. If `userdata` holds nothing but `lost+found`, it is a fresh one: check
+   `op13_seed` against the SHA-256 kept in the initramfs, mount it
+   read-only, and copy it to `/op13/arch` with the seed's own `cp -a`
+   (keeps owners, xattrs and file capabilities) into a temporary folder,
+   renamed only when the copy finished. Then boot it. Takes a minute or two.
+3. Anything else (files but no marker, an unreadable or encrypted
+   filesystem, a bad seed): stop with a message, keep the log in pstore,
+   and offer recovery. It never formats and never writes over existing
+   files.
+
+What it brings back is the clean base from the last install: user files in
+`/home` and anything installed later are gone after a reset, and `pacman
+-Syu` brings the system up to date. Installing a newer ZIP refreshes
+`op13_seed`. Rejected alternative: running Arch as an overlay on top of the
+read-only seed, which avoids the copy but makes every package update
+shadow files in the seed and leaves two layers to keep in step.
 
 ### Way back to stock
 
 1. Flash the official LineageOS ZIP for dodge from recovery, or restore the
-   OS partitions from the backup (`fastboot flash boot_X …`). The
+   OS partitions from the backup (`fastboot flash boot_X …`). Delete
+   `op13_seed` from `super` (`fastboot delete-logical-partition op13_seed`
+   in fastbootd) to free its space. The
    LineageOS ZIP also writes its own firmware images; that is its normal
    install, and your choice.
 2. Format data in recovery (Factory reset → Format data). Android starts
