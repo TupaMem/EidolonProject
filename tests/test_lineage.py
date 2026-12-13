@@ -44,7 +44,8 @@ def fb(num: int, val: bytes) -> bytes:
     return _v(num << 3 | 2) + _v(len(val)) + val
 
 
-def make_payload(parts: dict[str, bytes], op_types: dict[str, int] | None = None) -> bytes:
+def make_payload(parts: dict[str, bytes], op_types: dict[str, int] | None = None,
+                 groups: list[tuple[str, int, list[str]]] | None = None) -> bytes:
     """Full payload: one operation per partition (type from op_types, default REPLACE_XZ)."""
     op_types = op_types or {}
     blobs = bytearray()
@@ -67,6 +68,10 @@ def make_payload(parts: dict[str, bytes], op_types: dict[str, int] | None = None
         final = img if kind != lx.OP_ZERO else b"\0" * len(img)
         info = fv(1, len(final)) + fb(2, hashlib.sha256(final).digest())
         manifest += fb(13, fb(1, name.encode()) + fb(7, info) + fb(8, op))
+    if groups:
+        dpm = b"".join(fb(1, fb(1, n.encode()) + fv(2, size) + b"".join(fb(3, m.encode()) for m in members))
+                       for n, size, members in groups)
+        manifest += fb(15, dpm)
     head = b"CrAU" + struct.pack(">QQI", 2, len(manifest), 0)
     return head + manifest + bytes(blobs)
 
@@ -138,7 +143,8 @@ class PayloadTests(unittest.TestCase):
 
     def test_full_build_is_split_into_os_parts_and_a_firmware_list(self) -> None:
         z = self.tmp / "lineage.zip"
-        lineage_zip(z, make_payload(standard_parts(), {"dtbo": lx.OP_REPLACE, "xbl": lx.OP_REPLACE_BZ}))
+        lineage_zip(z, make_payload(standard_parts(), {"dtbo": lx.OP_REPLACE, "xbl": lx.OP_REPLACE_BZ},
+                                    [("qti_dynamic_partitions", 1 << 30, ["dtbo", "system"])]))
         out = self.tmp / "out"
         self.assertEqual(lx.main([str(z), str(out)]), 0)
         self.assertEqual((out / "kernel-release").read_text().strip(), "6.6.99-android16-lineage")
@@ -157,6 +163,8 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(ref["xbl"][3], "-")
         self.assertEqual(len(ref["modem"][2]), 64)
         self.assertIn("device=OP5D0DL1,OP5D55L1", (out / "MANIFEST.txt").read_text())
+        layout = (out / "super-layout.txt").read_text().splitlines()[1]
+        self.assertEqual(layout, f"qti_dynamic_partitions {1 << 30} 4096 dtbo,system")
         res = subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=out)
         self.assertEqual(res.returncode, 0)
 

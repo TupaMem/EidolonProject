@@ -147,6 +147,15 @@ class Payload:
         self.data_offset = 24 + manifest_size + sig_size
         fields = pb_fields(manifest)
         self.block_size = _first(fields, 3, 4096)
+        # dynamic_partition_metadata (field 15): groups in super with their
+        # size limit and member partitions.
+        self.groups = []
+        dpm = _first(fields, 15)
+        if dpm:
+            for raw in _all(pb_fields(dpm), 1):
+                g = pb_fields(raw)
+                self.groups.append({"name": _first(g, 1, b"").decode(), "size": _first(g, 2, 0),
+                                    "partitions": [n.decode() for n in _all(g, 3)]})
         self.partitions = {}
         for raw in _all(fields, 13):
             p = pb_fields(raw)
@@ -402,6 +411,13 @@ def run(zip_path: Path, out: Path, modem_files: bool) -> None:
                             payload.extract(name, Path(vtmp) / "fw.img")
                             version = version_string(Path(vtmp) / "fw.img")
                     ref.write(f"{name} {p['size']} {(p['sha256'] or b'').hex() or '-'} {version}\n")
+            with open(out / "super-layout.txt", "w") as lay:
+                lay.write("# Groups in super: name, size limit, bytes used by this build, partitions\n")
+                for g in payload.groups:
+                    used = sum(payload.partitions.get(n, {}).get("size", 0) for n in g["partitions"])
+                    lay.write(f"{g['name']} {g['size']} {used} {','.join(g['partitions'])}\n")
+                    print(f"[+] super group {g['name']}: limit {g['size']}, used {used} "
+                          f"({', '.join(g['partitions'])})")
             wanted = [p for p in WANTED if p in payload.partitions]
             if modem_files and "modem" in payload.partitions:
                 wanted.append("modem")

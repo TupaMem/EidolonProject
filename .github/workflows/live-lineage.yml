@@ -56,6 +56,7 @@ jobs:
           rm -f "$LINEAGE_ZIP"
           cat "$RUNNER_TEMP/lineage/MANIFEST.txt"
           cat "$RUNNER_TEMP/lineage/firmware-reference.txt"
+          cat "$RUNNER_TEMP/lineage/super-layout.txt"
 
       - name: Build the live template (64 MiB slot for kernel + modules)
         run: bash ci/live/build_live_template.sh
@@ -80,7 +81,7 @@ jobs:
           python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \
             --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
             --shell-only -o "$O/op13-live-lineage-shell.img"
-          cp "$A/op13-live-template.img" "$L/firmware-reference.txt" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
+          cp "$A/op13-live-template.img" "$L/firmware-reference.txt" "$L/super-layout.txt" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
           source "$RUNNER_TEMP/lineage-zip/lineage-build.env"
           {
             cat "$A/BUILD_INFO.txt"
