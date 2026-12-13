@@ -67,9 +67,9 @@ arch-chroot "$ROOT" /bin/bash -euc '
     for p in linux-aarch64 linux-firmware mkinitcpio; do
         if pacman -Q "$p" >/dev/null 2>&1; then pacman -Rns --noconfirm "$p" || true; fi
     done
-    pacman -Q > /tmp/op13-packages.txt
+    pacman -Q > /var/tmp/op13-packages.txt
 ' op13 "${PACKAGES[@]}"
-mv "$ROOT/tmp/op13-packages.txt" "$ARTIFACT_DIR/packages.txt"
+mv "$ROOT/var/tmp/op13-packages.txt" "$ARTIFACT_DIR/packages.txt"
 
 echo "[*] Configuration"
 echo op13 > "$ROOT/etc/hostname"
