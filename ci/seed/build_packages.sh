@@ -35,7 +35,7 @@ build="$ROOT/var/tmp/op13-build"
 rm -rf "$build"
 mkdir -p "$build/out" "$ARTIFACT_DIR/packages"
 for n in "${names[@]}"; do
-    case "$n" in *[!a-z0-9-]*|'') die "Bad package directory name: $n" ;; esac
+    case "$n" in *[!a-z0-9.-]*|.*|'') die "Bad package directory name: $n" ;; esac
     [ -f "$PROJECT_ROOT/packages/$n/PKGBUILD" ] || die "packages/$n has no PKGBUILD"
     cp -rL "$PROJECT_ROOT/packages/$n" "$build/$n"
 done
