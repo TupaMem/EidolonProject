@@ -394,6 +394,13 @@ def root_layout(tree: Path) -> list[str]:
         syms = sorted({m.decode() for m in re.findall(rb"hwc2_compat_[a-z0-9_]+", data)})
         out.append(f"root: {lib.name}: {len(syms)} hwc2_compat functions"
                    + (f" ({', '.join(x for x in syms if 'config' in x or 'vsync' in x or 'power' in x)})" if syms else ""))
+        # Does the library export HWC2's C++ methods? A mode switch could then
+        # reach the composer through them without a new compat call.
+        _, _, defined = elf_info(lib)
+        cxx = sorted(d for d in defined if "@" not in d and d.startswith("_ZN4HWC2"))
+        active = [d for d in cxx if "ActiveConfig" in d or "getConfigs" in d]
+        out.append(f"root: {lib.name}: {len(cxx)} exported HWC2 C++ symbols"
+                   + (f" ({', '.join(active)})" if active else ", none for configs"))
     return out
 
 
