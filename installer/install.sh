@@ -23,7 +23,7 @@
 #      active slot known; the logical partitions of that slot are read.
 #   4. The plan is shown; nothing is written until "yes" is typed.
 #   5. Writes, active slot only: logical (system = Halium GSI, vendor, odm,
-#      vendor_dlkm, system_dlkm, op13_seed), physical (boot, init_boot,
+#      vendor_dlkm, system_dlkm, op13_seed, op13_extra), physical (boot, init_boot,
 #      vendor_boot, dtbo, then vbmeta with verity and verification off),
 #      then userdata formatted ext4 and left empty.
 # It never writes firmware, calibration, recovery, metadata, misc, the
@@ -40,7 +40,11 @@ FASTBOOT="${OP13_FASTBOOT:-fastboot}"
 WAIT_SECONDS="${OP13_WAIT_SECONDS:-180}"
 
 # The fixed write list. Nothing outside it is ever written.
-LOGICAL_IMAGES=(system vendor odm vendor_dlkm system_dlkm op13_seed)
+LOGICAL_IMAGES=(system vendor odm vendor_dlkm system_dlkm op13_seed op13_extra)
+# The project's own logical partitions: created on the first install,
+# resized to the image after that. op13_extra holds Android parts from the
+# LineageOS system image that the GSI container needs (the tethering APEX).
+OWN_LOGICAL=(op13_seed op13_extra)
 PHYSICAL_IMAGES=(boot init_boot vendor_boot dtbo vbmeta)
 # Logical partitions of the active slot that the Halium system replaces.
 # On ColorOS the my_* ones exist too; they go with the OS they belong to.
@@ -109,7 +113,6 @@ done
 for name in "${LOGICAL_IMAGES[@]}" "${PHYSICAL_IMAGES[@]}"; do
     [ -n "${IMAGE[$name]:-}" ] || die "the package has no images/$name.img"
 done
-SEED_SIZE="$(stat -c %s "${IMAGE[op13_seed]}")"
 
 # --- 2. Recovery -------------------------------------------------------------
 want_serial="$(sed -n 's/^serial=//p' "$BACKUP" | head -n 1)"
@@ -189,7 +192,7 @@ echo "  $FW_NOTE"
 for n in "${TO_DELETE[@]}"; do echo "  delete  $n"; done
 for name in "${LOGICAL_IMAGES[@]}"; do
     verb=write
-    [ "$name" = op13_seed ] && [ -z "${LOGICAL[op13_seed$S]:-}" ] && verb=create
+    in_list "$name" "${OWN_LOGICAL[@]}" && [ -z "${LOGICAL[$name$S]:-}" ] && verb=create
     echo "  $verb   ${name}$S  ($(stat -c %s "${IMAGE[$name]}") bytes)"
 done
 for name in "${PHYSICAL_IMAGES[@]}"; do
@@ -215,11 +218,12 @@ for n in "${TO_DELETE[@]}"; do
     fb delete-logical-partition "$n"
 done
 for name in "${LOGICAL_IMAGES[@]}"; do
-    if [ "$name" = op13_seed ]; then
-        if [ -n "${LOGICAL[op13_seed$S]:-}" ]; then
-            fb resize-logical-partition "op13_seed$S" "$SEED_SIZE"
+    if in_list "$name" "${OWN_LOGICAL[@]}"; then
+        size="$(stat -c %s "${IMAGE[$name]}")"
+        if [ -n "${LOGICAL[$name$S]:-}" ]; then
+            fb resize-logical-partition "$name$S" "$size"
         else
-            fb create-logical-partition "op13_seed$S" "$SEED_SIZE"
+            fb create-logical-partition "$name$S" "$size"
         fi
     fi
     say "flash ${name}$S"

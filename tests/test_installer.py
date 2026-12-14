@@ -76,7 +76,7 @@ FAKE_FASTBOOT = textwrap.dedent(r'''
 WRITE_VERBS = ("flash", "delete-logical-partition", "create-logical-partition",
                "resize-logical-partition", "format:ext4", "erase", "--disable-verity")
 
-IMAGES = ["system", "vendor", "odm", "vendor_dlkm", "system_dlkm", "op13_seed",
+IMAGES = ["system", "vendor", "odm", "vendor_dlkm", "system_dlkm", "op13_seed", "op13_extra",
           "boot", "init_boot", "vendor_boot", "dtbo", "vbmeta"]
 
 
@@ -152,6 +152,8 @@ class InstallerTests(unittest.TestCase):
             *[s + f"flash {n}_a {self.pkg}/images/{n}.img" for n in ("system", "vendor", "odm", "vendor_dlkm", "system_dlkm")],
             s + "create-logical-partition op13_seed_a 900",
             s + f"flash op13_seed_a {self.pkg}/images/op13_seed.img",
+            s + "create-logical-partition op13_extra_a 1000",
+            s + f"flash op13_extra_a {self.pkg}/images/op13_extra.img",
             *[s + f"flash {n}_a {self.pkg}/images/{n}.img" for n in ("boot", "init_boot", "vendor_boot", "dtbo")],
             s + f"--disable-verity --disable-verification flash vbmeta_a {self.pkg}/images/vbmeta.img",
             s + "format:ext4 userdata",
@@ -163,11 +165,12 @@ class InstallerTests(unittest.TestCase):
     def test_slot_b_and_existing_seed_is_resized(self):
         self.set_state(vars={"current-slot": "b"},
                        logical=["system_b", "vendor_b", "odm_b", "vendor_dlkm_b", "system_dlkm_b",
-                                "op13_seed_b", "my_product_b", "system_a"])
+                                "op13_seed_b", "op13_extra_b", "my_product_b", "system_a"])
         r, writes = self.run_install()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn("fastboot -s ABC123 delete-logical-partition my_product_b", writes)
         self.assertIn("fastboot -s ABC123 resize-logical-partition op13_seed_b 900", writes)
+        self.assertIn("fastboot -s ABC123 resize-logical-partition op13_extra_b 1000", writes)
         self.assertFalse([w for w in writes if "_a " in w + " "])
 
     def test_dry_run_writes_nothing(self):
@@ -260,6 +263,8 @@ class InstallerTests(unittest.TestCase):
             (src / "boot" / f"{name}.img").write_bytes(name.encode())
         (src / "lineage/firmware-reference.txt").write_text("modem 1 " + "0" * 64 + " x\n")
         (src / "lineage/MANIFEST.txt").write_text("zip=lineage.zip\nbuild=b\nkernel_release=r\n")
+        (src / "lineage/system-apex").mkdir()
+        (src / "lineage/system-apex/com.android.tethering.capex").write_bytes(b"apex" * 100)
         (src / "gsi.img").write_bytes(b"gsi")
         (src / "seed.erofs").write_bytes(b"seed" * 10)
         out = self.tmp / "made"
@@ -268,6 +273,10 @@ class InstallerTests(unittest.TestCase):
                             "--boot", str(src / "boot"), "--out", str(out)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("lineage_zip=lineage.zip", (out / "PACKAGE.txt").read_text())
+        self.assertIn("extra_apex=com.android.tethering.capex", (out / "PACKAGE.txt").read_text())
+        ls = subprocess.run(["debugfs", "-R", "ls -p /apex", str(out / "images/op13_extra.img")],
+                            capture_output=True, text=True)
+        self.assertIn("com.android.tethering.capex", ls.stdout)
         self.pkg = out
         r, writes = self.run_install("--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)

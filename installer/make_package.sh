@@ -4,13 +4,19 @@
 #   bash installer/make_package.sh --lineage DIR --gsi system.img --seed op13-seed.erofs \
 #        --boot DIR --out DIR
 #
-#   --lineage  output of: scripts/lineage/lineage_extract.py --os-images <zip> DIR
+#   --lineage  output of: scripts/lineage/lineage_extract.py --os-images \
+#                  --system-apex com.android.tethering <zip> DIR
 #              (dtbo, vbmeta, vendor, odm, vendor_dlkm, system_dlkm,
-#              firmware-reference.txt)
+#              firmware-reference.txt, system-apex/)
 #   --gsi      the Halium system image (Decision 2), written to system_<slot>
 #   --seed     the op13_seed image from the seed-image workflow
 #   --boot     boot.img, init_boot.img and vendor_boot.img with the rebuilt
-#              kernel and our early-boot init (not built yet)
+#              kernel and our early-boot init (boot-images workflow; vendor_boot
+#              is built on the PC from the same LineageOS build)
+#
+# op13_extra.img is made here (ext4, needs mke2fs from e2fsprogs): apex/ holds
+# the APEXes from LineageOS's system image that the GSI lacks; the Android
+# container adds them to the GSI's /system/apex.
 #
 # The package holds vendor files and a GSI, which may not be redistributed:
 # keep it on your own PC, never upload or commit it.
@@ -45,12 +51,25 @@ for name in boot init_boot vendor_boot; do
 done
 copy system "$GSI"
 copy op13_seed "$SEED"
+
+command -v mke2fs >/dev/null || die "mke2fs is missing (install e2fsprogs)"
+[ -n "$(ls "$LINEAGE"/system-apex/*.*apex 2>/dev/null)" ] \
+    || die "$LINEAGE has no system-apex/; run lineage_extract.py with --system-apex com.android.tethering"
+extra="$OUT/.op13_extra"
+mkdir -p "$extra/apex"
+cp "$LINEAGE"/system-apex/*.*apex "$extra/apex/"
+(cd "$extra/apex" && ls) > "$extra/EXTRA.txt"
+kib=$(( $(du -sk "$extra" | cut -f1) + 8192 ))
+mke2fs -q -t ext4 -L op13_extra -m 0 -O ^has_journal -E root_owner=0:0 -d "$extra" \
+    "$OUT/images/op13_extra.img" "${kib}K"
+rm -rf "$extra"
 cp "$LINEAGE/firmware-reference.txt" "$OUT/"
 cp "$HERE/firmware_check.sh" "$HERE/install.sh" "$OUT/"
 {
     echo "format=1"
     sed -n 's/^\(zip\|build\|kernel_release\)=/lineage_\1=/p' "$LINEAGE/MANIFEST.txt"
     echo "gsi=$(basename "$GSI")"
+    echo "extra_apex=$(cd "$LINEAGE/system-apex" && ls | tr '\n' ' ')"
     echo "flashable=untested"
 } > "$OUT/PACKAGE.txt"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs -d '\n' sha256sum > SHA256SUMS)
