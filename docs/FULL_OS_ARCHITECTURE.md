@@ -227,7 +227,11 @@ First passing run (49255744650, about 50 minutes, build 29 minutes, peak
 14 GiB RAM plus 7 GiB swap during Soong's analysis): all 192 imported symbols
 resolve in the GSI's libraries, the same libraries are needed, nothing the
 GSI's copy exports is gone, the two new calls are exported, and the only new
-import is `calloc`. The library is kept as a 14-day artifact. Upstream PR:
+import is `calloc`. The library is published as a release `hwc2-lib-<run id>`
+in this repository (`hwc2-lib-release.yml`, run after every successful
+library build): the library, `BUILD_INFO`, `check.txt`, the patches it was
+built with, the Apache License 2.0 and a NOTICE saying it is modified and
+naming every source and pin. Upstream PR:
 Halium/libhybris #26. Not run on a phone yet.
 
 ### In the image (2026-12-14)
@@ -235,16 +239,15 @@ Halium/libhybris #26. Not run on a phone yet.
 Four packages take the new calls from the container to `op13-refreshd`.
 None of it has run on a phone yet.
 
-- `op13-hwc2-compat`: the library from a `halium-hwc2-lib.yml` artifact,
+- `op13-hwc2-compat`: the library from an `hwc2-lib-*` release,
   refused unless its `check.txt` says it fits the GSI and its sha256 matches
   `BUILD_INFO`. It goes to
   `/usr/lib/op13/android/overlay/system/lib64/`, and `op13-android-mounts`
   bind-mounts every file under that overlay read-only over the GSI's own
   copy, after the APEX overlay and before `/data` (and unmounts them first
   on stop). The GSI image is not changed. `seed-image.yml` takes the newest
-  successful library run (`hwc2_run_id=latest`), a given run id, or `none`
-  to leave the package out; the artifact lasts 14 days, so after that the
-  library workflow has to run again.
+  release (`hwc2_run_id=latest`), the release or else the 14-day artifact of
+  a given run id, or `none` to leave the package out.
 - `op13-android-binder` now also links `/system`, `/vendor`, `/odm`,
   `/apex`, `/linkerconfig` and `/dev/__properties__` into the container's
   root (`/proc/PID/root/...`), next to the binder nodes, so that libhybris

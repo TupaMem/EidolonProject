@@ -3,7 +3,9 @@ name: Halium hwc2 library (patched, built alone)
 # Builds only libhwc2_compat_layer.so with ci/halium/patches/libhybris-*.patch
 # from a trimmed Halium 16 tree on a free runner, then checks that it loads in
 # the pinned LuneOS GSI (ci/halium/pins.env). The GSI is not uploaded; the
-# library (built from Apache-2.0 sources) is kept as a short-lived artifact.
+# library (built from Apache-2.0 sources) is kept as a short-lived artifact,
+# and hwc2-lib-release.yml then publishes it as a release (with its licence,
+# NOTICE and patches) so that it outlives the artifact.
 
 on:
   workflow_dispatch:
@@ -114,3 +116,13 @@ jobs:
           path: ${{ runner.temp }}/lib/
           if-no-files-found: warn
           retention-days: 14
+
+  release:
+    name: Publish as a release
+    needs: build
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/hwc2-lib-release.yml
+    with:
+      run_id: ${{ format('{0}', github.run_id) }}

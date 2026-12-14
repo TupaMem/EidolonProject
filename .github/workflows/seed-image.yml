@@ -8,7 +8,7 @@ on:
         required: false
         default: ""
       hwc2_run_id:
-        description: "Run id of halium-hwc2-lib.yml whose library goes into op13-hwc2-compat ('latest': newest successful run, 'none': leave the package out)"
+        description: "hwc2 library for op13-hwc2-compat: 'latest' (newest hwc2-lib-* release), a halium-hwc2-lib.yml run id (its release, else its artifact) or 'none' (leave the package out)"
         required: false
         default: "latest"
       only_packages:
@@ -85,18 +85,30 @@ jobs:
             echo "OP13_SKIP_PACKAGES=op13-hwc2-compat" >> "$GITHUB_ENV"
             exit 0
           fi
+          files="libhwc2_compat_layer.so BUILD_INFO check.txt"
+          d="$RUNNER_TEMP/hwc2"
           if [ "$RUN_ID" = latest ]; then
-            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow halium-hwc2-lib.yml \
-              --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+            # The newest release made by hwc2-lib-release.yml (releases do not expire).
+            tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '[.[] | select(.tag_name | startswith("hwc2-lib-"))] | sort_by(.created_at) | last | .tag_name // ""')"
+            [ -n "$tag" ] || { echo "no hwc2-lib-* release yet: run hwc2-lib-release.yml, or give a run id" >&2; exit 1; }
+            for f in $files; do gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p "$f" -D "$d"; done
+            name="release $tag"
+            RUN_ID="${tag#hwc2-lib-}"
+          else
+            case "$RUN_ID" in ''|*[!0-9]*) echo "hwc2_run_id: latest, none or a run id of halium-hwc2-lib.yml" >&2; exit 1 ;; esac
+            if gh release view "hwc2-lib-$RUN_ID" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              for f in $files; do gh release download "hwc2-lib-$RUN_ID" --repo "$GITHUB_REPOSITORY" -p "$f" -D "$d"; done
+              name="release hwc2-lib-$RUN_ID"
+            else
+              name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+                --jq '[.artifacts[] | select(.name | startswith("halium-hwc2-lib-")) | select(.expired | not)][0].name')"
+              [ -n "$name" ] && [ "$name" != null ] \
+                || { echo "run $RUN_ID has no release and no unexpired library artifact: run halium-hwc2-lib.yml again" >&2; exit 1; }
+              gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$name" -D "$d"
+            fi
           fi
-          case "$RUN_ID" in ''|*[!0-9]*) echo "no halium-hwc2-lib.yml run to take the library from" >&2; exit 1 ;; esac
-          name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
-            --jq '[.artifacts[] | select(.name | startswith("halium-hwc2-lib-")) | select(.expired | not)][0].name')"
-          [ -n "$name" ] && [ "$name" != null ] \
-            || { echo "run $RUN_ID has no unexpired library artifact (they last 14 days): run halium-hwc2-lib.yml again" >&2; exit 1; }
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/hwc2"
-          install -m644 -t packages/op13-hwc2-compat \
-            "$RUNNER_TEMP/hwc2/libhwc2_compat_layer.so" "$RUNNER_TEMP/hwc2/BUILD_INFO" "$RUNNER_TEMP/hwc2/check.txt"
+          install -m644 -t packages/op13-hwc2-compat "$d/libhwc2_compat_layer.so" "$d/BUILD_INFO" "$d/check.txt"
           echo "hwc2 library from run $RUN_ID ($name)"
           cat packages/op13-hwc2-compat/BUILD_INFO
           tail -n 1 packages/op13-hwc2-compat/check.txt

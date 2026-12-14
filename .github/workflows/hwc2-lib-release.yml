@@ -1,0 +1,124 @@
+name: Publish the hwc2 library as a release
+
+# Keeps the patched libhwc2_compat_layer.so from halium-hwc2-lib.yml beyond
+# the 14 days an artifact lasts: a release "hwc2-lib-<run id>" in this
+# repository, with the library, its build record and GSI check, the patches it
+# was built with (from the same commit), the Apache License 2.0 and a NOTICE
+# that says it is modified and where every source comes from.
+# Only a library whose check.txt says it loads in the pinned GSI and whose
+# sha256 matches BUILD_INFO is published. seed-image.yml takes the newest
+# release by default.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run id of halium-hwc2-lib.yml (empty: newest successful run)"
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      run_id:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    name: Release the library
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch and check the library
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow halium-hwc2-lib.yml \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          fi
+          case "$RUN_ID" in ''|*[!0-9]*) echo "no halium-hwc2-lib.yml run to publish" >&2; exit 1 ;; esac
+          wf="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.path')"
+          case "$wf" in .github/workflows/halium-hwc2-lib.yml*) ;; *) echo "run $RUN_ID is not halium-hwc2-lib.yml ($wf)" >&2; exit 1 ;; esac
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.head_sha')"
+          tag="hwc2-lib-$RUN_ID"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $tag exists already"
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+            --jq '[.artifacts[] | select(.name | startswith("halium-hwc2-lib-")) | select(.expired | not)][0].name')"
+          [ -n "$name" ] && [ "$name" != null ] || { echo "run $RUN_ID has no unexpired library artifact" >&2; exit 1; }
+          d="$RUNNER_TEMP/rel"
+          mkdir -p "$d"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$name" -D "$d"
+          cd "$d"
+          grep -qx "verdict: the new library loads in this GSI" check.txt \
+            || { echo "check.txt does not say the library fits the GSI: not published" >&2; exit 1; }
+          want="$(sed -n 's/^\([0-9a-f]\{64\}\)  libhwc2_compat_layer\.so$/\1/p' BUILD_INFO | tail -n 1)"
+          [ -n "$want" ] || { echo "BUILD_INFO has no sha256 for the library" >&2; exit 1; }
+          echo "$want  libhwc2_compat_layer.so" | sha256sum -c -
+          # The patches exactly as that run built them.
+          for p in $(git -C "$GITHUB_WORKSPACE" ls-tree --name-only "$sha" ci/halium/patches/ | grep '/libhybris-.*\.patch$'); do
+            git -C "$GITHUB_WORKSPACE" show "$sha:$p" > "$(basename "$p")"
+            got="$(sha256sum "$(basename "$p")" | cut -d' ' -f1)"
+            grep -qx "patch=$(basename "$p") $got" BUILD_INFO \
+              || { echo "$(basename "$p") at $sha does not match BUILD_INFO" >&2; exit 1; }
+          done
+          curl -fsSL https://www.apache.org/licenses/LICENSE-2.0.txt -o LICENSE
+          grep -q "Apache License" LICENSE && grep -q "Version 2.0, January 2004" LICENSE
+          {
+            echo "libhwc2_compat_layer.so, modified build for the OnePlus 13 (op13) project"
+            echo
+            echo "This library is built from Apache-2.0 licensed sources of the Halium"
+            echo "project (libhybris, hwc2 compat layer) inside a Halium 16 Android tree."
+            echo "It is MODIFIED: the patches published next to it (libhybris-*.patch) add"
+            echo "hwc2_compat_device_get_configs and hwc2_compat_device_set_active_config,"
+            echo "used to switch the display refresh rate, and were applied before the build."
+            echo
+            echo "Sources and pinned revisions (from BUILD_INFO):"
+            sed -n 's/^\(manifest\|device\|libhybris\|hybris-patches\|frameworks\/native\)=/  \1: /p' BUILD_INFO
+            echo "  build recipe: https://github.com/$GITHUB_REPOSITORY/tree/$sha/ci/halium/hwc2"
+            echo "  built by: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+            echo
+            echo "Licensed under the Apache License, Version 2.0 (see LICENSE). Distributed"
+            echo "on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND."
+            echo "No Android system image or vendor file is included."
+          } > NOTICE
+          ls -l
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          echo "RUN=$RUN_ID" >> "$GITHUB_ENV"
+
+      - name: Create the release
+        if: env.SKIP != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/rel"
+          {
+            echo "Patched \`libhwc2_compat_layer.so\` for the Android container (LuneOS Halium 16 GSI), built by run $RUN."
+            echo
+            echo "Modified Apache-2.0 software: see NOTICE and the patches. The op13-hwc2-compat package"
+            echo "checks check.txt and the sha256 in BUILD_INFO before it installs the library."
+            echo "Not tested on a phone yet."
+            echo
+            echo '```'
+            tail -n 1 BUILD_INFO
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest=false \
+            --title "hwc2 library $RUN" --notes-file notes.md \
+            libhwc2_compat_layer.so BUILD_INFO check.txt LICENSE NOTICE libhybris-*.patch
