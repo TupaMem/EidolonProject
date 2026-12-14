@@ -206,10 +206,9 @@ so there is no way around it in the released GSI. Upstream libhybris
 has `getConfigs` and `setActiveConfigWithConstraints`.
 `ci/halium/patches/libhybris-hwc2-configs.patch` adds
 `hwc2_compat_display_get_configs` and `hwc2_compat_display_set_active_config`
-on top of them (and the hybris-side wrappers). It is not built yet: the
-compat side builds inside an Android tree, so it reaches the phone either
-through upstream libhybris and a new LuneOS GSI, or through our own system
-build.
+on top of them (and the hybris-side wrappers). The compat side builds
+inside an Android tree; the next two sections say how it was built anyway
+and how it gets into the image.
 
 ### Only the patched library, on a free runner (2026-12-14)
 
@@ -230,6 +229,47 @@ resolve in the GSI's libraries, the same libraries are needed, nothing the
 GSI's copy exports is gone, the two new calls are exported, and the only new
 import is `calloc`. The library is kept as a 14-day artifact. Upstream PR:
 Halium/libhybris #26. Not run on a phone yet.
+
+### In the image (2026-12-14)
+
+Four packages take the new calls from the container to `op13-refreshd`.
+None of it has run on a phone yet.
+
+- `op13-hwc2-compat`: the library from a `halium-hwc2-lib.yml` artifact,
+  refused unless its `check.txt` says it fits the GSI and its sha256 matches
+  `BUILD_INFO`. It goes to
+  `/usr/lib/op13/android/overlay/system/lib64/`, and `op13-android-mounts`
+  bind-mounts every file under that overlay read-only over the GSI's own
+  copy, after the APEX overlay and before `/data` (and unmounts them first
+  on stop). The GSI image is not changed. `seed-image.yml` takes the newest
+  successful library run (`hwc2_run_id=latest`), a given run id, or `none`
+  to leave the package out; the artifact lasts 14 days, so after that the
+  library workflow has to run again.
+- `op13-android-binder` now also links `/system`, `/vendor`, `/odm`,
+  `/apex`, `/linkerconfig` and `/dev/__properties__` into the container's
+  root (`/proc/PID/root/...`), next to the binder nodes, so that libhybris
+  on the Arch side finds the Android libraries, the linker configuration
+  and the properties by their Android paths. A path that exists and is not
+  such a link is left alone and stops the service.
+- `libhybris` (Halium `halium-13.0` @`7598b31`, the GSI's own, plus the
+  same patch) and `android-headers` (Halium `herrie/halium-16.0`). Its EGL,
+  GLES, OpenCL and Vulkan libraries go to `/usr/lib/libhybris-egl`, not
+  over mesa's: the compositor is started with that directory in
+  `LD_LIBRARY_PATH`.
+- `wlroots0.17-hwc`: FuriLabs' wlroots 0.17.4 with the hwcomposer backend
+  and our `0001-hwcomposer-display-modes.patch`. The backend used to offer
+  one custom mode (the active config). It now lists the composer's configs
+  of the output's size as modes (the active one preferred) and applies a
+  mode commit with `hwc2_compat_display_set_active_config`, updating its
+  frame timing. It first checks with `hybris_dlsym` that the compat layer
+  has the calls; libhybris's wrappers would call a null pointer otherwise.
+  Built with the hwcomposer and libinput backends only.
+
+`op13-refreshd` needs no change: it already switches modes over
+`wlr-output-management-v1`, and the compositor's commit now reaches the
+composer. Still open: which compositor and shell run on top of
+`wlroots0.17-hwc` (Phosh's Phoc and Sway 1.9 are the 0.17 ones); that is
+the owner's choice.
 
 ### Our own GSI build (owner's decision, 2026-12-14)
 

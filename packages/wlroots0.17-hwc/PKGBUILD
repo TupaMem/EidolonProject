@@ -20,7 +20,7 @@ conflicts=(wlroots0.17)
 source=("git+https://github.com/FuriLabs/wlroots.git#commit=$_commit"
         0001-hwcomposer-display-modes.patch)
 sha256sums=(SKIP
-            9320ae02dd0ffe81374192499f97ad956fbb599581a75477302dd16e397090fb)
+            c53e8290a1039558e4cf35aaca9456f6e29fe74e87ac3c9752c0ec3ce43620a3)
 options=(!debug)
 
 prepare() {

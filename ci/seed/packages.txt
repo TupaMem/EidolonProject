@@ -1,5 +1,6 @@
-# Installed on top of the Arch Linux ARM base. Halium pieces (lxc-android,
-# libhybris, the Android container) come once Decision 2 is settled.
+# Installed on top of the Arch Linux ARM base from the Arch repositories.
+# The Halium pieces (the Android container, libhybris, wlroots with the
+# hwcomposer backend, ...) are the project's own packages in packages/.
 lxc
 openssh
 iwd
