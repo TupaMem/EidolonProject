@@ -1,0 +1,66 @@
+name: Waydroid images survey (files only)
+
+# Reads Waydroid's published image lists and the contents of its Halium
+# vendor images, to plan the second Android container (docs/FULL_OS_ARCHITECTURE.md,
+# "Waydroid"). Nothing is uploaded: the images stay on the runner.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  survey:
+    name: Waydroid OTA lists and Halium vendor images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y jq unzip e2fsprogs erofs-utils android-sdk-libsparse-utils file
+
+      - name: Image lists
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/w"; cd "$RUNNER_TEMP/w"
+          for ch in system/lineage/waydroid_arm64/VANILLA system/lineage/waydroid_arm64/GAPPS \
+                    vendor/waydroid_arm64/MAINLINE \
+                    vendor/waydroid_arm64/HALIUM_11 vendor/waydroid_arm64/HALIUM_12 vendor/waydroid_arm64/HALIUM_13 \
+                    vendor/waydroid_arm64/HALIUM_14 vendor/waydroid_arm64/HALIUM_15 vendor/waydroid_arm64/HALIUM_16 \
+                    vendor/waydroid_arm64/HALIUM_17; do
+            f="$(echo "$ch" | tr / _).json"
+            code="$(curl -sS -o "$f" -w '%{http_code}' "https://ota.waydro.id/$ch.json" || true)"
+            if [ "$code" != 200 ]; then echo "$ch: HTTP $code"; rm -f "$f"; continue; fi
+            echo "$ch: $(jq -c '[.response[] | {filename, datetime, size}] | sort_by(.datetime) | last' "$f")"
+          done
+
+      - name: Newest Halium vendor image contents
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/w"
+          f="$(ls vendor_waydroid_arm64_HALIUM_*.json 2>/dev/null | sort -V | tail -n 1 || true)"
+          [ -n "$f" ] || { echo "no Halium vendor list"; exit 0; }
+          url="$(jq -r '.response | sort_by(.datetime) | last | .url' "$f")"
+          echo "[*] $f -> $(basename "$url")"
+          curl -sSL -o vendor.zip "$url"
+          unzip -o -q vendor.zip
+          img="$(ls *.img | head -n 1)"
+          file "$img"
+          if file "$img" | grep -q "Android sparse"; then simg2img "$img" vendor.raw; img=vendor.raw; fi
+          mkdir -p tree
+          if file "$img" | grep -q EROFS; then
+            fsck.erofs --extract=tree "$img" >/dev/null
+          else
+            debugfs -R "rdump / tree" "$img" >/dev/null 2>&1
+          fi
+          echo "--- files (lib, bin, etc/init, vintf) ---"
+          (cd tree && find . \( -path './lib*' -o -path './bin*' -o -path './etc/init*' -o -path './etc/vintf*' \) -type f | sort)
+          echo "--- build.prop ---"
+          cat tree/build.prop 2>/dev/null || true
+          echo "--- vintf manifests ---"
+          find tree/etc/vintf -name '*.xml' -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; 2>/dev/null || true
+          echo "--- init rc ---"
+          find tree/etc/init -name '*.rc' -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; 2>/dev/null || true
