@@ -1,0 +1,47 @@
+# Sensor framework (Sailfish OS), built from a pinned upstream commit twice:
+# the daemon and plugins, then the hybris adaptors with the binder backend,
+# which reads the vendor's AIDL android.hardware.sensors.ISensors/default
+# over /dev/binder (linked into the Android container by op13-android).
+# This project ships no code of it. NOT TESTED ON A PHONE YET.
+pkgname=sensorfw
+pkgver=0.15.2
+pkgrel=1
+_commit=a1af4b071b7f7de2c95233ad886c6652afbb1c6e
+pkgdesc="Sensor framework daemon with the Android sensors HAL (AIDL, binder) backend"
+arch=(aarch64)
+url="https://github.com/sailfishos/sensorfw"
+license=(LGPL-2.1-only)
+depends=(qt6-base libgbinder libglibutil glib2 systemd-libs dbus)
+makedepends=(git gcc make pkgconf)
+source=("git+https://github.com/sailfishos/sensorfw.git#commit=$_commit"
+        sensorfwd.service)
+sha256sums=(SKIP SKIP)
+options=(!debug)
+
+prepare() {
+    rm -rf sensorfw-hybris
+    cp -a sensorfw sensorfw-hybris
+}
+
+build() {
+    cd "$srcdir/sensorfw"
+    qmake6 PC_VERSION=$pkgver
+    make
+    cd "$srcdir/sensorfw-hybris"
+    qmake6 CONFIG+=hybris CONFIG+=binder PC_VERSION=$pkgver
+    make
+    # The binder backend is the reason for this package; refuse a build without it.
+    find . -name 'hybrisbackend_binder_aidl.o' | grep -q .
+}
+
+package() {
+    make -C "$srcdir/sensorfw" INSTALL_ROOT="$pkgdir" install
+    make -C "$srcdir/sensorfw-hybris" INSTALL_ROOT="$pkgdir" install
+    # Arch keeps programs in /usr/bin.
+    if [ -d "$pkgdir/usr/sbin" ]; then
+        mv "$pkgdir"/usr/sbin/* "$pkgdir/usr/bin/"
+        rmdir "$pkgdir/usr/sbin"
+    fi
+    install -Dm644 sensorfwd.service "$pkgdir/usr/lib/systemd/system/sensorfwd.service"
+    ln -sf sensord-hybris.conf "$pkgdir/etc/sensorfw/primaryuse.conf"
+}

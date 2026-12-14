@@ -1,0 +1,17 @@
+[Unit]
+Description=Sensor daemon (sensorfw) with the Android sensors HAL over binder
+Documentation=https://github.com/sailfishos/sensorfw
+# NOT TESTED ON A PHONE YET. The sensors HAL runs in the Android container.
+Requires=dbus.service
+After=dbus.socket op13-android.service
+Wants=op13-android.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/sensorfwd -c=/etc/sensorfw/primaryuse.conf --systemd --log-level=warning --no-magnetometer-bg-calibration
+ExecReload=/usr/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target
