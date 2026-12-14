@@ -271,6 +271,10 @@ composer. Still open: which compositor and shell run on top of
 `wlroots0.17-hwc` (Phosh's Phoc and Sway 1.9 are the 0.17 ones); that is
 the owner's choice.
 
+Seed run 49273208294 built all 16 project packages with these in, the
+library from run 49255744650; the image is 795 MB and unpacks and boots
+systemd twice in QEMU.
+
 ### Our own GSI build (owner's decision, 2026-12-14)
 
 The owner chose both routes: the patch goes upstream, and we build the GSI
