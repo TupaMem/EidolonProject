@@ -1,0 +1,29 @@
+name: Build our Halium 16 GSI (self-hosted)
+
+# Builds the halium_arm64 GSI with the project's libhybris patches on the
+# owner's own PC (ci/halium/gsi/setup_runner.sh); GitHub's runners are too
+# small. Started by hand only. The image stays on that PC: nothing is uploaded.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: halium-gsi-build
+  cancel-in-progress: false
+
+jobs:
+  gsi:
+    name: Halium 16 GSI with hwc2 display-config calls
+    runs-on: [self-hosted, Linux, X64, op13-aosp]
+    timeout-minutes: 1440
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Sync and build (first run: hours, a few hundred GB)
+        run: ci/halium/gsi/build_gsi.sh

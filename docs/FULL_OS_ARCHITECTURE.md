@@ -211,6 +211,36 @@ compat side builds inside an Android tree, so it reaches the phone either
 through upstream libhybris and a new LuneOS GSI, or through our own system
 build.
 
+### Our own GSI build (owner's decision, 2026-12-14)
+
+The owner chose both routes: the patch goes upstream, and we build the GSI
+ourselves meanwhile. LuneOS builds its GSI from the `Halium/android`
+`halium-16.0` manifest, whose libhybris is **`Halium/libhybris` branch
+`halium-13.0`** (not `libhybris/libhybris`), with Herrie82's three
+device-tree patches, `lunch` release `bp4a` and `m systemimage` (their notes:
+`webOS-ports/luneos-porting-mcp`, `knowledge/gsi-building.md`). Both patches
+in `ci/halium/patches/` apply to that branch: the hwc2 config calls, and
+`libhybris-media-no-medialog.patch` for the `libmedialogservice` that
+Android 16 removed (LuneOS's "trap 3").
+
+`ci/halium/gsi/build_gsi.sh` (pins in `ci/halium/gsi/pins.env`) does the
+whole build and checks that the new calls are in `libhwc2_compat_layer.so`;
+`halium-gsi-build.yml` runs it on a self-hosted runner, by hand only, and
+uploads nothing. `ci/halium/gsi/setup_runner.sh` prepares the PC. Needs,
+from Google's AOSP requirements and the trimmed Halium manifest (estimates
+until the first run measures them):
+
+| | Minimum | Recommended |
+| --- | --- | --- |
+| CPU | x86_64, 4 cores | 8 cores or more |
+| RAM | 32 GiB with 16 GiB swap | 64 GiB |
+| Disk | 350 GiB free, SSD | 400 GiB |
+| OS | Ubuntu 22.04/24.04 or Debian 12 (WSL2 on Windows 11 works, with the tree on WSL's own disk) | native Linux |
+| Network | about 100 GB to download on the first sync | |
+
+First build: a few hours on a desktop (2 to 6, by CPU); later builds after
+a patch change take minutes to tens of minutes. Not run yet.
+
 ## Waydroid (planned, after the refresh-rate service)
 
 Owner's decision (2026-12-14): one LineageOS-based system image shared by
