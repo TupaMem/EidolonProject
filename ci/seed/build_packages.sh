@@ -34,25 +34,8 @@ for n in "${names[@]}"; do
     cp -rL "$PROJECT_ROOT/packages/$n" "$build/$n"
 done
 
-arch-chroot "$ROOT" /bin/bash -euc '
-    pacman -Qq | sort > /var/tmp/op13-build/before
-    pacman -S --noconfirm --needed fakeroot
-    useradd -M -d /var/tmp/op13-build -s /usr/bin/nologin op13build
-    chown -R op13build: /var/tmp/op13-build
-    for n in "$@"; do
-        cd "/var/tmp/op13-build/$n"
-        mk="$(runuser -u op13build -- makepkg --printsrcinfo | sed -n "s/^[[:space:]]*makedepends = //p")"
-        [ -z "$mk" ] || pacman -S --noconfirm --needed $mk
-        # Runtime dependencies are checked by pacman -U below, against the real image.
-        runuser -u op13build -- env PKGDEST=/var/tmp/op13-build/out \
-            makepkg --nodeps --noconfirm --cleanbuild --clean
-    done
-    userdel op13build
-    pacman -Qq | sort > /var/tmp/op13-build/after
-    added="$(comm -13 /var/tmp/op13-build/before /var/tmp/op13-build/after)"
-    [ -z "$added" ] || pacman -Rns --noconfirm $added
-    pacman -U --noconfirm /var/tmp/op13-build/out/*.pkg.tar.*
-' op13 "${names[@]}"
+install -m755 "$PROJECT_ROOT/ci/seed/build_packages_chroot.sh" "$build/build.sh"
+arch-chroot "$ROOT" /bin/bash /var/tmp/op13-build/build.sh "${names[@]}"
 cp "$build"/out/*.pkg.tar.* "$ARTIFACT_DIR/packages/"
 rm -rf "$build"
 ls -l "$ARTIFACT_DIR/packages"

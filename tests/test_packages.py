@@ -184,3 +184,53 @@ class RefreshPolicyTests(unittest.TestCase):
         for f in ("meson.build", "meson_options.txt", "op13-refreshd.service", "src", "tests"):
             self.assertIn(f'"$startdir"/{f}', text)
             self.assertTrue((src / f).exists(), f)
+
+
+class BuildOrderTests(unittest.TestCase):
+    SCRIPT = ROOT / "ci/seed/build_packages_chroot.sh"
+
+    def test_local_dependencies_build_first_and_build_only_packages_go(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            b = t / "build"
+            (b / "out").mkdir(parents=True)
+            infos = {
+                "hfd": ["depends = deviceinfo", "depends = qt6-base", "makedepends = cmake",
+                        "makedepends = systemd>=252"],
+                "deviceinfo": ["depends = yaml-cpp", "makedepends = cmake"],
+                "solo": ["depends = kmod"],
+            }
+            for n, info in infos.items():
+                (b / n).mkdir()
+                (b / n / "SRCINFO").write_text("".join(f"\t{l}\n" for l in info))
+            fb = t / "bin"
+            fb.mkdir()
+            log = t / "log"
+            scripts = {
+                "useradd": "exit 0", "userdel": "exit 0", "chown": "exit 0",
+                "runuser": 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"',
+                "makepkg": f'if [ "$1" = --printsrcinfo ]; then cat SRCINFO; exit 0; fi\n'
+                           f'echo "makepkg $(basename "$PWD")" >> {log}\n'
+                           'touch "$PKGDEST/$(basename "$PWD")-0.1-1-any.pkg.tar.zst"',
+                "pacman": f'echo "pacman $*" >> {log}\n'
+                          'if [ "$1" = -Q ]; then case "$2" in systemd) exit 0 ;; *) exit 1 ;; esac; fi',
+            }
+            for n, body in scripts.items():
+                (fb / n).write_text("#!/bin/bash\n" + body + "\n")
+                (fb / n).chmod(0o755)
+            env = dict(os.environ, PATH=f"{fb}:{os.environ['PATH']}", OP13_BUILD_DIR=str(b))
+            r = subprocess.run(["bash", str(self.SCRIPT), "hfd", "solo", "deviceinfo"],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = log.read_text().splitlines()
+            builds = [l.split()[1] for l in lines if l.startswith("makepkg")]
+            self.assertEqual(sorted(builds), ["deviceinfo", "hfd", "solo"])
+            self.assertLess(builds.index("deviceinfo"), builds.index("hfd"))
+            self.assertIn("pacman -S --noconfirm --needed --asdeps qt6-base", lines)
+            self.assertIn("pacman -S --noconfirm --needed --asdeps cmake systemd", lines)
+            self.assertNotIn("deviceinfo", " ".join(l for l in lines if l.startswith("pacman -S")))
+            removal = [l for l in lines if l.startswith("pacman -Rnsu")]
+            self.assertEqual(len(removal), 1)
+            self.assertIn("cmake", removal[0])
+            self.assertIn("fakeroot", removal[0])
+            self.assertNotIn("systemd", removal[0])

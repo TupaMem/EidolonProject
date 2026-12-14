@@ -1,0 +1,31 @@
+# Haptics and LED service (UBports), built from a pinned upstream commit with
+# its libgbinder backends: on the OnePlus 13 it vibrates through the vendor's
+# AIDL android.hardware.vibrator.IVibrator/default over /dev/binder, which
+# op13-android links into the Android container. This project ships no code
+# of it. NOT TESTED ON A PHONE YET.
+pkgname=hfd-service
+pkgver=0.3.0
+pkgrel=1
+_commit=b20303bb39dd36fb116149b274792797cb7d8a5c
+pkgdesc="Haptic feedback and LED D-Bus service (UBports), with the binder AIDL vibrator backend"
+arch=(aarch64)
+url="https://gitlab.com/ubports/development/core/hfd-service"
+license=(GPL-3.0-only)
+depends=(deviceinfo libgbinder libglibutil accountsservice qt6-base qt6-declarative systemd-libs dbus)
+makedepends=(git cmake gcc pkgconf systemd)
+source=("git+https://gitlab.com/ubports/development/core/hfd-service.git#commit=$_commit")
+sha256sums=(SKIP)
+options=(!debug)
+
+build() {
+    cmake -B build -S hfd-service -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=None \
+        -DCMAKE_INSTALL_LIBEXECDIR=lib -DENABLE_QT6=ON -DENABLE_LIBHYBRIS=OFF \
+        -DENABLE_LIBGBINDER=ON -DENFORCE_SYSTEMD_SERVICE=ON
+    cmake --build build
+    # The binder backend is the reason for this package; refuse a build without it.
+    grep -q 'HAVE_LIBGBINDER' build/src/CMakeFiles/*/flags.make
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+}
