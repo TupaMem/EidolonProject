@@ -91,7 +91,7 @@ boot() {
     shift
     echo "[*] QEMU boot: $name"
     timeout "$QEMU_TIMEOUT" qemu-system-aarch64 -M virt -cpu cortex-a57 -smp 2 -m 2048 \
-        -nographic -no-reboot \
+        -nographic -no-reboot -nic none \
         -kernel "$KOUT/arch/arm64/boot/Image" -initrd "$WORKSPACE/initramfs.cpio" \
         -append "console=ttyAMA0 panic=-1" \
         -drive "if=none,id=ud,format=raw,file=$USERDATA" -device virtio-blk-pci,drive=ud \
