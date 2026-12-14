@@ -76,7 +76,9 @@ prebuilts/manifest-merger
 prebuilts/maven_repo
 prebuilts/module_sdk
 prebuilts/qemu-kernel
-prebuilts/vndk
+# v32 and v34 stay: device.mk ships them (PRODUCT_EXTRA_VNDK_VERSIONS).
+prebuilts/vndk/v31
+prebuilts/vndk/v33
 prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8
 prebuilts/jdk/jdk8
 
