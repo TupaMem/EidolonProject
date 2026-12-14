@@ -388,6 +388,12 @@ def root_layout(tree: Path) -> list[str]:
     halium = sorted(str(p.relative_to(tree)) for pat in ("system/etc/init/*halium*", "system/halium*", "halium*")
                     for p in tree.glob(pat))
     out.append(f"root: halium init files: {', '.join(halium) or 'none'}")
+    # libhybris reaches the display through these (hwcomposer for the compositor).
+    for lib in sorted(tree.glob("system/lib64/*compat_layer*.so")):
+        data = lib.read_bytes()
+        syms = sorted({m.decode() for m in re.findall(rb"hwc2_compat_[a-z0-9_]+", data)})
+        out.append(f"root: {lib.name}: {len(syms)} hwc2_compat functions"
+                   + (f" ({', '.join(x for x in syms if 'config' in x or 'vsync' in x or 'power' in x)})" if syms else ""))
     return out
 
 
