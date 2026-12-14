@@ -1,0 +1,121 @@
+#!/bin/sh
+# Prepare and clean up the Android (Halium GSI) container's file systems.
+# NOT TESTED ON A PHONE YET.
+#
+#   op13-android-mounts start   map and mount, read-only, the active slot's
+#                               system (the GSI), vendor, odm, vendor_dlkm,
+#                               system_dlkm and op13_extra from super, then
+#                               put them together under $BASE/rootfs
+#   op13-android-mounts stop    undo all of it
+#
+# Logical partitions are mapped with device-mapper (dm-linear, read-only)
+# from op13-lp's table, so a partition that fastbootd split into several
+# extents works too. Nothing here writes to super: every mapping is created
+# --readonly and every mount is ro. The container's /data is a directory on
+# userdata ($DATA).
+#
+# The APEXes in op13_extra/apex (LineageOS's tethering APEX) are added to
+# the GSI's /system/apex with a read-only overlay; the GSI's own APEXes stay
+# as they are.
+set -eu
+
+BASE="${OP13_ANDROID_BASE:-/run/op13/android}"
+DATA="${OP13_ANDROID_DATA:-/var/lib/op13/android/data}"
+LP="${OP13_LP:-op13-lp}"
+DMSETUP="${OP13_DMSETUP:-dmsetup}"
+MOUNT="${OP13_MOUNT:-mount}"
+UMOUNT="${OP13_UMOUNT:-umount}"
+SYSFS="${OP13_SYSFS:-/sys}"
+PROC="${OP13_PROC:-/proc}"
+DEV="${OP13_DEV:-/dev}"
+PARTS="vendor odm vendor_dlkm system_dlkm op13_extra"
+# Where each one goes inside the GSI root (system-as-root layout).
+target() {
+    case "$1" in
+        vendor) echo vendor ;;
+        odm) echo odm ;;
+        vendor_dlkm) echo vendor_dlkm ;;
+        system_dlkm) echo system_dlkm ;;
+        *) echo "" ;;
+    esac
+}
+
+die() { echo "op13-android-mounts: $*" >&2; exit 1; }
+
+slot() {
+    s="$(sed -n 's/^androidboot\.slot_suffix = "\(_[ab]\)"$/\1/p' "$PROC/bootconfig" 2>/dev/null || true)"
+    [ -n "$s" ] || s="$(sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\).*/\1/p' "$PROC/cmdline")"
+    case "$s" in _a|_b) echo "$s" ;; *) die "unknown slot '$s'" ;; esac
+}
+
+super_dev() {
+    for u in "$SYSFS"/class/block/*/uevent; do
+        [ -r "$u" ] || continue
+        if grep -qx "PARTNAME=super" "$u"; then
+            echo "$DEV/$(sed -n 's/^DEVNAME=//p' "$u")"
+            return 0
+        fi
+    done
+    die "no super partition"
+}
+
+map() {  # NAME: sets MAPPED to /dev/mapper/op13-NAME, read-only.
+    # Not called in $(...), so that die stops the whole script.
+    name="$1"
+    table="$("$LP" table "$SUPER" "$LPSLOT" "$name$SLOT")" || die "no $name$SLOT in super"
+    [ -n "$table" ] || die "$name$SLOT has no extents"
+    printf '%s\n' "$table" | "$DMSETUP" create --readonly "op13-$name" || die "cannot map $name$SLOT"
+    MAPPED="$DEV/mapper/op13-$name"
+}
+
+start() {
+    SLOT="$(slot)"
+    case "$SLOT" in _a) LPSLOT=0 ;; _b) LPSLOT=1 ;; esac
+    SUPER="$(super_dev)"
+    mkdir -p "$BASE/rootfs" "$DATA"
+    map system
+    "$MOUNT" -o ro "$MAPPED" "$BASE/rootfs" || die "cannot mount the GSI"
+    for p in $PARTS; do
+        mkdir -p "$BASE/$p"
+        map "$p"
+        "$MOUNT" -o ro,nodev,nosuid "$MAPPED" "$BASE/$p" || die "cannot mount $p"
+        t="$(target "$p")"
+        [ -n "$t" ] || continue
+        [ -d "$BASE/rootfs/$t" ] || die "the GSI has no /$t to mount $p on"
+        "$MOUNT" --bind -o ro "$BASE/$p" "$BASE/rootfs/$t" || die "cannot place $p"
+    done
+    apexdir="$BASE/rootfs/system/apex"
+    [ -d "$apexdir" ] || die "the GSI has no /system/apex"
+    if [ -n "$(ls -A "$BASE/op13_extra/apex" 2>/dev/null)" ]; then
+        "$MOUNT" -t overlay op13-apex -o "ro,lowerdir=$BASE/op13_extra/apex:$apexdir" "$apexdir" \
+            || die "cannot add the extra APEXes"
+    fi
+    [ -d "$BASE/rootfs/data" ] || die "the GSI has no /data"
+    "$MOUNT" --bind "$DATA" "$BASE/rootfs/data" || die "cannot mount /data"
+    echo "op13-android-mounts: slot $SLOT ready under $BASE/rootfs"
+}
+
+stop() {
+    rc=0
+    # Innermost first; a mount that is not there is fine.
+    for m in "$BASE/rootfs/data" "$BASE/rootfs/system/apex" \
+             "$BASE/rootfs/system_dlkm" "$BASE/rootfs/vendor_dlkm" "$BASE/rootfs/odm" "$BASE/rootfs/vendor" \
+             "$BASE/op13_extra" "$BASE/system_dlkm" "$BASE/vendor_dlkm" "$BASE/odm" "$BASE/vendor" \
+             "$BASE/rootfs"; do
+        if grep -q " $m " "$PROC/self/mounts" 2>/dev/null; then
+            "$UMOUNT" "$m" || rc=1
+        fi
+    done
+    for p in op13_extra system_dlkm vendor_dlkm odm vendor system; do
+        if [ -e "$DEV/mapper/op13-$p" ]; then
+            "$DMSETUP" remove "op13-$p" || rc=1
+        fi
+    done
+    return $rc
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    *) die "usage: op13-android-mounts start|stop" ;;
+esac

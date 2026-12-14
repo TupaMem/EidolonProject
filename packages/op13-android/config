@@ -1,0 +1,25 @@
+# LXC configuration of the Android (Halium GSI) container on the OnePlus 13.
+# NOT TESTED ON A PHONE YET. op13-android-mounts prepares the root before
+# lxc-start; this file only sets up the container around it.
+#
+# Written from LXC's own documentation (lxc.container.conf(5)) after the
+# pattern Halium ports use: Android shares the host's /dev (device nodes,
+# property area, sockets), runs its own /init, and has no network
+# namespace of its own, because the modem and Wi-Fi HALs must see the
+# real interfaces.
+lxc.uts.name = android
+lxc.arch = aarch64
+lxc.rootfs.path = dir:/run/op13/android/rootfs
+lxc.init.cmd = /init
+lxc.net.0.type = none
+lxc.tty.max = 0
+lxc.pty.max = 1024
+lxc.autodev = 0
+lxc.mount.auto = cgroup:mixed proc:mixed sys:mixed
+lxc.mount.entry = /dev dev none rbind,create=dir 0 0
+lxc.apparmor.profile = unconfined
+lxc.seccomp.profile =
+# Android's init sets its own limits and drops what it does not need.
+lxc.cap.drop =
+lxc.log.file = /var/log/op13-android-lxc.log
+lxc.log.level = WARN

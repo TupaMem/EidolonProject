@@ -95,3 +95,70 @@ class ModuleListTests(unittest.TestCase):
             r = self.run_script(t, self.make(t, ["a.ko", "c-d.ko"]))
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("b.ko", r.stderr)
+
+
+class AndroidMountTests(unittest.TestCase):
+    SCRIPT = ROOT / "packages/op13-android/op13-android-mounts"
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        t = self.t
+        (t / "proc/self").mkdir(parents=True)
+        (t / "proc/bootconfig").write_text('androidboot.slot_suffix = "_b"\n')
+        (t / "proc/cmdline").write_text("console=ttyMSM0\n")
+        (t / "proc/self/mounts").write_text("")
+        for i, name in enumerate(("sda1", "sda7")):
+            d = t / f"sys/class/block/{name}"
+            d.mkdir(parents=True)
+            (d / "uevent").write_text(f"DEVNAME={name}\nPARTNAME={'super' if i else 'xbl_a'}\n")
+        self.log = t / "log"
+        self.base = t / "run"
+        self.fake("op13-lp", 'echo "lp $*" >> {log}\n[ "$4" = "missing_b" ] && exit 2\n'
+                  'echo "0 8 linear $2 2048"')
+        self.fake("dmsetup", 'echo "dmsetup $* <$(cat)>" >> {log}')
+        # The fake mount makes the directories a GSI root has.
+        self.fake("mount", 'echo "mount $*" >> {log}\nfor a; do last="$a"; done\n'
+                  'case "$last" in */rootfs) mkdir -p "$last/vendor" "$last/odm" "$last/vendor_dlkm" '
+                  '"$last/system_dlkm" "$last/system/apex" "$last/data" ;; '
+                  '*/op13_extra) mkdir -p "$last/apex"; touch "$last/apex/x.capex" ;; esac')
+
+    def fake(self, name, body):
+        p = self.t / name
+        p.write_text("#!/bin/sh\n" + body.format(log=self.log) + "\n")
+        p.chmod(0o755)
+
+    def run_mounts(self, *args):
+        env = dict(os.environ, OP13_ANDROID_BASE=str(self.base), OP13_ANDROID_DATA=str(self.t / "data"),
+                   OP13_LP=str(self.t / "op13-lp"), OP13_DMSETUP=str(self.t / "dmsetup"),
+                   OP13_MOUNT=str(self.t / "mount"), OP13_UMOUNT=str(self.t / "mount"),
+                   OP13_SYSFS=str(self.t / "sys"), OP13_PROC=str(self.t / "proc"), OP13_DEV="/dev")
+        r = subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
+        return r, (self.log.read_text().splitlines() if self.log.exists() else [])
+
+    def test_start_maps_read_only_and_builds_root(self):
+        r, log = self.run_mounts("start")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        maps = [l for l in log if l.startswith("dmsetup")]
+        self.assertEqual(len(maps), 6)
+        for m in maps:
+            self.assertIn("create --readonly op13-", m)
+            self.assertIn("linear /dev/sda7 2048", m)
+        self.assertIn("lp table /dev/sda7 1 system_b", log)
+        for l in log:
+            if l.startswith("mount ") and f"--bind {self.t / 'data'}" not in l:
+                self.assertRegex(l, r" -o ro[ ,]")
+        self.assertTrue(any("overlay" in l and "op13_extra/apex:" in l for l in log))
+        self.assertIn(f"mount --bind {self.t / 'data'} {self.base / 'rootfs/data'}", log)
+
+    def test_missing_partition_stops(self):
+        (self.t / "proc/bootconfig").write_text('androidboot.slot_suffix = "_a"\n')
+        self.fake("op13-lp", 'echo "lp $*" >> {log}\n[ "$4" = "odm_a" ] && exit 2\necho "0 8 linear $2 0"')
+        r, log = self.run_mounts("start")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("odm_a", r.stderr)
+
+    def test_never_writes_super(self):
+        text = self.SCRIPT.read_text()
+        self.assertNotIn("losetup", text)
+        self.assertEqual(text.count("create --readonly"), 1)
+        self.assertNotRegex(text, r"\bdd\b|mkfs|mke2fs|-o rw")

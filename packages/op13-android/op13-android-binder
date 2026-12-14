@@ -1,0 +1,55 @@
+#!/bin/sh
+# Give the Arch side the Android container's binder devices.
+# NOT TESTED ON A PHONE YET.
+#
+# Android's init in the container mounts its own binderfs on /dev/binderfs.
+# Programs on the Arch side (libgbinder, libhybris clients) open
+# /dev/binder, /dev/hwbinder and /dev/vndbinder; these become symlinks into
+# the container's /dev through /proc/PID/root, so they always reach the
+# binderfs Android itself uses, whichever one that turns out to be.
+#
+#   op13-android-binder link     wait for the container, then make the links
+#   op13-android-binder unlink   remove them (only links this script made)
+set -eu
+
+DEV="${OP13_DEV:-/dev}"
+LXC_INFO="${OP13_LXC_INFO:-lxc-info}"
+NAME="${OP13_ANDROID_NAME:-android}"
+WAIT="${OP13_BINDER_WAIT:-60}"
+NODES="binder hwbinder vndbinder"
+
+die() { echo "op13-android-binder: $*" >&2; exit 1; }
+
+link() {
+    i=0
+    while :; do
+        pid="$("$LXC_INFO" -n "$NAME" -p -H 2>/dev/null || true)"
+        if [ -n "$pid" ] && [ -e "/proc/$pid/root/dev/binderfs/hwbinder" ]; then
+            break
+        fi
+        i=$((i + 1))
+        [ "$i" -le "$WAIT" ] || die "the container's binderfs did not appear in ${WAIT}s"
+        sleep 1
+    done
+    for n in $NODES; do
+        if [ -e "$DEV/$n" ] && [ ! -L "$DEV/$n" ]; then
+            die "$DEV/$n exists and is not our link; not replacing it"
+        fi
+        ln -sfn "/proc/$pid/root/dev/binderfs/$n" "$DEV/$n"
+    done
+    echo "op13-android-binder: linked to container pid $pid"
+}
+
+unlink_nodes() {
+    for n in $NODES; do
+        case "$(readlink "$DEV/$n" 2>/dev/null || true)" in
+            /proc/*/root/dev/binderfs/"$n") rm -f "$DEV/$n" ;;
+        esac
+    done
+}
+
+case "${1:-}" in
+    link) link ;;
+    unlink) unlink_nodes ;;
+    *) die "usage: op13-android-binder link|unlink" ;;
+esac
