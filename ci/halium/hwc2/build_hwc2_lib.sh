@@ -9,7 +9,7 @@
 #   OP13_LIB_OUT     where the library and BUILD_INFO go (required)
 #   OUT_DIR          Android build output (default: OP13_AOSP_TREE/out)
 #   OP13_TRIM_KEEP   space-separated path prefixes to keep despite trim.txt
-#   OP13_DROP_GIT=1  delete the git objects after patching, to save disk
+#   OP13_DROP_GIT=1  delete the git objects after patching (about 20 GB)
 #   JOBS             parallel jobs (default: nproc)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -86,7 +86,8 @@ done
 } > "$LIBOUT/BUILD_INFO"
 
 if [ "${OP13_DROP_GIT:-0}" = 1 ]; then
-    log "dropping git objects (no project can be added back on a failed build)"
+    # Projects synced back on a failed build get fresh objects of their own.
+    log "dropping git objects of the synced projects"
     rm -rf .repo/project-objects .repo/projects
     space
 fi
@@ -110,7 +111,6 @@ for attempt in $(seq 1 "${OP13_RETRIES:-25}"); do
     want="$(python3 "$HERE/missing_projects.py" "$buildlog" .repo/merged.xml \
         .repo/local_manifests/op13-trim.xml --top "$TREE")"
     [ -n "$want" ] || { set -u; die "build failed and asked for no left-out project (attempt $attempt)"; }
-    [ "${OP13_DROP_GIT:-0}" = 1 ] && { set -u; die "needs $want back, but the git objects are gone"; }
     for name in $want; do
         log "attempt $attempt asks for $name: syncing it"
         grep -vF "name=\"$name\"" .repo/local_manifests/op13-trim.xml > .repo/op13-trim.new
@@ -120,6 +120,7 @@ for attempt in $(seq 1 "${OP13_RETRIES:-25}"); do
     # shellcheck disable=SC2086
     repo sync -q -c -j"$JOBS" --force-sync --no-clone-bundle --no-tags --no-manifest-update $want
     echo "kept_on_retry=$want" >> "$LIBOUT/BUILD_INFO"
+    space
     [ "$attempt" -lt "${OP13_RETRIES:-25}" ] || { set -u; die "still failing after $attempt attempts"; }
 done
 set -u

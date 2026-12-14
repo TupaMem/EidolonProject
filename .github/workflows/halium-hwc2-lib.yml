@@ -13,9 +13,9 @@ on:
         required: false
         default: ""
       drop_git:
-        description: "Delete the git objects after patching (saves about 18 GB, but no left-out project can be synced back)"
+        description: "Delete the git objects after patching (saves about 20 GB)"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -58,7 +58,7 @@ jobs:
           else
             echo "OUT_DIR=$big/op13/aosp/out" >> "$GITHUB_ENV"; swapdir="$big/op13"
           fi
-          sudo fallocate -l 16G "$swapdir/swapfile"
+          sudo fallocate -l 8G "$swapdir/swapfile"
           sudo chmod 600 "$swapdir/swapfile"
           sudo mkswap "$swapdir/swapfile" >/dev/null
           sudo swapon "$swapdir/swapfile"
@@ -80,7 +80,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "OP13_LIB_OUT=$RUNNER_TEMP/lib" >> "$GITHUB_ENV"
-          OP13_LIB_OUT="$RUNNER_TEMP/lib" ci/halium/hwc2/build_hwc2_lib.sh
+          # A full disk or memory stops the runner without a log, so report both as it goes.
+          ( while sleep 120; do echo "[watch] $(date -u +%T) $(df -h --output=avail / | tail -n 1) free on /, $(free -g | awk '/Mem:/ {print $7}')G memory available, swap used $(free -g | awk '/Swap:/ {print $3}')G"; done ) &
+          OP13_LIB_OUT="$RUNNER_TEMP/lib" JOBS=3 ci/halium/hwc2/build_hwc2_lib.sh
 
       - name: Free the tree before the GSI check
         if: always()
