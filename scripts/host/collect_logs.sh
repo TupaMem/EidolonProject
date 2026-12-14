@@ -56,16 +56,20 @@ fi
 # 2 and 3. adb
 state="$("$ADB" devices 2>/dev/null | awk 'NR > 1 && ($2 == "recovery" || $2 == "device") {print $2}' | head -n 1)"
 [ -n "$state" ] || { echo "[!] no phone answers: no ssh at $HOST and no adb (Android or recovery)" >&2; exit 1; }
-ash() { "$ADB" shell "$@" 2>&1 | tr -d '\r'; }
+# A command that fails on the phone (no file, no tool in this recovery) must
+# not end the collection: keep what came back and go on.
+ash() { "$ADB" shell "$@" 2>&1 | tr -d '\r' || true; }
 if [ "$state" = device ]; then
     "$ADB" root >/dev/null 2>&1 || true
     sleep 2
     "$ADB" wait-for-device
 fi
-say "adb in $state"
+say "adb in $state; reading the phone"
 ash 'id; getprop ro.product.device; getprop ro.build.fingerprint; getprop ro.boot.slot_suffix' > "$D/phone.txt"
+say "pstore (log of the previous boot)"
 ash 'ls -l /sys/fs/pstore/; for f in /sys/fs/pstore/*; do [ -f "$f" ] && { echo "== $f"; cat "$f"; }; done' > "$D/pstore.txt"
 ash 'dmesg' > "$D/dmesg-now.txt"
+ash 'cat /proc/last_kmsg 2>/dev/null; ls -l /sys/fs/pstore /proc/last_kmsg 2>&1; mount | grep -i pstore' > "$D/last-kmsg.txt"
 if [ "$state" = recovery ]; then
     ash 'mount /data 2>/dev/null; ls -la /data/op13 /data/op13/arch/var/log/journal 2>&1' > "$D/userdata.txt"
     if ash 'test -d /data/op13/arch/var/log/journal && echo yes' | grep -qx yes; then

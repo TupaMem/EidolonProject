@@ -50,6 +50,14 @@ class CollectLogsTests(unittest.TestCase):
             names = {Path(n).name for n in tf.getnames()}
         self.assertTrue({"pstore.txt", "phone.txt", "userdata.txt", "recovery.log"} <= names, names)
 
+    def test_recovery_keeps_going_when_phone_commands_fail(self):
+        # The recovery's shell returns non-zero (empty pstore, no getprop): still one archive.
+        adb = self.fake("adb", 'case "$1" in devices) printf "List of devices attached\\nABC\\trecovery\\n" ;;'
+                        ' shell) echo "sh: x: not found"; exit 1 ;; *) exit 1 ;; esac')
+        r = self.run_it(adb=adb)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.strip().endswith(".tar.gz"))
+
     def test_nothing_answers(self):
         r = self.run_it()
         self.assertNotEqual(r.returncode, 0)
