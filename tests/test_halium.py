@@ -214,3 +214,37 @@ class CheckLibTests(unittest.TestCase):
         self.assertEqual(missing, ["libutils.so"])
         self.assertIn("malloc", defined)
         self.assertIn("_ZN7android12GraphicBuffer", defined)
+
+
+_mspec = importlib.util.spec_from_file_location("missing_projects", ROOT / "ci/halium/hwc2/missing_projects.py")
+missing = importlib.util.module_from_spec(_mspec)
+_mspec.loader.exec_module(missing)
+
+
+class MissingProjectsTests(unittest.TestCase):
+    MERGED = """<manifest>
+      <project path="frameworks/opt/net/wifi" name="LineageOS/android_frameworks_opt_net_wifi" />
+      <project path="hardware/google/interfaces" name="platform/hardware/google/interfaces" />
+      <project path="frameworks/native" name="LineageOS/android_frameworks_native" />
+    </manifest>"""
+    TRIM = """<manifest>
+      <remove-project name="LineageOS/android_frameworks_opt_net_wifi" />
+      <remove-project name="platform/hardware/google/interfaces" />
+    </manifest>"""
+
+    def test_soong_errors_name_the_projects(self):
+        log = (
+            'error: hardware/broadcom/wlan/bcmdhd/wifi_hal/Android.bp:25:9: module "x": from: failed to open '
+            '"frameworks/opt/net/wifi/libwifi_hal/Android.bp": open /op13/aosp/frameworks/opt/net/wifi/'
+            'libwifi_hal/Android.bp: no such file or directory\n'
+            'error: hardware/lineage/interfaces/power-libperfmgr/Android.bp:7:1: module "soong_namespace": '
+            'namespace hardware/google/interfaces does not exist\n'
+            '[ 50% 1/2] compile frameworks/native/libs/ui/Gralloc.cpp\n')
+        removed = missing.removed_paths(self.MERGED, self.TRIM)
+        self.assertEqual(missing.asked_for(log, removed, "/op13/aosp"),
+                         ["LineageOS/android_frameworks_opt_net_wifi", "platform/hardware/google/interfaces"])
+
+    def test_other_failures_name_nothing(self):
+        removed = missing.removed_paths(self.MERGED, self.TRIM)
+        log = "FAILED: out/x.o\nframeworks/native/libs/ui/Gralloc.cpp:3: error: expected ';'\n"
+        self.assertEqual(missing.asked_for(log, removed), [])

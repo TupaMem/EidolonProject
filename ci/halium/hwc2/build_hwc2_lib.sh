@@ -86,7 +86,7 @@ done
 } > "$LIBOUT/BUILD_INFO"
 
 if [ "${OP13_DROP_GIT:-0}" = 1 ]; then
-    log "dropping git objects"
+    log "dropping git objects (no project can be added back on a failed build)"
     rm -rf .repo/project-objects .repo/projects
     space
 fi
@@ -98,8 +98,33 @@ source build/envsetup.sh
 export TARGET_PRODUCT="$LUNCH_PRODUCT" TARGET_RELEASE="$LUNCH_RELEASE" TARGET_BUILD_VARIANT="$LUNCH_VARIANT"
 # Modules of left-out projects only fail when something being built needs them.
 export ALLOW_MISSING_DEPENDENCIES=true
-m -j"$JOBS" libhwc2_compat_layer
+# When the build stops on a file of a left-out project (a Soong namespace, an
+# imported Android.bp, a makefile), sync that project and try again. The
+# projects added this way are listed in BUILD_INFO for trim.txt.
+buildlog="$LIBOUT/build-attempt.log"
+added=""
+for attempt in $(seq 1 "${OP13_RETRIES:-25}"); do
+    if m -j"$JOBS" libhwc2_compat_layer 2>&1 | tee "$buildlog"; then
+        break
+    fi
+    want="$(python3 "$HERE/missing_projects.py" "$buildlog" .repo/merged.xml \
+        .repo/local_manifests/op13-trim.xml --top "$TREE")"
+    [ -n "$want" ] || { set -u; die "build failed and asked for no left-out project (attempt $attempt)"; }
+    [ "${OP13_DROP_GIT:-0}" = 1 ] && { set -u; die "needs $want back, but the git objects are gone"; }
+    for name in $want; do
+        log "attempt $attempt asks for $name: syncing it"
+        grep -vF "name=\"$name\"" .repo/local_manifests/op13-trim.xml > .repo/op13-trim.new
+        mv .repo/op13-trim.new .repo/local_manifests/op13-trim.xml
+        added="$added $name"
+    done
+    # shellcheck disable=SC2086
+    repo sync -q -c -j"$JOBS" --force-sync --no-clone-bundle --no-tags --no-manifest-update $want
+    echo "kept_on_retry=$want" >> "$LIBOUT/BUILD_INFO"
+    [ "$attempt" -lt "${OP13_RETRIES:-25}" ] || { set -u; die "still failing after $attempt attempts"; }
+done
 set -u
+rm -f "$buildlog"
+[ -n "$added" ] && log "projects synced on request:$added"
 log "built"; space
 
 out="${OUT_DIR:-$TREE/out}/target/product/halium_arm64"

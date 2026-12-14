@@ -13,9 +13,9 @@ on:
         required: false
         default: ""
       drop_git:
-        description: "Delete the git objects after patching (saves about 18 GB)"
+        description: "Delete the git objects after patching (saves about 18 GB, but no left-out project can be synced back)"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
