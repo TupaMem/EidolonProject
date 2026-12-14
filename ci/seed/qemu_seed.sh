@@ -107,6 +107,11 @@ boot() {
     kill "$qemu" 2>/dev/null || true
     wait "$qemu" 2>/dev/null || true
     grep -a "op13-\|Multi-User\|Failed\|FAILED" "$log" | head -n 60 || true
+    if [ "$ok" != 1 ]; then
+        echo "--- last 80 lines of the QEMU console ($name) ---"
+        tail -n 80 "$log" | tr -d '\r' || true
+        echo "--- end ---"
+    fi
     for want in "$@"; do
         grep -aq "$want" "$log" || die "boot $name: '$want' not seen (log: $log)"
     done
