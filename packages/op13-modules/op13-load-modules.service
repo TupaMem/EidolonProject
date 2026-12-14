@@ -1,0 +1,16 @@
+[Unit]
+Description=Load the LineageOS kernel modules (system_dlkm, vendor_dlkm) in LineageOS's order
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target systemd-udev-trigger.service
+ConditionPathIsDirectory=/usr/lib/op13/modules
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/op13/op13-load-modules
+# A module that does not load is reported, not fatal for the boot.
+SuccessExitStatus=1
+
+[Install]
+WantedBy=sysinit.target
