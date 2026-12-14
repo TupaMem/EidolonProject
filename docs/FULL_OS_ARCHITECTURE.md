@@ -127,6 +127,88 @@ HAL path for modem, cameras, sensors, audio and Bluetooth. Fighting the
 vendor stack there is exactly the "crutches and hardware work" the project
 wants to avoid.
 
+### The vendor's HAL interfaces (measured)
+
+From the LineageOS 24.0 vendor's VINTF manifests (GSI workflow run
+49198061618, `vendor-hals.txt`). Every HAL a bridge service needs is
+**AIDL**, none HIDL, so each bridge talks AIDL over binder (libgbinder):
+
+| Function | Interface on this vendor | Bridge on the Arch side |
+| --- | --- | --- |
+| Modem | `android.hardware.radio.{config,modem,sim,network,data,voice,messaging}`, slots 1 and 2 | ofono with the binder plugin, which needs its AIDL radio support |
+| Sensors | `android.hardware.sensors.ISensors/default` | sensorfw's binder adaptor, AIDL variant to check |
+| Vibration | `android.hardware.vibrator.IVibrator/default` | hfd-service, AIDL backend to check |
+| Display | `android.hardware.graphics.composer3.IComposer/default` | compositor through libhybris (`libhwc2_compat_layer`) |
+| Camera | `android.hardware.camera.provider.ICameraProvider/vendor_qti/0` | later (camera app, Waydroid) |
+| Audio | `android.hardware.audio.core.IModule/default` (+ bluetooth, usb, r_submix) | audio bridge, later |
+| Charging | kernel `oplus_chg` (rebuilt, in `vendor_dlkm`); toggles in `vendor.lineage.health.{IChargingControl,IFastCharge}` | the kernel charges on its own; the HAL only adds switches |
+
+None of ofono's binder plugin, sensorfw, hfd-service or libhybris is in
+the Arch Linux ARM repositories (libgbinder is, in `extra`), so each
+becomes a PKGBUILD in `packages/`, built in CI from a pinned upstream
+commit, once its AIDL support for these interfaces is confirmed.
+
+## Arch packages (`packages/`, built into `op13_seed`)
+
+`ci/seed/build_packages.sh` builds every `packages/*/PKGBUILD` with
+makepkg inside the Arch root under construction (a throwaway build user;
+`fakeroot` and the packages' `makedepends` are removed again afterwards)
+and installs them; the built packages are kept in the seed artifact.
+`ci/seed/install_module_lists.sh` adds LineageOS's module load lists
+(names and options only, never a module), and stops the build when a
+listed module is missing from the rebuilt kernel. First run (seed run
+49197191920): 123 first-stage, 77 `system_dlkm` and 362 `vendor_dlkm`
+entries, all present in the kernel build; QEMU first and second boot
+passed, with `op13-load-modules` skipped as intended under the VM kernel.
+
+| Package | What it does | State |
+| --- | --- | --- |
+| `op13-modules` | Loads `system_dlkm` and `vendor_dlkm` modules in LineageOS's order and options at boot (includes `oplus_chg_v2.ko`, the haptics drivers) | Enabled; skips itself under any other kernel |
+| `op13-lp` | Read-only reader for `super`'s partition table (same source as the early-boot init) | Built in CI |
+| `op13-android` | The Android container: maps the slot's `system` (GSI), `vendor`, `odm`, `vendor_dlkm`, `system_dlkm` and `op13_extra` read-only with dm-linear, adds `op13_extra/apex` (the tethering APEX) to `/system/apex` with a read-only overlay, runs the GSI with LXC, links `/dev/binder`, `/dev/hwbinder` and `/dev/vndbinder` into the container's own binderfs | **Not enabled**: first thing to try on the phone |
+| `op13-refreshd` | Refresh-rate daemon (below) | User service, not enabled |
+
+GSI layout as the container sees it (GSI run 49198061618): `/init` links
+to `/system/bin/init`; `/vendor`, `/odm`, `/vendor_dlkm`, `/system_dlkm`,
+`/data`, `/apex` and `/system/apex` exist as mount points; `system_ext`
+and `product` are links into `/system`; the GSI's `init.rc` mounts its own
+binderfs (hence the links through `/proc/PID/root`); `init.halium.rc` is
+present.
+
+## Refresh rate (LTPO) and `op13-refreshd`
+
+On Android, SurfaceFlinger drops the panel to a low-rate display mode
+after an idle timer and raises it on touch; the composer HAL and the
+panel's LTPO timing do the rest. `op13-refreshd` does the same as a
+Wayland client: `ext-idle-notify-v1` reports the user idle (an idle
+inhibitor, as video players set, keeps the rate up) and
+`wlr-output-management-v1` switches the panel to the lowest mode of the
+same size, and back to the highest on input. Apps can hold a minimum rate
+over D-Bus (`org.op13.Display1`, session bus: `Hold`, `Release`,
+`CurrentRate`, `Rates`, `Idle`, `Enabled`). The policy has unit tests; the
+daemon was run against headless sway (one mode only, so no switch).
+
+**Open problem, measured:** the GSI's `libhwc2_compat_layer.so` exports 29
+`hwc2_compat_*` functions, among them `display_get_active_config` but no
+call that sets the active config. A compositor going through libhybris
+therefore sees one mode, and `op13-refreshd` has nothing to switch to.
+Ways forward, in order of effort: add a set-active-config call to the
+compat layer (our own GSI build, the "own system later" branch of
+Decision 2); or a compositor backend that talks to
+`composer3.IComposer` itself over libgbinder, keeping libhybris only for
+EGL and buffers. The vendor composer accepts a single client, so the mode
+switch has to go through whichever process owns the display; a separate
+daemon cannot open its own composer client next to it.
+
+## Waydroid (planned, after the refresh-rate service)
+
+Owner's decision (2026-12-14): one LineageOS-based system image shared by
+two containers. The Halium container runs all the time and owns the
+hardware. Waydroid runs a second container on demand, with its own binder
+namespace and its own composer HAL drawing into a Wayland window, starts
+when an Android app is opened and stops afterwards. Camera and sensors
+reach it through the bridge services when an app needs them.
+
 ## Decisions only the owner can make
 
 1. **Where Arch lives.** Decided (owner, 2026-12-13): `userdata`, formatted
