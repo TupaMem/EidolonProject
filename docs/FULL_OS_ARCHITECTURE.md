@@ -200,6 +200,17 @@ EGL and buffers. The vendor composer accepts a single client, so the mode
 switch has to go through whichever process owns the display; a separate
 daemon cannot open its own composer client next to it.
 
+The compat library exports no C++ symbols either (GSI run 49201401058),
+so there is no way around it in the released GSI. Upstream libhybris
+(commit `7079712a`) also lacks the call, though its `HWC2::Display` already
+has `getConfigs` and `setActiveConfigWithConstraints`.
+`ci/halium/patches/libhybris-hwc2-configs.patch` adds
+`hwc2_compat_display_get_configs` and `hwc2_compat_display_set_active_config`
+on top of them (and the hybris-side wrappers). It is not built yet: the
+compat side builds inside an Android tree, so it reaches the phone either
+through upstream libhybris and a new LuneOS GSI, or through our own system
+build.
+
 ## Waydroid (planned, after the refresh-rate service)
 
 Owner's decision (2026-12-14): one LineageOS-based system image shared by
@@ -208,6 +219,28 @@ hardware. Waydroid runs a second container on demand, with its own binder
 namespace and its own composer HAL drawing into a Wayland window, starts
 when an Android app is opened and stops afterwards. Camera and sensors
 reach it through the bridge services when an app needs them.
+
+What Waydroid publishes (survey run 49202670151, `waydroid-images.yml`):
+system images are LineageOS 20 (Android 13) only; Halium vendor images
+exist up to `HALIUM_13` (`HALIUM_12` points at the same file), and nothing
+for 14 to 17. Waydroid would class this vendor as `HALIUM_17` (vendor SDK
+37). Its Halium vendor image gets GPU buffers from the host's **HIDL**
+allocator over `/dev/host_hwbinder` (it stops its own gralloc when that node
+exists) and composes with `hwcomposer.waydroid` behind composer 2.1. This
+vendor's allocator is **AIDL** on `/dev/binder`, with a stable-C mapper,
+which an Android 13 system cannot use. Stock Waydroid would therefore fall
+back to software rendering (SwiftShader) here.
+
+That is why the plan shares one system image: the second container runs
+the same Android 16 system as the Halium container, so it speaks this
+vendor's allocator and mapper, and only the composer is Waydroid's (a
+Wayland-backed composer built for that system). Open points, in order:
+which composer HAL draws into a Wayland window on an Android 16 system
+(Waydroid's is HWC2 behind HIDL composer 2.1); whether the vendor's
+allocator service can run a second time inside the Waydroid container (it
+works on dma-heap and KGSL directly, so nothing there is exclusive, unlike
+the composer); and how the host compositor imports Qualcomm gralloc
+buffers (through libhybris).
 
 ## Decisions only the owner can make
 
