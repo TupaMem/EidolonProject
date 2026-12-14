@@ -70,8 +70,8 @@ ABL → kernel (boot) + our initramfs (busybox)
      userdata empty (first boot, or after a factory reset) → restore the
        base Arch from the op13_seed partition (see "Arch base image"), go on
      anything else → stop and say so; never format, never write over files
-   mount vendor/odm/vendor_dlkm read-only
    switch_root → systemd (needs kernel options, see Decision 3)
+   (vendor, odm and vendor_dlkm are mapped from super later, from Arch)
 Arch (systemd)
    ├─ lxc-android: Halium system image in an LXC container
    │    Android init → servicemanager, hwservicemanager, vendor HALs
@@ -79,6 +79,27 @@ Arch (systemd)
    ├─ libhybris + libgbinder: Linux programs call those HALs
    └─ everything else: plain Arch packages
 ```
+
+### Boot images (`ci/boot/`, written, not tested on a phone)
+
+- `boot.img`: LineageOS's boot header with the rebuilt kernel `Image`.
+- `vendor_boot.img`: LineageOS's own (device tree, command line, ramdisk),
+  with each first-stage module swapped for the rebuilt one of the same name;
+  every other ramdisk file stays byte for byte.
+- `init_boot.img`: `ci/boot/init`, static busybox, `op13-lp` (reads the
+  partition table in `super`: list, device-mapper table, or the byte range
+  of a one-piece partition such as `op13_seed`), `op13-restore.sh` and the
+  seed's checksum. It finds `userdata` and `super` by their GPT names, takes
+  the slot from bootconfig, accepts ext4 or f2fs `userdata`, and stops
+  without changing anything when something is off.
+- `build_boot.sh` builds all three; `check_boot.py` checks the kernel, the
+  module set and vermagic, the unchanged vendor_boot files and the
+  init_boot contents. `boot-images.yml` runs both; it uploads `boot.img`
+  and `init_boot.img` only, never `vendor_boot.img`.
+- Not covered yet: loading the second-stage modules from `vendor_dlkm`
+  (they are in the Arch root's `/usr/lib/modules` too), and whether ABL on
+  dodge boots a `vendor_boot` it did not sign (verification is off in
+  `vbmeta`, which is what makes that allowed on an unlocked bootloader).
 
 ## What Arch reaches directly, what stays behind Android HALs
 
@@ -108,10 +129,35 @@ wants to avoid.
    ext4, plus a read-only base image that a factory reset does not touch and
    that early boot unpacks into an empty `userdata`. See "Arch base image".
    It erases all Android data, as replacing Android does anyway.
-2. **Halium system source.** Recommended first: the LuneOS Halium 16 GSI
-   (webOS-ports), already used with a vendor kernel on the CMF Phone 1 by
-   cmf-phone1-arch. Later, our own minimal system built from the same
-   LineageOS release to match the vendor exactly.
+2. **Halium system source.** Decided (owner, 2026-12-13): the LuneOS
+   Halium 16 GSI first (webOS-ports, release `halium-luneos-20261116`,
+   pinned with its SHA-256 in `ci/halium/pins.env`); our own minimal
+   system built from the same LineageOS release only if the GSI does not
+   work. What `halium-gsi.yml` found against LineageOS 24.0's vendor and
+   odm (files only, nothing booted):
+   - arm64 with 64-bit userspace, no VNDK needed (vendor API level 202604):
+     fine.
+   - The GSI is Android 16 (SDK 36); LineageOS 24.0 sets the vendor API
+     level to 202604 (Android 17), though OnePlus's own blobs are from
+     Android 16. Android only promises that a newer system runs an older
+     vendor, not the reverse.
+   - Every symbol and symbol version that the vendor's and odm's 1,554
+     programs and libraries take from the system is present in the GSI:
+     the version gap does not show at the library level.
+   - One library is missing: `libcom.android.tethering.connectivity_native.so`
+     from the tethering APEX, which the GSI leaves out. Qualcomm's modem
+     services `nicmd`, `qms` and `libnicm_modemproxy.so` need it, so mobile
+     data may not come up until that APEX is added from LineageOS's own
+     system image.
+   - HIDL HALs need `hwservicemanager`; the check now reports where the GSI
+     has it.
+   Usual GSI pitfalls and how the installer handles them: `vbmeta` is
+   flashed with verity and verification off (our boot images are unsigned);
+   the GSI goes to `system_<slot>` through fastbootd, which resizes it in
+   `super`; `system_ext` and `product` are deleted so they cannot shadow
+   the GSI; the vendor is LineageOS's own, never one from an older OS.
+   Android's first-stage init, fstab and AVB on `system` do not apply,
+   because the GSI runs in a container, not as the phone's OS.
 3. **Kernel and init.** Measured from the LineageOS 24.0 build's own
    `/proc/config.gz` (CI run 49092647734, `kernel.config` in the artifact):
    `FHANDLE`, `DEVTMPFS`, `AUTOFS_FS`, `SYSVIPC`, `POSIX_MQUEUE`, `PID_NS`,

@@ -41,6 +41,7 @@ is pinned in [`ci/kleaf/manifest.xml`](ci/kleaf/manifest.xml).
 | `installer/install.sh`, `make_package.sh` | The full-OS installer, run on the PC: checks the package, the phone (serial from the backup, read-only firmware check) and fastbootd, shows the plan, and writes only the active slot after you type `yes`. `--dry-run` writes nothing. Not tested on a phone; tested against fake adb/fastboot. |
 | `installer/firmware_check.sh`, `op13-restore.sh` | The installer's read-only firmware check, and the early-boot step that unpacks the Arch base image into an empty userdata. |
 | `ci/seed/`, `seed-image.yml` | The `op13_seed` base Arch image (signed Arch Linux ARM tarball, our packages, no kernel or firmware), and a QEMU check that early boot unpacks it into an empty disk and starts systemd. |
+| `ci/boot/`, `boot-images.yml` | The full OS's boot images: rebuilt kernel in LineageOS's boot header, vendor_boot with rebuilt first-stage modules, and our init_boot (early-boot init, super table reader, seed restore). Not tested on a phone. |
 | `ci/halium/`, `halium-gsi.yml` | Checks the pinned LuneOS Halium GSI against the LineageOS vendor: arm64, Android version, VNDK, and every library and symbol version the vendor needs from the system. |
 | `scripts/host/backup_partitions.sh` | Read-only backup of every partition except userdata, with SHA-256 and restore notes. Run it before any installation. |
 | `scripts/android_preflight.sh` | Read-only inventory of the phone: slots, bootloader/AVB state, encryption, partitions, kernel config. |
