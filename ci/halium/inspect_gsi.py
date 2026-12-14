@@ -205,11 +205,48 @@ def satisfied(sym: str, defined: set[str]) -> bool:
 APEX_NOTES: list[str] = []
 
 
-def unpack_apexes(sysdir: Path, scratch: Path) -> list[Path]:
-    """Unpack system/apex/*.apex and *.capex payloads; return their lib64 folders."""
+def apex_version(dest: Path) -> str:
+    import json
+    m = dest / "apex_manifest.json"
+    if m.is_file():
+        try:
+            d = json.loads(m.read_text())
+            return f"{d.get('name', '?')} version {d.get('version', '?')}"
+        except ValueError:
+            pass
+    pb = dest / "apex_manifest.pb"
+    if pb.is_file():
+        # Field 1: name (string), field 2: version (varint).
+        data, pos, name, version = pb.read_bytes(), 0, "?", "?"
+        while pos < len(data):
+            key = data[pos]; pos += 1
+            field, wire = key >> 3, key & 7
+            if wire == 0:
+                val, shift = 0, 0
+                while True:
+                    b = data[pos]; pos += 1
+                    val |= (b & 0x7F) << shift; shift += 7
+                    if b < 0x80:
+                        break
+                if field == 2:
+                    version = str(val)
+            elif wire == 2:
+                ln = data[pos]; pos += 1
+                if field == 1:
+                    name = data[pos:pos + ln].decode(errors="replace")
+                pos += ln
+            else:
+                break
+        return f"{name} version {version}"
+    return "version unknown"
+
+
+def unpack_apexes(sysdir: Path, scratch: Path, extra: tuple[Path, ...] = ()) -> list[Path]:
+    """Unpack system/apex/*.apex and *.capex payloads, and any extra APEX files
+    (to be added to the container); return their lib64 folders."""
     out: list[Path] = []
     APEX_NOTES.clear()
-    for apex in sorted(list(sysdir.glob("apex/*.apex")) + list(sysdir.glob("apex/*.capex"))):
+    for apex in sorted(list(sysdir.glob("apex/*.apex")) + list(sysdir.glob("apex/*.capex"))) + list(extra):
         dest = scratch / "apex" / apex.stem
         try:
             with zipfile.ZipFile(apex) as z:
@@ -232,7 +269,7 @@ def unpack_apexes(sysdir: Path, scratch: Path) -> list[Path]:
             continue
         finally:
             payload.unlink(missing_ok=True)
-        APEX_NOTES.append(f"{apex.name}: unpacked")
+        APEX_NOTES.append(f"{apex.name}: unpacked{' (added)' if apex in extra else ''}, {apex_version(dest)}")
         for sub in ("lib64", "lib64/bionic"):
             if (dest / sub).is_dir():
                 out.append(dest / sub)
@@ -248,10 +285,11 @@ def library_index(dirs: list[Path]) -> dict[str, Path]:
     return index
 
 
-def abi_check(sysdir: Path, vendor_trees: list[Path], scratch: Path) -> tuple[list[str], bool]:
+def abi_check(sysdir: Path, vendor_trees: list[Path], scratch: Path,
+              extra_apex: tuple[Path, ...] = ()) -> tuple[list[str], bool]:
     vendor_dirs = [t / "lib64" for t in vendor_trees if (t / "lib64").is_dir()]
     vendor_libs = library_index(vendor_dirs)
-    system_dirs = [sysdir / "lib64"] + unpack_apexes(sysdir, scratch)
+    system_dirs = [sysdir / "lib64"] + unpack_apexes(sysdir, scratch, extra_apex)
     system_libs = library_index([d for d in system_dirs if d.is_dir()])
     cache: dict[Path, tuple[list[str], set[str], set[str]]] = {}
 
@@ -330,6 +368,8 @@ def main() -> int:
     ap.add_argument("--vendor-hals", type=Path, help="vendor-hals.txt from lineage_extract.py")
     ap.add_argument("--vendor-image", type=Path, help="LineageOS vendor.img, for the binary-interface check")
     ap.add_argument("--odm-image", type=Path, help="LineageOS odm.img, for the binary-interface check")
+    ap.add_argument("--extra-apex", type=Path, action="append", default=[],
+                    help="an APEX to add to the container (e.g. LineageOS's tethering APEX); checked with the rest")
     args = ap.parse_args()
     if not args.system_img.is_file() or not args.vendor_props.is_file():
         print("[!] both files must exist", file=sys.stderr)
@@ -349,7 +389,7 @@ def main() -> int:
         abi_ok = True
         if trees:
             sysdir = tree / "system" if (tree / "system/build.prop").is_file() else tree
-            abi_lines, abi_ok = abi_check(sysdir, trees, Path(temp))
+            abi_lines, abi_ok = abi_check(sysdir, trees, Path(temp), tuple(args.extra_apex))
             lines += abi_lines
     lines.insert(0, f"image: {args.system_img.name} ({kind}, {args.system_img.stat().st_size} bytes)")
     lines.append("verdict: " + ("matches" if ok else "does not match"))

@@ -73,21 +73,34 @@ jobs:
           python3 scripts/lineage/fetch_lineage.py "$RUNNER_TEMP/lineage-zip" --file "$LINEAGE_BUILD_FILE" \
             | tee "$RUNNER_TEMP/fetch.log"
           zip="$(tail -n 1 "$RUNNER_TEMP/fetch.log")"
-          python3 scripts/lineage/lineage_extract.py --os-images "$zip" "$RUNNER_TEMP/lineage"
+          python3 scripts/lineage/lineage_extract.py --os-images --system-apex com.android.tethering "$zip" "$RUNNER_TEMP/lineage"
           rm -f "$zip"
           cat "$RUNNER_TEMP/lineage/vendor-props.txt"
           wc -l "$RUNNER_TEMP/lineage/vendor-hals.txt"
 
       - name: Compare
         run: |
+          set -uo pipefail
           mkdir -p "$RUNNER_TEMP/report"
-          cp "$RUNNER_TEMP/lineage/vendor-props.txt" "$RUNNER_TEMP/lineage/vendor-hals.txt" "$RUNNER_TEMP/report/"
+          cp "$RUNNER_TEMP/lineage/vendor-props.txt" "$RUNNER_TEMP/lineage/vendor-hals.txt" \
+             "$RUNNER_TEMP/lineage/system-apex-list.txt" "$RUNNER_TEMP/report/"
           echo "gsi_release=$GSI_TAG_USED" > "$RUNNER_TEMP/report/BUILD_INFO.txt"
-          python3 ci/halium/inspect_gsi.py "$GSI_IMG" "$RUNNER_TEMP/lineage/vendor-props.txt" \
-            --vendor-hals "$RUNNER_TEMP/lineage/vendor-hals.txt" \
-            --vendor-image "$RUNNER_TEMP/lineage/images/vendor.img" \
-            --odm-image "$RUNNER_TEMP/lineage/images/odm.img" \
-            --report "$RUNNER_TEMP/report/gsi-check.txt"
+          check() {
+            python3 ci/halium/inspect_gsi.py "$GSI_IMG" "$RUNNER_TEMP/lineage/vendor-props.txt" \
+              --vendor-hals "$RUNNER_TEMP/lineage/vendor-hals.txt" \
+              --vendor-image "$RUNNER_TEMP/lineage/images/vendor.img" \
+              --odm-image "$RUNNER_TEMP/lineage/images/odm.img" "$@"
+          }
+          echo "=== GSI as released ==="
+          check --report "$RUNNER_TEMP/report/gsi-check.txt"; plain=$?
+          echo "=== GSI + LineageOS 24.0 tethering APEX in the container ==="
+          extra=()
+          for a in "$RUNNER_TEMP"/lineage/system-apex/*; do extra+=(--extra-apex "$a"); done
+          check "${extra[@]}" --report "$RUNNER_TEMP/report/gsi-check-with-tethering.txt"; with=$?
+          echo "plain=$plain with_tethering=$with"
+          # The SDK line fails either way (Android 16 system, Android 17 vendor);
+          # the job fails only if the library check still fails with the APEX added.
+          grep -q "^ok   every library and symbol" "$RUNNER_TEMP/report/gsi-check-with-tethering.txt"
 
       - name: Upload report (no images)
         if: always()

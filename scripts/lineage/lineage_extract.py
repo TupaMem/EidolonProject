@@ -442,7 +442,8 @@ def ota_metadata(zf: zipfile.ZipFile, zip_name: str) -> dict[str, str]:
     return kv
 
 
-def run(zip_path: Path, out: Path, modem_files: bool, os_images: bool = False) -> None:
+def run(zip_path: Path, out: Path, modem_files: bool, os_images: bool = False,
+        system_apex: tuple[str, ...] = ()) -> None:
     if out.exists() and any(out.iterdir()):
         raise ExtractError(f"{out} is not empty; pick a new folder")
     out.mkdir(parents=True, exist_ok=True)
@@ -490,6 +491,24 @@ def run(zip_path: Path, out: Path, modem_files: bool, os_images: bool = False) -
             for name in wanted:
                 payload.extract(name, images / f"{name}.img")
                 print(f"[+] {name}: {payload.partitions[name]['size']} bytes")
+            if system_apex and "system" in payload.partitions:
+                dest = out / "system-apex"
+                dest.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=out) as stmp:
+                    payload.extract("system", Path(stmp) / "system.img")
+                    unpack_fs(Path(stmp) / "system.img", Path(stmp) / "tree")
+                    (Path(stmp) / "system.img").unlink()
+                    tree = Path(stmp) / "tree"
+                    apexdir = tree / "system/apex" if (tree / "system/apex").is_dir() else tree / "apex"
+                    names = sorted(p.name for p in apexdir.iterdir()) if apexdir.is_dir() else []
+                    (out / "system-apex-list.txt").write_text("\n".join(names) + "\n")
+                    for want in system_apex:
+                        hits = [p for p in apexdir.glob(f"{want}*") if p.suffix in (".apex", ".capex")] if names else []
+                        if not hits:
+                            raise ExtractError(f"no {want} APEX in the system image")
+                        for h in hits:
+                            shutil.copy2(h, dest / h.name)
+                            print(f"[+] system APEX {h.name}: {h.stat().st_size} bytes")
 
     image = livepatch.decompress_kernel(livepatch.boot_kernel((images / "boot.img").read_bytes()))
     release = livepatch.kernel_release(image)
@@ -548,11 +567,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("out", type=Path)
     ap.add_argument("--os-images", action="store_true",
                     help="also keep odm, vbmeta, vendor, vendor_dlkm and system_dlkm as images (installer package, GSI check)")
+    ap.add_argument("--system-apex", action="append", default=[], metavar="NAME",
+                    help="copy this APEX (e.g. com.android.tethering) from the system image to OUT/system-apex")
     ap.add_argument("--modem-files", action="store_true",
                     help="also unpack the modem partition's files for the live system (RAM only)")
     args = ap.parse_args(argv)
     try:
-        run(args.zip, args.out, args.modem_files, args.os_images)
+        run(args.zip, args.out, args.modem_files, args.os_images, tuple(args.system_apex))
     except (ExtractError, livepatch.PatchError, OSError, KeyError, subprocess.CalledProcessError) as exc:
         print(f"[!] {exc}", file=sys.stderr)
         return 1
