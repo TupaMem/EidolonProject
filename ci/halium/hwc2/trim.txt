@@ -56,10 +56,7 @@ device/generic/x86_64
 device/generic/armv7-a-neon
 device/sample
 trusty
-hardware/google
-hardware/nxp
-hardware/st
-hardware/broadcom
+# hardware/* stays: Lineage's interfaces import hardware/google namespaces, and the rest is small.
 
 # Prebuilts nothing native in the system needs
 kernel/prebuilts
