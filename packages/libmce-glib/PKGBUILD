@@ -9,7 +9,7 @@ arch=(aarch64)
 url="https://github.com/sailfishos/libmce-glib"
 license=(BSD-3-Clause)
 depends=(libglibutil glib2)
-makedepends=(git gcc make pkgconf)
+makedepends=(git gcc make pkgconf glib2-devel)
 source=("git+https://github.com/sailfishos/libmce-glib.git#commit=$_commit")
 sha256sums=(SKIP)
 options=(!debug)
