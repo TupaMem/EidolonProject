@@ -148,11 +148,17 @@ wants to avoid.
    - Every symbol and symbol version that the vendor's and odm's 1,554
      programs and libraries take from the system is present in the GSI:
      the version gap does not show at the library level.
-   - One library is missing: `libcom.android.tethering.connectivity_native.so`
-     from the tethering APEX, which the GSI leaves out. Qualcomm's modem
-     services `nicmd`, `qms` and `libnicm_modemproxy.so` need it, so mobile
-     data may not come up until that APEX is added from LineageOS's own
-     system image.
+   - One library is missing from the GSI as released:
+     `libcom.android.tethering.connectivity_native.so`, from the tethering
+     APEX that the GSI leaves out. Qualcomm's modem services `nicmd`, `qms`
+     and `libnicm_modemproxy.so` need it. The APEX on the phone today
+     belongs to the system that the installer replaces, so the package
+     brings its own: `com.android.tethering` from LineageOS 24.0's system
+     image (the same build as the vendor), added to the container. With it
+     added, every library and symbol the vendor needs is present
+     (run 49195497893). Mainline APEXes are built to run on older Android
+     releases, which is what makes an Android 17 APEX on the Android 16 GSI
+     reasonable; whether the modem services then work is a phone test.
    - `servicemanager` and `hwservicemanager` (for HIDL HALs) are in the
      GSI; `vndservicemanager` comes from LineageOS's vendor.
    Usual GSI pitfalls and how the installer handles them: `vbmeta` is
