@@ -116,7 +116,11 @@ def newc(entries: list[tuple[str, int, bytes]]) -> bytes:
     return bytes(out)
 
 
-def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = False) -> bytes:
+PROBES = ("stage1", "kexec", "modules")
+
+
+def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = False,
+              probe: str | None = None) -> bytes:
     if not re.fullmatch(r"[0-9a-f]{64}", root_sha256):
         raise PatchError("--root-sha256 must be 64 lowercase hex digits")
     if not ROOT_URL_RE.fullmatch(root_url):
@@ -126,6 +130,10 @@ def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = 
     meta = f"ROOT_SHA256={root_sha256}\nROOT_URL={root_url}\nSTOCK_RELEASE={release}\n"
     if shell_only:
         meta += "SHELL_ONLY=1\n"
+    if probe is not None:
+        if probe not in PROBES:
+            raise PatchError(f"--probe must be one of {', '.join(PROBES)}")
+        meta += f"PROBE={probe}\n"
     return meta.encode()
 
 
@@ -159,12 +167,13 @@ def build_payload(image: bytes, meta: bytes, slot_size: int, modules: bytes | No
 
 
 def patch(template: bytes, stock_boot: bytes, root_sha256: str, root_url: str,
-          shell_only: bool = False, modules: bytes | None = None) -> tuple[bytes, str]:
+          shell_only: bool = False, modules: bytes | None = None,
+          probe: str | None = None) -> tuple[bytes, str]:
     boot_kernel(template)  # the template must itself be a sane boot.img
     image = decompress_kernel(boot_kernel(stock_boot))
     release = kernel_release(image)
     offset, size = find_slot(template)
-    payload = build_payload(image, make_meta(root_sha256, root_url, release, shell_only), size, modules)
+    payload = build_payload(image, make_meta(root_sha256, root_url, release, shell_only, probe), size, modules)
     out = bytearray(template)
     out[offset:offset + size] = payload + b"\0" * (size - len(payload))
     return bytes(out), release
@@ -189,6 +198,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="carry these first-stage modules (with modules.load) instead of the ones the "
                         "bootloader loads from the phone's own vendor_boot; use the folder "
                         "lineage_extract.py wrote as modules/vendor_boot")
+    p.add_argument("--probe", choices=PROBES,
+                   help="restart at one point to show the phone got there: stage1 (stage 1 runs, "
+                        "restarts normally), kexec (the LineageOS kernel runs stage 2) or modules "
+                        "(first-stage modules loaded); the last two restart into recovery")
     p.add_argument("-o", "--output", type=Path, required=True)
     args = ap.parse_args(argv)
     try:
@@ -210,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise PatchError(f"{args.output} exists; refusing to overwrite")
             modules = modules_archive(args.first_stage_modules) if args.first_stage_modules else None
             out, release = patch(args.template.read_bytes(), args.stock_boot.read_bytes(),
-                                 args.root_sha256, args.root_url, args.shell_only, modules)
+                                 args.root_sha256, args.root_url, args.shell_only, modules, args.probe)
             tmp = args.output.with_name(args.output.name + ".tmp")
             tmp.write_bytes(out)
             os.replace(tmp, args.output)

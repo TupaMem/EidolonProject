@@ -113,6 +113,20 @@ class PatcherTests(unittest.TestCase):
             patcher.make_meta("AB" * 32, patcher.DEFAULT_ROOT_URL, "r")
         self.assertIn(b"SHELL_ONLY=1", patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True))
 
+    def test_probe_goes_into_meta_and_both_stages_read_it(self) -> None:
+        for probe in patcher.PROBES:
+            self.assertIn(f"PROBE={probe}\n".encode(),
+                          patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True, probe))
+        with self.assertRaises(patcher.PatchError):
+            patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True, "x; reboot")
+        s1 = (LIVE / "stage1/init").read_text()
+        s2 = (LIVE / "stage2/init").read_text()
+        self.assertIn('"$PROBE" = stage1', s1)
+        self.assertIn('[ "$PROBE" = kexec ] && probe_restart', s2)
+        self.assertIn('[ "$PROBE" = modules ] && probe_restart', s2)
+        # With no USB controller, stage 2 restarts into recovery, except under QEMU.
+        self.assertIn("/bin/op13-reboot recovery", s2.split("no USB device controller came up")[1])
+
     def test_cli_refuses_to_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)

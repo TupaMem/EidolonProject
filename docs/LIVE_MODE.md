@@ -194,6 +194,26 @@ RAM across that reboot; after Android is up, `adb root` and
 `adb shell 'cat /sys/fs/pstore/*'` show it (read-only). If the phone freezes
 instead, hold Power + Volume up for about 10 s.
 
+### Probe images
+
+`live-lineage.yml` also builds `op13-live-probe-stage1.img`,
+`op13-live-probe-kexec.img` and `op13-live-probe-modules.img`
+(`op13_live_patch.py --probe`). Each restarts the phone at one point: stage 1
+after its payload check (a normal restart, stage 1 has no reboot-mode
+driver), stage 2 right after kexec, and stage 2 after the first-stage
+modules. The last two restart into recovery with `op13-reboot recovery`
+(the kernel's reboot reason; without a handler it is a normal restart), so
+recovery's kernel shows the live boot's log under `/sys/fs/pstore`. Stage 2
+of the normal images also restarts into recovery 60 s after finding no USB
+device controller, instead of waiting where nobody can reach it.
+
+First result on the PJZ110 (2026-12-14, EvolutionX):
+`op13-live-lineage-shell.img` was accepted by `fastboot boot`, the screen
+kept the fastboot logo, no USB device appeared on the PC for over 90 s and
+the phone did not restart on its own. That rules out the 60 s restart of a
+stage 1 stop, so the stop is in the stage 1 kernel before its init, in the
+kexec into the LineageOS kernel, or in stage 2 without USB.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

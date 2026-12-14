@@ -87,6 +87,12 @@ jobs:
           python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \
             --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
             --shell-only -o "$O/op13-live-lineage-shell.img"
+          # Probe images: each restarts the phone at one point of the chain.
+          for probe in stage1 kexec modules; do
+            python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \
+              --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
+              --shell-only --probe "$probe" -o "$O/op13-live-probe-$probe.img"
+          done
           cp "$A/op13-live-template.img" "$L/firmware-reference.txt" "$L/super-layout.txt" "$L/kernel.config" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
           source "$RUNNER_TEMP/lineage-zip/lineage-build.env"
           {

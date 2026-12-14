@@ -51,12 +51,14 @@ has_flag() { case " $cmdline " in *" $1 "*) return 0 ;; esac; return 1; }
 ROOT_SHA256=""
 ROOT_URL="http://172.16.42.2:8000/op13-live-root.erofs"
 SHELL_ONLY=0
+PROBE=""
 if [ -r /op13/meta.env ]; then
     while IFS='=' read -r k v; do
         case "$k" in
             ROOT_SHA256) case "$v" in *[!0-9a-f]*|'') ;; *) [ ${#v} -eq 64 ] && ROOT_SHA256="$v" ;; esac ;;
             ROOT_URL) case "$v" in http://172.16.42.2:[0-9]*/*) case "$v" in *[!A-Za-z0-9:/._-]*) ;; *) ROOT_URL="$v" ;; esac ;; esac ;;
             SHELL_ONLY) [ "$v" = 1 ] && SHELL_ONLY=1 ;;
+            PROBE) case "$v" in kexec|modules) PROBE="$v" ;; esac ;;
         esac
     done < /op13/meta.env
 fi
@@ -67,6 +69,16 @@ stop_here() {
     STAY=1
 }
 STAY=0
+
+# Probe images: restart into recovery at a fixed point, so that a restart
+# shows the phone got that far and recovery can read this log from pstore.
+probe_restart() {
+    log "probe: $1; restarting into recovery in 5 s"
+    sleep 5
+    /bin/op13-reboot recovery
+    echo b > /proc/sysrq-trigger
+}
+[ "$PROBE" = kexec ] && probe_restart "the LineageOS kernel runs stage 2 after kexec"
 
 # --- Storage guard ----------------------------------------------------------
 # Module names never loaded: internal storage (UFS), its crypto and RPMB, and
@@ -138,6 +150,8 @@ log "bootconfig from the bootloader: ${bc_lines:-0} lines"
 load_list /lib/modules
 guard_block_devices || stop_here "a block device appeared after the first-stage modules"
 
+[ "$PROBE" = modules ] && probe_restart "first-stage modules loaded"
+
 # --- USB link to the PC: NCM network + ACM serial shell ---------------------
 G=/sys/kernel/config/usb_gadget/op13
 UDC=""
@@ -164,6 +178,13 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
     log "USB gadget on $UDC, network interface ${IFACE:-none}"
 else
     log "no USB device controller came up"
+    # Nobody can reach a phone without USB: restart into recovery, where the
+    # next kernel shows this boot's log under /sys/fs/pstore.
+    if ! has_flag op13.qemu; then
+        log "restarting into recovery in 60 s (this log is in /sys/fs/pstore there)"
+        sleep 60
+        /bin/op13-reboot recovery
+    fi
 fi
 
 # Emulator check only (ci/live/qemu_smoke.sh): QEMU has no USB gadget, so its
