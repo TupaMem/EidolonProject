@@ -232,7 +232,7 @@ class BuildOrderTests(unittest.TestCase):
             removal = [l for l in lines if l.startswith("pacman -Rnsu")]
             self.assertEqual(len(removal), 1)
             self.assertIn("cmake", removal[0])
-            self.assertIn("fakeroot", removal[0])
+            self.assertIn("base-devel", removal[0])
             self.assertNotIn("systemd", removal[0])
 
 

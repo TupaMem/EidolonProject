@@ -2,7 +2,7 @@
 # Build the project's own pacman packages (packages/*/PKGBUILD) inside the
 # Arch root that build_seed.sh is making, install them there and copy the
 # built packages to ARTIFACT_DIR/packages. makepkg runs as a throwaway user;
-# fakeroot and every package's makedepends are added for the build and
+# base-devel and every package's makedepends are added for the build and
 # removed afterwards, so the image keeps only what the packages depend on.
 # A file a PKGBUILD shares with the rest of the project is a symlink in its
 # directory (op13-lp.c -> ../../ci/boot/op13-lp.c); it is copied as a file.

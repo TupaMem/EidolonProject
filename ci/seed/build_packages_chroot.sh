@@ -9,9 +9,10 @@ local_pkg() { local n; for n in "${names[@]}"; do [ "$n" = "$1" ] && return 0; d
 
 useradd -M -d "$B" -s /usr/bin/nologin op13build
 chown -R op13build: "$B"
-had_fakeroot=0
-pacman -Q fakeroot >/dev/null 2>&1 && had_fakeroot=1
-pacman -S --noconfirm --needed fakeroot
+# makepkg assumes base-devel (make, gcc, fakeroot, patch, ...) is present.
+had_base_devel=0
+pacman -Q base-devel >/dev/null 2>&1 && had_base_devel=1
+pacman -S --noconfirm --needed --asdeps base-devel
 
 declare -A DEPS MAKEDEPS
 for n in "${names[@]}"; do
@@ -55,7 +56,7 @@ for n in "${order[@]}"; do
     pacman -U --noconfirm "$B"/out/"$n"-[0-9]*.pkg.tar.*
 done
 userdel op13build
-[ "$had_fakeroot" = 1 ] || build_only+=(fakeroot)
+[ "$had_base_devel" = 1 ] || build_only+=(base-devel)
 mapfile -t build_only < <(printf '%s\n' "${build_only[@]}" | sed '/^$/d' | sort -u)
 if [ "${#build_only[@]}" -gt 0 ]; then
     # --unneeded keeps anything that an installed package still needs.
