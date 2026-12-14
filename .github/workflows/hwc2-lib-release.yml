@@ -109,7 +109,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/rel"
           {
-            echo "Patched \`libhwc2_compat_layer.so\` for the Android container (LuneOS Halium 16 GSI), built by run $RUN."
+            echo "Patched \`libhwc2_compat_layer.so\` for the Android container (LuneOS Halium 16 GSI), built by run $RUN from commit $SHA."
             echo
             echo "Modified Apache-2.0 software: see NOTICE and the patches. The op13-hwc2-compat package"
             echo "checks check.txt and the sha256 in BUILD_INFO before it installs the library."
@@ -119,6 +119,9 @@ jobs:
             tail -n 1 BUILD_INFO
             echo '```'
           } > notes.md
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest=false \
+          # The tag goes on the commit this workflow runs from (a tag on an older
+          # commit that touched workflow files can be refused to GITHUB_TOKEN);
+          # the commit the library was built from is named in the notes and NOTICE.
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "hwc2 library $RUN" --notes-file notes.md \
             libhwc2_compat_layer.so BUILD_INFO check.txt LICENSE NOTICE libhybris-*.patch
