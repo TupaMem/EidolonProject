@@ -211,6 +211,26 @@ compat side builds inside an Android tree, so it reaches the phone either
 through upstream libhybris and a new LuneOS GSI, or through our own system
 build.
 
+### Only the patched library, on a free runner (2026-12-14)
+
+The owner's PC cannot take a full GSI build, and none is needed: the patch
+changes one file, `/system/lib64/libhwc2_compat_layer.so`, which can be
+replaced inside the Android container over the LuneOS GSI (like the
+tethering APEX). `halium-hwc2-lib.yml` builds just that target on a free
+`ubuntu-24.04` runner: shallow sync of the same pins with the projects in
+`ci/halium/hwc2/trim.txt` left out (about 70 GB checked out; git objects
+dropped after patching), `ALLOW_MISSING_DEPENDENCIES=true`, and
+`m libhwc2_compat_layer`. If the build stops on a file of a left-out project,
+the script syncs that project back and retries (`missing_projects.py`).
+`check_lib.py` then compares the library with the GSI's own copy.
+
+First passing run (49255744650, about 50 minutes, build 29 minutes, peak
+14 GiB RAM plus 7 GiB swap during Soong's analysis): all 192 imported symbols
+resolve in the GSI's libraries, the same libraries are needed, nothing the
+GSI's copy exports is gone, the two new calls are exported, and the only new
+import is `calloc`. The library is kept as a 14-day artifact. Upstream PR:
+Halium/libhybris #26. Not run on a phone yet.
+
 ### Our own GSI build (owner's decision, 2026-12-14)
 
 The owner chose both routes: the patch goes upstream, and we build the GSI
