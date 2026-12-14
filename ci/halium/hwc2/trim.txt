@@ -51,6 +51,8 @@ device/generic/x86
 device/generic/x86_64
 device/generic/armv7-a-neon
 device/sample
+# trusty/vendor/google/aosp refers to directories of almost every project (dirgroups).
+trusty
 # hardware/* stays: Lineage's interfaces import hardware/google namespaces, and the rest is small.
 
 # Prebuilts nothing native in the system needs
