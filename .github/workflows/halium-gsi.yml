@@ -92,11 +92,11 @@ jobs:
               --odm-image "$RUNNER_TEMP/lineage/images/odm.img" "$@"
           }
           echo "=== GSI as released ==="
-          check --report "$RUNNER_TEMP/report/gsi-check.txt"; plain=$?
+          plain=0; check --report "$RUNNER_TEMP/report/gsi-check.txt" || plain=$?
           echo "=== GSI + LineageOS 24.0 tethering APEX in the container ==="
           extra=()
           for a in "$RUNNER_TEMP"/lineage/system-apex/*; do extra+=(--extra-apex "$a"); done
-          check "${extra[@]}" --report "$RUNNER_TEMP/report/gsi-check-with-tethering.txt"; with=$?
+          with=0; check "${extra[@]}" --report "$RUNNER_TEMP/report/gsi-check-with-tethering.txt" || with=$?
           echo "plain=$plain with_tethering=$with"
           # The SDK line fails either way (Android 16 system, Android 17 vendor);
           # the job fails only if the library check still fails with the APEX added.
