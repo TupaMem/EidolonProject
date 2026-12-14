@@ -55,3 +55,43 @@ class ModuleLoaderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModuleListTests(unittest.TestCase):
+    SCRIPT = ROOT / "ci/seed/install_module_lists.sh"
+
+    def make(self, t: Path, have: list[str]):
+        lists = t / "lists"
+        for s, load in (("vendor_boot", "/lib/modules/a.ko\n"), ("system_dlkm", "b.ko\n\n"),
+                        ("vendor_dlkm", "c-d.ko\n")):
+            (lists / s).mkdir(parents=True)
+            (lists / s / "modules.load").write_text(load)
+        (lists / "vendor_dlkm/modules.blocklist").write_text("blocklist c_d\n# note\n")
+        (lists / "vendor_dlkm/modules.options").write_text("options c_d x=1\n")
+        mods = t / "root/usr/lib/modules/6.6.1-test/extra"
+        mods.mkdir(parents=True)
+        for m in have:
+            (mods / m).write_bytes(b"")
+        return lists
+
+    def run_script(self, t: Path, lists: Path, release: str = "6.6.1-test"):
+        env = dict(os.environ, ROOT=str(t / "root"), LISTS=str(lists), KERNEL_RELEASE=release)
+        return subprocess.run(["bash", str(self.SCRIPT)], env=env, capture_output=True, text=True)
+
+    def test_lists_and_modprobe_conf(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            r = self.run_script(t, self.make(t, ["a.ko", "b.ko.zst", "c-d.ko"]))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            dest = t / "root/usr/lib/op13/modules"
+            self.assertEqual((dest / "vendor_boot.load").read_text(), "a.ko\n")
+            self.assertEqual((dest / "system_dlkm.load").read_text(), "b.ko\n")
+            conf = (t / "root/usr/lib/modprobe.d/op13-vendor_dlkm.conf").read_text()
+            self.assertEqual(conf, "blacklist c_d\noptions c_d x=1\n")
+
+    def test_missing_module_stops_build(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            r = self.run_script(t, self.make(t, ["a.ko", "c-d.ko"]))
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("b.ko", r.stderr)

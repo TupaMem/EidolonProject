@@ -7,10 +7,12 @@
 #   op13-seed.erofs      the image the installer writes to the op13_seed partition
 #   op13-seed.sha256     "<sha256> <size>" for the installer and the initramfs
 #   packages.txt         every installed package and version
+#   packages/            the project's own packages (packages/*), as built
 #   BUILD_INFO.txt
 #
 #   SEED_WORKSPACE=/empty/dir ARTIFACT_DIR=/out \
 #   [MODULES_TARBALL=modules.tar.gz from linux-kernel-build.yml] \
+#   [MODULE_LISTS=OUT/modules from lineage_extract.py] \
 #   bash ci/seed/build_seed.sh
 set -Eeuo pipefail
 
@@ -20,6 +22,7 @@ source "$HERE/pins.env"
 WORKSPACE="${SEED_WORKSPACE:?Set SEED_WORKSPACE to an empty directory outside the project}"
 ARTIFACT_DIR="${ARTIFACT_DIR:?Set ARTIFACT_DIR}"
 MODULES_TARBALL="${MODULES_TARBALL:-}"
+MODULE_LISTS="${MODULE_LISTS:-}"
 ROOT="$WORKSPACE/root"
 
 die() { echo "[!] $*" >&2; exit 1; }
@@ -33,6 +36,7 @@ if [ -d "$WORKSPACE" ] && [ -n "$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -pri
 fi
 [ "$(id -u)" = 0 ] || die "Run as root (the root tree needs real owners)."
 [ -z "$MODULES_TARBALL" ] || [ -f "$MODULES_TARBALL" ] || die "MODULES_TARBALL not found: $MODULES_TARBALL"
+[ -z "$MODULE_LISTS" ] || [ -d "$MODULE_LISTS" ] || die "MODULE_LISTS not found: $MODULE_LISTS"
 for tool in curl gpg bsdtar arch-chroot mkfs.erofs getcap sha256sum; do
     command -v "$tool" >/dev/null || die "Missing $tool."
 done
@@ -94,6 +98,17 @@ if [ -n "$MODULES_TARBALL" ]; then
     arch-chroot "$ROOT" depmod "$KERNEL_RELEASE"
 fi
 
+if [ -n "$MODULE_LISTS" ]; then
+    echo "[*] LineageOS module lists"
+    ROOT="$ROOT" LISTS="$MODULE_LISTS" \
+        KERNEL_RELEASE="$([ "$KERNEL_RELEASE" = none ] || echo "$KERNEL_RELEASE")" \
+        bash "$HERE/install_module_lists.sh"
+fi
+
+echo "[*] Project packages"
+ROOT="$ROOT" ARTIFACT_DIR="$ARTIFACT_DIR" bash "$HERE/build_packages.sh"
+arch-chroot "$ROOT" pacman -Q > "$ARTIFACT_DIR/packages.txt"
+
 arch-chroot "$ROOT" pacman -Scc --noconfirm >/dev/null
 rm -rf "$ROOT/var/lib/pacman/sync" "$ROOT/var/cache/pacman/pkg"/* "$ROOT/var/log"/*.log
 # Capabilities are lost by the busybox copy in the initramfs; record them.
@@ -105,6 +120,8 @@ cat > "$ROOT/etc/op13-arch" <<INFO
 # userdata/op13/arch only when this file is present.
 tarball_sha256=$TARBALL_SHA256
 kernel_release=$KERNEL_RELEASE
+module_lists=$([ -n "$MODULE_LISTS" ] && echo lineageos || echo none)
+project_packages=$(cd "$ARTIFACT_DIR/packages" && ls | tr '\n' ' ')
 INFO
 
 echo "[*] erofs image"
@@ -122,6 +139,8 @@ root_tree_bytes=$ROOT_BYTES
 image_bytes=$SIZE
 image_budget_bytes=$SEED_MAX_BYTES
 kernel_release=$KERNEL_RELEASE
+module_lists=$([ -n "$MODULE_LISTS" ] && echo lineageos || echo none)
+project_packages=$(cd "$ARTIFACT_DIR/packages" && ls | tr '\n' ' ')
 root_password=locked
 default_user=removed
 device_tested=no

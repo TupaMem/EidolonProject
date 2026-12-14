@@ -4,6 +4,8 @@ DefaultDependencies=no
 After=systemd-modules-load.service
 Before=sysinit.target systemd-udev-trigger.service
 ConditionPathIsDirectory=/usr/lib/op13/modules
+# Only under the kernel whose modules are installed (not a test VM's kernel).
+ConditionPathIsDirectory=/usr/lib/modules/%v
 
 [Service]
 Type=oneshot

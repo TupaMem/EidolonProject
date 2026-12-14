@@ -120,6 +120,11 @@ boot() {
         grep -a "apply-caps" "$log" || true
         die "boot $name: op13-seed-caps.service failed"
     fi
+    # The project's own units must never fail; op13-load-modules is skipped
+    # here because the VM runs another kernel.
+    if grep -aq "Failed to start Load the LineageOS kernel modules" "$log"; then
+        die "boot $name: op13-load-modules.service failed"
+    fi
     echo "[+] boot $name passed"
 }
 boot first "op13-restore: seed checksum ok" "op13-restore: Arch root unpacked" \

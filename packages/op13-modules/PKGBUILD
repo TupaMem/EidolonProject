@@ -10,6 +10,7 @@ license=(unknown)
 depends=(kmod)
 source=(op13-load-modules op13-load-modules.service)
 sha256sums=(SKIP SKIP)
+options=(!strip !debug)
 
 package() {
     install -Dm755 op13-load-modules "$pkgdir/usr/lib/op13/op13-load-modules"
