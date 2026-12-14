@@ -1,0 +1,24 @@
+# GLib client for the MCE (mode control) D-Bus interface, needed to build
+# ofono's binder plugin. Built from a pinned upstream commit.
+pkgname=libmce-glib
+pkgver=1.1
+pkgrel=1
+_commit=49cff7f515979777d137cbb6a78076a50fdb99f2
+pkgdesc="MCE client library (Sailfish OS)"
+arch=(aarch64)
+url="https://github.com/sailfishos/libmce-glib"
+license=(BSD-3-Clause)
+depends=(libglibutil glib2)
+makedepends=(git gcc make pkgconf)
+source=("git+https://github.com/sailfishos/libmce-glib.git#commit=$_commit")
+sha256sums=(SKIP)
+options=(!debug)
+
+build() {
+    make -C libmce-glib LIBDIR=/usr/lib KEEP_SYMBOLS=1 release pkgconfig
+}
+
+package() {
+    make -C libmce-glib LIBDIR=/usr/lib DESTDIR="$pkgdir" install-dev
+    install -Dm644 libmce-glib/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
