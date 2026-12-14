@@ -119,7 +119,8 @@ class AndroidMountTests(unittest.TestCase):
         # The fake mount makes the directories a GSI root has.
         self.fake("mount", 'echo "mount $*" >> {log}\nfor a; do last="$a"; done\n'
                   'case "$last" in */rootfs) mkdir -p "$last/vendor" "$last/odm" "$last/vendor_dlkm" '
-                  '"$last/system_dlkm" "$last/system/apex" "$last/data" ;; '
+                  '"$last/system_dlkm" "$last/system/apex" "$last/system/lib64" "$last/data"; '
+                  'touch "$last/system/lib64/libhwc2_compat_layer.so" ;; '
                   '*/op13_extra) mkdir -p "$last/apex"; touch "$last/apex/x.capex" ;; esac')
 
     def fake(self, name, body):
@@ -131,7 +132,8 @@ class AndroidMountTests(unittest.TestCase):
         env = dict(os.environ, OP13_ANDROID_BASE=str(self.base), OP13_ANDROID_DATA=str(self.t / "data"),
                    OP13_LP=str(self.t / "op13-lp"), OP13_DMSETUP=str(self.t / "dmsetup"),
                    OP13_MOUNT=str(self.t / "mount"), OP13_UMOUNT=str(self.t / "mount"),
-                   OP13_SYSFS=str(self.t / "sys"), OP13_PROC=str(self.t / "proc"), OP13_DEV="/dev")
+                   OP13_SYSFS=str(self.t / "sys"), OP13_PROC=str(self.t / "proc"), OP13_DEV="/dev",
+                   OP13_ANDROID_OVERLAY=str(self.t / "overlay"))
         r = subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
         return r, (self.log.read_text().splitlines() if self.log.exists() else [])
 
@@ -150,6 +152,32 @@ class AndroidMountTests(unittest.TestCase):
         self.assertTrue(any("overlay" in l and "op13_extra/apex:" in l for l in log))
         self.assertIn(f"mount --bind {self.t / 'data'} {self.base / 'rootfs/data'}", log)
 
+    def test_overlay_replaces_gsi_file_read_only(self):
+        lib = self.t / "overlay/system/lib64/libhwc2_compat_layer.so"
+        lib.parent.mkdir(parents=True)
+        lib.write_text("ours")
+        r, log = self.run_mounts("start")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        target = self.base / "rootfs/system/lib64/libhwc2_compat_layer.so"
+        line = f"mount --bind -o ro {lib} {target}"
+        self.assertIn(line, log)
+        # After the APEX overlay, before /data.
+        self.assertLess(next(i for i, l in enumerate(log) if "overlay" in l and "apex" in l), log.index(line))
+        self.assertLess(log.index(line), next(i for i, l in enumerate(log) if l.endswith("rootfs/data")))
+        self.log.unlink()
+        (self.t / "proc/self/mounts").write_text(f"/x {target} ext4 ro 0 0\n/y {self.base / 'rootfs'} erofs ro 0 0\n")
+        r, log = self.run_mounts("stop")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(log[:2], [f"mount {target}", f"mount {self.base / 'rootfs'}"])
+
+    def test_overlay_file_missing_in_gsi_stops(self):
+        lib = self.t / "overlay/system/lib64/libnot_there.so"
+        lib.parent.mkdir(parents=True)
+        lib.write_text("ours")
+        r, _ = self.run_mounts("start")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("libnot_there.so", r.stderr)
+
     def test_missing_partition_stops(self):
         (self.t / "proc/bootconfig").write_text('androidboot.slot_suffix = "_a"\n')
         self.fake("op13-lp", 'echo "lp $*" >> {log}\n[ "$4" = "odm_a" ] && exit 2\necho "0 8 linear $2 0"')
@@ -162,6 +190,49 @@ class AndroidMountTests(unittest.TestCase):
         self.assertNotIn("losetup", text)
         self.assertEqual(text.count("create --readonly"), 1)
         self.assertNotRegex(text, r"\bdd\b|mkfs|mke2fs|-o rw")
+
+
+class AndroidBinderLinkTests(unittest.TestCase):
+    SCRIPT = ROOT / "packages/op13-android/op13-android-binder"
+
+    def run_script(self, t, *args):
+        env = dict(os.environ, OP13_DEV=str(t / "dev"), OP13_HOST_ROOT=str(t / "host"),
+                   OP13_PROC=str(t / "proc"), OP13_LXC_INFO=str(t / "lxc-info"), OP13_BINDER_WAIT="1")
+        return subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
+
+    def setup_tree(self, t):
+        (t / "dev").mkdir()
+        (t / "host").mkdir()
+        (t / "proc/4242/root/dev/binderfs").mkdir(parents=True)
+        (t / "proc/4242/root/dev/binderfs/hwbinder").touch()
+        (t / "lxc-info").write_text("#!/bin/sh\necho 4242\n")
+        (t / "lxc-info").chmod(0o755)
+
+    def test_links_binder_and_android_paths_then_removes_only_its_own(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            self.setup_tree(t)
+            (t / "dev/console").touch()
+            r = self.run_script(t, "link")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(os.readlink(t / "dev/hwbinder"), "/proc/4242/root/dev/binderfs/hwbinder")
+            self.assertEqual(os.readlink(t / "dev/__properties__"), "/proc/4242/root/dev/__properties__")
+            for n in ("system", "vendor", "odm", "apex", "linkerconfig"):
+                self.assertEqual(os.readlink(t / "host" / n), f"/proc/4242/root/{n}")
+            r = self.run_script(t, "unlink")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(os.listdir(t / "dev")), ["console"])
+            self.assertEqual(os.listdir(t / "host"), [])
+
+    def test_leaves_a_real_path_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            self.setup_tree(t)
+            (t / "host/system").mkdir()
+            r = self.run_script(t, "link")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("system exists and is not our link", r.stderr)
+            self.assertTrue((t / "host/system").is_dir())
 
 
 class RefreshPolicyTests(unittest.TestCase):

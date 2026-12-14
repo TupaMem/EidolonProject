@@ -1,0 +1,67 @@
+# libhybris for the Arch side: glibc programs (the compositor's hwcomposer
+# backend, EGL clients) use the Android libraries of the container through
+# it. Same branch and commit as the LuneOS GSI's own libhybris, plus our
+# hwc2 display-mode patch (ci/halium/patches/libhybris-hwc2-configs.patch,
+# sent upstream as Halium/libhybris#26), so that hwc2_compat_display_get_configs
+# and hwc2_compat_display_set_active_config reach the patched
+# libhwc2_compat_layer.so in the container (op13-hwc2-compat).
+# Built from a pinned upstream commit; this project ships no code of it.
+# NOT TESTED ON A PHONE YET: it needs the container running, with
+# op13-android-binder's /system, /vendor, /apex ... links.
+pkgname=libhybris
+pkgver=0.1.0.20261027
+pkgrel=1
+_commit=7598b31fa22ac0896efe9b0f41290c01283d3d82  # Halium halium-13.0
+pkgdesc="Use Android (bionic) hardware libraries from glibc programs, with hwc2 display mode calls"
+arch=(aarch64)
+url="https://github.com/Halium/libhybris"
+license=(Apache-2.0)
+depends=(wayland)
+makedepends=(git android-headers autoconf automake libtool pkgconf make gcc)
+source=("git+https://github.com/Halium/libhybris.git#commit=$_commit"
+        libhybris-hwc2-configs.patch)
+sha256sums=(SKIP
+            48d92c7e8468938cea8789398861537260ab369b10aed1556e917fe4deaa54a9)
+options=(!debug)
+
+prepare() {
+    patch -d libhybris -p1 --forward < libhybris-hwc2-configs.patch
+}
+
+build() {
+    cd libhybris/hybris
+    NOCONFIGURE=1 ./autogen.sh
+    # The Android libraries are found through the container: /vendor,
+    # /system and /odm are links into it (op13-android-binder).
+    ./configure \
+        --prefix=/usr \
+        --enable-wayland \
+        --enable-arch=arm64 \
+        --enable-adreno-quirks \
+        --enable-property-cache \
+        --with-android-headers=/usr/include/android \
+        --with-default-hybris-ld-library-path=/vendor/lib64:/system/lib64:/odm/lib64
+    make
+}
+
+package() {
+    make -C libhybris/hybris DESTDIR="$pkgdir" install
+    cd "$pkgdir/usr"
+    find lib -name '*.la' -delete
+    # Arch's libglvnd, mesa, ocl-icd and vulkan-icd-loader own these names.
+    # libhybris's EGL, GLES, OpenCL and Vulkan libraries go to their own
+    # directory, used by programs started with it in LD_LIBRARY_PATH (the
+    # compositor), not by every program.
+    rm -f lib/pkgconfig/{egl,glesv1_cm,glesv2,OpenCL}.pc
+    mkdir -p lib/libhybris-egl
+    find lib -maxdepth 1 \( -name 'libEGL.so*' -o -name 'libGLES*' -o -name 'libOpenCL.so*' -o -name 'libvulkan.so*' \) \
+        -exec mv -t lib/libhybris-egl {} +
+    # The same for the Khronos headers; eglhybris.h stays reachable as <EGL/eglhybris.h>.
+    for d in CL EGL GL GLES GLES2 GLES3 KHR VG vulkan; do
+        [ -d "include/$d" ] && mv "include/$d" "include/hybris/$d"
+    done
+    if [ -f include/hybris/EGL/eglhybris.h ]; then
+        mkdir -p include/EGL
+        ln -s ../hybris/EGL/eglhybris.h include/EGL/eglhybris.h
+    fi
+}

@@ -7,6 +7,9 @@
 # A file a PKGBUILD shares with the rest of the project is a symlink in its
 # directory (op13-lp.c -> ../../ci/boot/op13-lp.c); it is copied as a file.
 #
+# With no NAME, every package is built except those in OP13_SKIP_PACKAGES
+# (space-separated; seed-image.yml leaves out op13-hwc2-compat when asked to).
+#
 #   ROOT=/seed/root ARTIFACT_DIR=/out bash ci/seed/build_packages.sh [NAME...]
 set -Eeuo pipefail
 
@@ -20,7 +23,10 @@ if [ "$#" -gt 0 ]; then
 else
     names=()
     for p in "$PROJECT_ROOT"/packages/*/PKGBUILD; do
-        [ -f "$p" ] && names+=("$(basename "$(dirname "$p")")")
+        [ -f "$p" ] || continue
+        n="$(basename "$(dirname "$p")")"
+        case " ${OP13_SKIP_PACKAGES:-} " in *" $n "*) echo "[*] Leaving out $n"; continue ;; esac
+        names+=("$n")
     done
 fi
 [ "${#names[@]}" -gt 0 ] || { echo "[*] No project packages"; exit 0; }

@@ -14,6 +14,10 @@
 #   [MODULES_TARBALL=modules.tar.gz from linux-kernel-build.yml] \
 #   [MODULE_LISTS=OUT/modules from lineage_extract.py] \
 #   bash ci/seed/build_seed.sh
+#
+# SEED_ONLY_PACKAGES="a b" builds just those project packages (in order of
+# their dependencies, so list the local ones they need too) on the base root
+# and stops: no image, for trying a package quickly.
 set -Eeuo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -86,6 +90,14 @@ arch-chroot "$ROOT" /bin/bash -euc '
 install -D -m 0755 "$HERE/apply-caps" "$ROOT/usr/lib/op13/apply-caps"
 install -D -m 0644 "$HERE/op13-seed-caps.service" "$ROOT/usr/lib/systemd/system/op13-seed-caps.service"
 arch-chroot "$ROOT" systemctl enable op13-seed-caps.service
+
+if [ -n "${SEED_ONLY_PACKAGES:-}" ]; then
+    echo "[*] Only these project packages: $SEED_ONLY_PACKAGES"
+    # shellcheck disable=SC2086  # a list of names
+    ROOT="$ROOT" ARTIFACT_DIR="$ARTIFACT_DIR" bash "$HERE/build_packages.sh" $SEED_ONLY_PACKAGES
+    printf 'only_packages=%s\nno image\n' "$SEED_ONLY_PACKAGES" > "$ARTIFACT_DIR/BUILD_INFO.txt"
+    exit 0
+fi
 
 KERNEL_RELEASE=none
 if [ -n "$MODULES_TARBALL" ]; then

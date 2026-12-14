@@ -7,6 +7,14 @@ on:
         description: "Run id of linux-kernel-build.yml whose modules go into the image (empty: no modules)"
         required: false
         default: ""
+      hwc2_run_id:
+        description: "Run id of halium-hwc2-lib.yml whose library goes into op13-hwc2-compat ('latest': newest successful run, 'none': leave the package out)"
+        required: false
+        default: "latest"
+      only_packages:
+        description: "Build only these project packages (space-separated, with the local ones they need) and no image"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -67,15 +75,44 @@ jobs:
           rm -rf "$zip" "$RUNNER_TEMP/lineage/images" "$RUNNER_TEMP/lineage/firmware"
           echo "MODULE_LISTS=$RUNNER_TEMP/lineage/modules" >> "$GITHUB_ENV"
 
-      - name: Build the image
+      - name: Patched hwc2 library for the Android container
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.hwc2_run_id }}
         run: |
-          sudo --preserve-env=MODULES_TARBALL,MODULE_LISTS \
+          set -euo pipefail
+          if [ "$RUN_ID" = none ]; then
+            echo "OP13_SKIP_PACKAGES=op13-hwc2-compat" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "$RUN_ID" = latest ]; then
+            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow halium-hwc2-lib.yml \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          fi
+          case "$RUN_ID" in ''|*[!0-9]*) echo "no halium-hwc2-lib.yml run to take the library from" >&2; exit 1 ;; esac
+          name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+            --jq '[.artifacts[] | select(.name | startswith("halium-hwc2-lib-")) | select(.expired | not)][0].name')"
+          [ -n "$name" ] && [ "$name" != null ] \
+            || { echo "run $RUN_ID has no unexpired library artifact (they last 14 days): run halium-hwc2-lib.yml again" >&2; exit 1; }
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/hwc2"
+          install -m644 -t packages/op13-hwc2-compat \
+            "$RUNNER_TEMP/hwc2/libhwc2_compat_layer.so" "$RUNNER_TEMP/hwc2/BUILD_INFO" "$RUNNER_TEMP/hwc2/check.txt"
+          echo "hwc2 library from run $RUN_ID ($name)"
+          cat packages/op13-hwc2-compat/BUILD_INFO
+          tail -n 1 packages/op13-hwc2-compat/check.txt
+
+      - name: Build the image
+        env:
+          SEED_ONLY_PACKAGES: ${{ inputs.only_packages }}
+        run: |
+          sudo --preserve-env=MODULES_TARBALL,MODULE_LISTS,OP13_SKIP_PACKAGES,SEED_ONLY_PACKAGES \
             SEED_WORKSPACE="$RUNNER_TEMP/seed-ws" ARTIFACT_DIR="$RUNNER_TEMP/seed" \
             bash ci/seed/build_seed.sh
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/seed"
           cat "$RUNNER_TEMP/seed/BUILD_INFO.txt"
 
       - name: QEMU unpack and boot check
+        if: inputs.only_packages == ''
         run: bash ci/seed/qemu_seed.sh
         env:
           QEMU_WORKSPACE: ${{ runner.temp }}/seed-qemu
