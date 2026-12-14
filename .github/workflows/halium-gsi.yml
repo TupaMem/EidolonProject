@@ -84,6 +84,7 @@ jobs:
           cp "$RUNNER_TEMP/lineage/vendor-props.txt" "$RUNNER_TEMP/lineage/vendor-hals.txt" "$RUNNER_TEMP/report/"
           echo "gsi_release=$GSI_TAG_USED" > "$RUNNER_TEMP/report/BUILD_INFO.txt"
           python3 ci/halium/inspect_gsi.py "$GSI_IMG" "$RUNNER_TEMP/lineage/vendor-props.txt" \
+            --vendor-hals "$RUNNER_TEMP/lineage/vendor-hals.txt" \
             --vendor-image "$RUNNER_TEMP/lineage/images/vendor.img" \
             --odm-image "$RUNNER_TEMP/lineage/images/odm.img" \
             --report "$RUNNER_TEMP/report/gsi-check.txt"

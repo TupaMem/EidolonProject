@@ -104,7 +104,7 @@ def vendor_sdk(vendor: dict[str, str]) -> tuple[int | None, str]:
     return None, "no vendor level found"
 
 
-def check(system_root: Path, vendor: dict[str, str]) -> tuple[list[str], bool]:
+def check(system_root: Path, vendor: dict[str, str], hidl: int = 0) -> tuple[list[str], bool]:
     sysdir = system_root / "system" if (system_root / "system/build.prop").is_file() else system_root
     sp = props(sysdir / "build.prop")
     lines, ok = [], True
@@ -132,9 +132,15 @@ def check(system_root: Path, vendor: dict[str, str]) -> tuple[list[str], bool]:
         result(bool(found), f"VNDK v{vndk} APEX for the vendor")
     else:
         lines.append("ok   vendor uses no VNDK (Android 15+ vendor API levels)")
-    for name in ("servicemanager", "hwservicemanager", "vndservicemanager"):
-        path = sysdir / "bin" / name
-        lines.append(("ok   " if path.exists() else "note ") + f"system/bin/{name} {'present' if path.exists() else 'absent'}")
+    for name in ("servicemanager", "hwservicemanager"):
+        found = sorted(p.relative_to(system_root) for p in system_root.rglob(f"bin/{name}"))
+        where = ", ".join(str(p) for p in found) or "absent"
+        need = name == "servicemanager" or hidl
+        if need:
+            result(bool(found), f"{name}: {where}" + (f" (vendor declares {hidl} HIDL HALs)" if name == "hwservicemanager" else ""))
+        else:
+            lines.append(f"note {name}: {where}")
+    lines.append("note vndservicemanager comes from the vendor partition, not the system")
     return lines, ok
 
 
@@ -321,6 +327,7 @@ def main() -> int:
     ap.add_argument("system_img", type=Path)
     ap.add_argument("vendor_props", type=Path, help="vendor-props.txt from scripts/lineage/lineage_extract.py")
     ap.add_argument("--report", type=Path, required=True)
+    ap.add_argument("--vendor-hals", type=Path, help="vendor-hals.txt from lineage_extract.py")
     ap.add_argument("--vendor-image", type=Path, help="LineageOS vendor.img, for the binary-interface check")
     ap.add_argument("--odm-image", type=Path, help="LineageOS odm.img, for the binary-interface check")
     args = ap.parse_args()
@@ -330,7 +337,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as temp:
         tree = Path(temp) / "system"
         kind = unpack(args.system_img, tree, Path(temp))
-        lines, ok = check(tree, props(args.vendor_props))
+        hidl = 0
+        if args.vendor_hals and args.vendor_hals.is_file():
+            hidl = sum(1 for l in args.vendor_hals.read_text().splitlines() if l.startswith("hidl "))
+        lines, ok = check(tree, props(args.vendor_props), hidl)
         trees = []
         for label, img in (("vendor", args.vendor_image), ("odm", args.odm_image)):
             if img:

@@ -23,6 +23,7 @@ def system_tree(base: Path, sdk: str = "36", machine: int = 183, lib64: bool = T
     (root / "system/build.prop").write_text(
         f"ro.build.version.sdk={sdk}\nro.product.cpu.abilist=arm64-v8a\nro.build.fingerprint=x/y\n")
     (root / "system/bin/init").write_bytes(elf(machine))
+    (root / "system/bin/servicemanager").write_bytes(elf(machine))
     if lib64:
         (root / "system/lib64").mkdir()
     return root
@@ -147,3 +148,16 @@ class ElfInfoTests(unittest.TestCase):
                      version_script="LIBC { global: memcpy_like; local: *; };\n")
             _, _, defined = gsi.elf_info(so)
             self.assertIn("memcpy_like@LIBC", defined)
+
+
+class ServiceManagerTests(unittest.TestCase):
+    def test_hidl_needs_hwservicemanager(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = system_tree(Path(temp), sdk="37")
+            lines, ok = gsi.check(root, {"ro.board.api_level": "202604"}, hidl=3)
+            self.assertFalse(ok)
+            self.assertTrue(any("hwservicemanager: absent" in l for l in lines), lines)
+            (root / "system/system_ext/bin").mkdir(parents=True)
+            (root / "system/system_ext/bin/hwservicemanager").write_bytes(b"x")
+            lines, ok = gsi.check(root, {"ro.board.api_level": "202604"}, hidl=3)
+            self.assertTrue(any("hwservicemanager: system/system_ext/bin/hwservicemanager" in l for l in lines), lines)
