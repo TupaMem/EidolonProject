@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py' -v
 
-for script in "$ROOT"/installer/*.sh "$ROOT"/ci/kleaf/*.sh "$ROOT"/ci/linux/*.sh "$ROOT"/ci/seed/*.sh "$ROOT"/ci/boot/*.sh "$ROOT"/ci/halium/gsi/*.sh "$ROOT"/ci/mainline/*.sh "$ROOT"/scripts/host/*.sh \
+for script in "$ROOT"/installer/*.sh "$ROOT"/ci/kleaf/*.sh "$ROOT"/ci/linux/*.sh "$ROOT"/ci/seed/*.sh "$ROOT"/ci/boot/*.sh "$ROOT"/ci/halium/gsi/*.sh "$ROOT"/ci/halium/hwc2/*.sh "$ROOT"/ci/mainline/*.sh "$ROOT"/scripts/host/*.sh \
               "$ROOT"/ci/live/*.sh "$ROOT"/scripts/live/*.sh; do
     bash -n "$script"
 done

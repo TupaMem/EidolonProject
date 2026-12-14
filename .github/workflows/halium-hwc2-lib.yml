@@ -1,0 +1,114 @@
+name: Halium hwc2 library (patched, built alone)
+
+# Builds only libhwc2_compat_layer.so with ci/halium/patches/libhybris-*.patch
+# from a trimmed Halium 16 tree on a free runner, then checks that it loads in
+# the pinned LuneOS GSI (ci/halium/pins.env). The GSI is not uploaded; the
+# library (built from Apache-2.0 sources) is kept as a short-lived artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      trim_keep:
+        description: "Path prefixes to keep although ci/halium/hwc2/trim.txt leaves them out (space-separated)"
+        required: false
+        default: ""
+      drop_git:
+        description: "Delete the git objects after patching (saves disk)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: libhwc2_compat_layer.so for halium_arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        run: |
+          df -h / /mnt
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/share/powershell \
+            /usr/local/lib/node_modules /opt/microsoft /opt/google /usr/lib/jvm /opt/az
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile /swapfile
+          df -h / /mnt
+
+      - name: Pick disks and add swap
+        run: |
+          set -euo pipefail
+          avail() { df -Pk "$1" | awk 'NR==2 {print int($4/1024/1024)}'; }
+          root=$(avail /); mnt=$(avail /mnt)
+          if [ "$mnt" -gt "$root" ]; then big=/mnt; small=/; else big=/; small=/mnt; fi
+          echo "root ${root}G, /mnt ${mnt}G: tree on $big"
+          sudo mkdir -p "$big/op13/aosp" "$small/op13/out"
+          sudo chown -R "$USER" "$big/op13" "$small/op13"
+          echo "OP13_AOSP_TREE=$big/op13/aosp" >> "$GITHUB_ENV"
+          # Build output on the other disk when it has room, else beside the tree.
+          if [ "$(avail "$small")" -ge 30 ] && [ "$small" != "$big" ]; then
+            echo "OUT_DIR=$small/op13/out" >> "$GITHUB_ENV"; swapdir="$small/op13"
+          else
+            echo "OUT_DIR=$big/op13/aosp/out" >> "$GITHUB_ENV"; swapdir="$big/op13"
+          fi
+          sudo fallocate -l 16G "$swapdir/swapfile"
+          sudo chmod 600 "$swapdir/swapfile"
+          sudo mkswap "$swapdir/swapfile" >/dev/null
+          sudo swapon "$swapdir/swapfile"
+          free -g; nproc
+
+      - name: Install dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            repo git git-lfs python3 python-is-python3 rsync zip unzip bc bison flex libssl-dev \
+            fontconfig patch binutils erofs-utils e2fsprogs android-sdk-libsparse-utils bzip2 file
+          git lfs install --skip-repo
+
+      - name: Build the library
+        env:
+          OP13_TRIM_KEEP: ${{ inputs.trim_keep }}
+          OP13_DROP_GIT: ${{ inputs.drop_git && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          echo "OP13_LIB_OUT=$RUNNER_TEMP/lib" >> "$GITHUB_ENV"
+          OP13_LIB_OUT="$RUNNER_TEMP/lib" ci/halium/hwc2/build_hwc2_lib.sh
+
+      - name: Free the tree before the GSI check
+        if: always()
+        run: |
+          rm -rf "$OP13_AOSP_TREE" "$OUT_DIR" || true
+          df -h / /mnt
+
+      - name: Check it against the pinned LuneOS GSI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source ci/halium/pins.env
+          mkdir -p "$RUNNER_TEMP/gsi"
+          gh release download "$GSI_TAG" -R "$GSI_REPO" -p "$GSI_ASSET" -D "$RUNNER_TEMP/gsi"
+          echo "$GSI_SHA256  $RUNNER_TEMP/gsi/$GSI_ASSET" | sha256sum -c -
+          tar -C "$RUNNER_TEMP/gsi" -xjf "$RUNNER_TEMP/gsi/$GSI_ASSET"
+          rm -f "$RUNNER_TEMP/gsi/$GSI_ASSET"
+          img="$(find "$RUNNER_TEMP/gsi" -type f -name 'system*.img' | head -n 1)"
+          echo "gsi=$GSI_TAG $GSI_ASSET" >> "$OP13_LIB_OUT/BUILD_INFO"
+          python3 ci/halium/hwc2/check_lib.py "$OP13_LIB_OUT/libhwc2_compat_layer.so" "$img" \
+            --report "$OP13_LIB_OUT/check.txt"
+
+      - name: Upload the library and report (no images)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: halium-hwc2-lib-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lib/
+          if-no-files-found: warn
+          retention-days: 14

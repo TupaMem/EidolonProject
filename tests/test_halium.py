@@ -161,3 +161,56 @@ class ServiceManagerTests(unittest.TestCase):
             (root / "system/system_ext/bin/hwservicemanager").write_bytes(b"x")
             lines, ok = gsi.check(root, {"ro.board.api_level": "202604"}, hidl=3)
             self.assertTrue(any("hwservicemanager: system/system_ext/bin/hwservicemanager" in l for l in lines), lines)
+
+
+_tspec = importlib.util.spec_from_file_location("trim_manifest", ROOT / "ci/halium/hwc2/trim_manifest.py")
+trim = importlib.util.module_from_spec(_tspec)
+_tspec.loader.exec_module(trim)
+_cspec = importlib.util.spec_from_file_location("check_lib", ROOT / "ci/halium/hwc2/check_lib.py")
+check_lib = importlib.util.module_from_spec(_cspec)
+_cspec.loader.exec_module(check_lib)
+
+
+class TrimManifestTests(unittest.TestCase):
+    MANIFEST = """<manifest>
+      <project path="packages/apps/Settings" name="LineageOS/android_packages_apps_Settings" />
+      <project path="packages/modules/adb" name="platform/packages/modules/adb" />
+      <project path="external/angle" name="platform/external/angle" />
+      <project path="external/angle-tools" name="platform/external/angle-tools" />
+      <project path="frameworks/native" name="LineageOS/android_frameworks_native" />
+      <project path="device/google/a" name="dup" />
+      <project path="device/kept/b" name="dup" />
+    </manifest>"""
+
+    def test_prefix_matches_whole_path_parts(self):
+        names, kept = trim.plan(self.MANIFEST, ["packages", "external/angle", "device/google"], [], [])
+        self.assertIn("LineageOS/android_packages_apps_Settings", names)
+        self.assertIn("platform/external/angle", names)
+        self.assertNotIn("platform/external/angle-tools", names)
+        self.assertNotIn("LineageOS/android_frameworks_native", names)
+        # Removal is by name: a name with one checkout outside the list stays.
+        self.assertNotIn("dup", names)
+
+    def test_patched_and_kept_projects_stay(self):
+        names, kept = trim.plan(self.MANIFEST, ["packages", "external"], ["external/angle"],
+                                ["packages/modules/adb"])
+        self.assertNotIn("platform/packages/modules/adb", names)
+        self.assertNotIn("platform/external/angle", names)
+        self.assertEqual(kept, ["external/angle", "packages/modules/adb"])
+
+    def test_trim_list_keeps_what_hybris_patches_change(self):
+        prefs = trim.prefixes(ROOT / "ci/halium/hwc2/trim.txt")
+        for path in ("bionic", "build/make", "build/soong", "frameworks/native", "frameworks/av",
+                     "system/core", "vendor/halium/libhybris", "hardware/interfaces", "prebuilts/clang/host/linux-x86"):
+            self.assertFalse(trim.matches(path, prefs), path)
+
+
+class CheckLibTests(unittest.TestCase):
+    def test_closure_reports_missing_libraries(self):
+        index = {"libc.so": Path("/x/libc.so"), "libui.so": Path("/x/libui.so")}
+        infos = {Path("/x/libc.so"): ([], set(), {"malloc", "malloc@LIBC"}),
+                 Path("/x/libui.so"): (["libutils.so"], set(), {"_ZN7android12GraphicBuffer"})}
+        defined, missing = check_lib.closure(["libui.so"], index, lambda p: infos[p])
+        self.assertEqual(missing, ["libutils.so"])
+        self.assertIn("malloc", defined)
+        self.assertIn("_ZN7android12GraphicBuffer", defined)
