@@ -116,6 +116,10 @@ boot() {
         grep -aq "$want" "$log" || die "boot $name: '$want' not seen (log: $log)"
     done
     [ "$ok" = 1 ] || die "boot $name: systemd did not reach multi-user"
+    if grep -aq "Failed to start.*Restore file capab" "$log"; then
+        grep -a "apply-caps" "$log" || true
+        die "boot $name: op13-seed-caps.service failed"
+    fi
     echo "[+] boot $name passed"
 }
 boot first "op13-restore: seed checksum ok" "op13-restore: Arch root unpacked" \

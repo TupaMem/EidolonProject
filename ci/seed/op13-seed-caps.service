@@ -9,6 +9,8 @@ Before=sysinit.target
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/op13/apply-caps
+StandardOutput=journal+console
+StandardError=journal+console
 
 [Install]
 WantedBy=sysinit.target

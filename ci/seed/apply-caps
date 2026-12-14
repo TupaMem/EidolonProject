@@ -6,7 +6,8 @@ list=/etc/op13-arch.caps
 while read -r path caps; do
     [ -n "$path" ] || continue
     case "$path" in /*) ;; *) continue ;; esac
-    [ -f "$path" ] && setcap "$caps" "$path"
+    [ -f "$path" ] || continue
+    setcap "$caps" "$path" || { echo "apply-caps: cannot set $caps on $path" >&2; exit 1; }
 done < "$list"
 mkdir -p /var/lib/op13
 touch /var/lib/op13/caps-done
