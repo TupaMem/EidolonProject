@@ -1,0 +1,18 @@
+# Header files for Sailfish OS's Mode Control Entity D-Bus names, needed to
+# build libmce-glib (used by ofono-binder-plugin). Headers only, from a pinned
+# upstream commit. This project ships no code of it.
+pkgname=mce-dev
+pkgver=1.36.0
+pkgrel=1
+_commit=5973d5d6d0fd871747d218cbda8c9e92e5a9cb97
+pkgdesc="Mode Control Entity D-Bus names (headers)"
+arch=(any)
+url="https://github.com/sailfishos/mce-dev"
+license=(LGPL-2.1-only)
+makedepends=(git make)
+source=("git+https://github.com/sailfishos/mce-dev.git#commit=$_commit")
+sha256sums=(SKIP)
+
+package() {
+    make -C mce-dev DESTDIR="$pkgdir" PCDIR=/usr/lib/pkgconfig install
+}
