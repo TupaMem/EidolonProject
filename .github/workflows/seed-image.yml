@@ -19,7 +19,9 @@ concurrency:
 jobs:
   seed:
     name: Base Arch root (erofs) + QEMU unpack and boot check
-    runs-on: ubuntu-24.04
+    # Arm64 runner: the Arch root's packages are built natively. Under
+    # qemu-user on x86_64 the Qt-based services took hours.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:
       - name: Checkout project
@@ -33,11 +35,12 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            arch-install-scripts qemu-user-static binfmt-support libarchive-tools erofs-utils \
+            arch-install-scripts libarchive-tools erofs-utils \
             gnupg dirmngr libcap2-bin curl ca-certificates e2fsprogs cpio kmod lz4 zstd \
             qemu-system-arm clang-18 lld-18 llvm-18 bc bison flex make libelf-dev libssl-dev \
-            gcc-aarch64-linux-gnu libc6-dev-arm64-cross python3
-          ls /proc/sys/fs/binfmt_misc/ | grep -q aarch64
+            gcc libc6-dev python3
+          [ "$(uname -m)" = aarch64 ]
+          command -v aarch64-linux-gnu-gcc
 
       - name: Kernel modules from the kernel build
         if: inputs.kernel_run_id != ''
