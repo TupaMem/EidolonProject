@@ -9,8 +9,11 @@
  *     those of the current size that differ only in refresh rate.
  * Android's SurfaceFlinger does the same with its idle and touch timers; on
  * the OnePlus 13 the composer HAL then picks the LTPO panel's timing for the
- * mode. Whether the hwcomposer backend offers more than one mode is the
- * first thing to check on the phone.
+ * mode. The compositor's hwcomposer backend (wlroots0.17-hwc) lists the
+ * composer's display configs as modes and applies a mode change with
+ * hwc2_compat_display_set_active_config, which the container's
+ * libhwc2_compat_layer.so has from op13-hwc2-compat; with the GSI's own
+ * copy there is one mode and this daemon has nothing to switch.
  *
  * D-Bus (session bus), name org.op13.Display1, object /org/op13/Display1:
  *   Hold(u min_hz, s reason) -> u cookie   keep at least min_hz while idle

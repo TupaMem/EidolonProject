@@ -1,14 +1,16 @@
 libhybris: hwc2 compat calls to list display configs and switch the active one.
-Base: https://github.com/libhybris/libhybris commit 7079712a42ea2754adf747e70c6cc75764c8596e.
+Base: https://github.com/Halium/libhybris branch halium-13.0 commit
+7598b31fa22ac0896efe9b0f41290c01283d3d82 (the LuneOS GSI's libhybris); also
+applies to libhybris/libhybris 7079712a. Sent upstream as Halium/libhybris#26.
 Needed by op13-refreshd (LTPO): the GSI's compat layer can read the active
-config but cannot change it. Not built yet: the compat side needs an Android
-tree (see docs/FULL_OS_ARCHITECTURE.md, Refresh rate).
+config but cannot change it. Built by halium-hwc2-lib.yml (compat side) and
+packages/libhybris (Arch side).
 
 diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
-index e08f803..f8c3c8e 100644
+index c8150e3..a576d7d 100644
 --- a/compat/hwc2/hwc2_compatibility_layer.cpp
 +++ b/compat/hwc2/hwc2_compatibility_layer.cpp
-@@ -192,6 +192,62 @@ HWC2DisplayConfig* hwc2_compat_display_get_active_config(
+@@ -200,6 +200,62 @@ HWC2DisplayConfig* hwc2_compat_display_get_active_config(
      return nullptr;
  }
  
@@ -91,26 +93,13 @@ index 28344ae..31d1cfd 100644
                             hwc2_compat_display_accept_changes,
                             hwc2_compat_display_t*);
 diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
-index 220df34..2d0ec7c 100644
+index 220df34..2a76ccf 100644
 --- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
 +++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
-@@ -88,6 +88,32 @@ extern "C" {
+@@ -88,6 +88,19 @@ extern "C" {
      HWC2DisplayConfig* hwc2_compat_display_get_active_config(
                                  hwc2_compat_display_t* display);
  
-+    /* All configs (display modes) of the display, as a malloc'd array of
-+     * *outCount entries that the caller frees. */
-+    hwc2_error_t hwc2_compat_display_get_configs(hwc2_compat_display_t* display,
-+                                                 HWC2DisplayConfig** outConfigs,
-+                                                 size_t* outCount);
-+
-+    /* Switch to the config with this id, seamlessly where the composer can
-+     * (setActiveConfigWithConstraints). outAppliedTimeNanos, if not NULL,
-+     * gets the CLOCK_MONOTONIC time from which the new vsync period applies. */
-+    hwc2_error_t hwc2_compat_display_set_active_config(hwc2_compat_display_t* display,
-+                                                       hwc2_config_t configId,
-+                                                       int64_t* outAppliedTimeNanos);
-+
 +    /* All configs (display modes) of the display, as a malloc'd array of
 +     * *outCount entries that the caller frees. */
 +    hwc2_error_t hwc2_compat_display_get_configs(hwc2_compat_display_t* display,

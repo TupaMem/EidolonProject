@@ -21,7 +21,7 @@ makedepends=(git android-headers autoconf automake libtool pkgconf make gcc)
 source=("git+https://github.com/Halium/libhybris.git#commit=$_commit"
         libhybris-hwc2-configs.patch)
 sha256sums=(SKIP
-            48d92c7e8468938cea8789398861537260ab369b10aed1556e917fe4deaa54a9)
+            7a410fda89668ffe809ceec0fa8c4f538ed2ba7da4a34f82e77536ea359744b2)
 options=(!debug)
 
 prepare() {
@@ -30,6 +30,9 @@ prepare() {
 
 build() {
     cd libhybris/hybris
+    # android-headers' system/audio.h uses strdup, which glibc hides from
+    # strict C (the test programs).
+    export CFLAGS="$CFLAGS -D_GNU_SOURCE"
     NOCONFIGURE=1 ./autogen.sh
     # The Android libraries are found through the container: /vendor,
     # /system and /odm are links into it (op13-android-binder).

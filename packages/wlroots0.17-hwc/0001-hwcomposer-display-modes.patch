@@ -1,0 +1,356 @@
+From: op13 project
+Subject: hwcomposer: list the composer's display configs as modes and switch them
+
+The hwcomposer backend showed one custom mode (the active config), so
+wlr-output-management clients such as op13-refreshd could not change the
+refresh rate. With a compat layer that has hwc2_compat_display_get_configs
+and hwc2_compat_display_set_active_config (Halium/libhybris#26, shipped by
+op13-hwc2-compat), configs of the output's size become modes and a mode
+commit switches the active config. Without those calls nothing changes.
+---
+diff --git a/backend/hwcomposer/hwcomposer2.c b/backend/hwcomposer/hwcomposer2.c
+index e7d0ee5..3501db5 100644
+--- a/backend/hwcomposer/hwcomposer2.c
++++ b/backend/hwcomposer/hwcomposer2.c
+@@ -2,6 +2,8 @@
+ #include <assert.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <dlfcn.h>
++#include <inttypes.h>
+ #include <math.h>
+ #include <stddef.h>
+ #include <malloc.h>
+@@ -11,6 +13,7 @@
+ #include <hybris/hwcomposerwindow/hwcomposer.h>
+ 
+ #include <hybris/hwc2/hwc2_compatibility_layer.h>
++#include <hybris/common/dlfcn.h>
+ 
+ #include <wlr/util/log.h>
+ #include <wlr/interfaces/wlr_output.h>
+@@ -39,6 +42,7 @@ struct wlr_hwcomposer_output_hwc2
+ 	hwc2_compat_display_t *hwc2_display;
+ 	hwc2_compat_layer_t *hwc2_layer;
+ 	int hwc2_last_present_fence;
++	hwc2_config_t hwc2_active_config;
+ };
+ 
+ static struct wlr_hwcomposer_backend_hwc2 *hwc2_backend_from_base(struct wlr_hwcomposer_backend *hwc_backend)
+@@ -223,6 +227,7 @@ static struct wlr_hwcomposer_output* hwcomposer2_add_output(struct wlr_hwcompose
+ 	HWC2DisplayConfig *config = hwc2_compat_display_get_active_config(hwc2_output->hwc2_display);
+ 	assert(config);
+ 
++	hwc2_output->hwc2_active_config = config->id;
+ 	hwc2_output->output.hwc_width = config->width;
+ 	hwc2_output->output.hwc_height = config->height;
+ 	if (config->dpiX > 0 && config->dpiY > 0) {
+@@ -283,6 +288,127 @@ static void hwcomposer2_register_callbacks(struct wlr_hwcomposer_backend *hwc_ba
+ 	wlr_log(WLR_DEBUG, "hwcomposer2: register_callbaks: callbacks registered");
+ }
+ 
++// hwc2_compat_display_get_configs and hwc2_compat_display_set_active_config
++// are newer than most compat layers (Halium/libhybris#26). libhybris's
++// wrappers would call a NULL pointer where the container's
++// libhwc2_compat_layer.so lacks them, so look first.
++static bool hwcomposer2_has_mode_calls(void)
++{
++	static int has = -1;
++	if (has < 0) {
++		void *lib = hybris_dlopen("libhwc2_compat_layer.so", RTLD_LAZY);
++		has = lib != NULL &&
++			hybris_dlsym(lib, "hwc2_compat_display_get_configs") != NULL &&
++			hybris_dlsym(lib, "hwc2_compat_display_set_active_config") != NULL;
++		if (!has) {
++			wlr_log(WLR_INFO, "hwcomposer2: the compat layer cannot list or "
++				"switch display configs, keeping the active one");
++		}
++	}
++	return has;
++}
++
++static struct wlr_hwcomposer_mode *hwcomposer2_get_modes(
++		struct wlr_hwcomposer_output *output, struct wl_list *modes)
++{
++	struct wlr_hwcomposer_output_hwc2 *hwc2_output = hwc2_output_from_base(output);
++	if (!hwcomposer2_has_mode_calls()) {
++		return NULL;
++	}
++
++	HWC2DisplayConfig *configs = NULL;
++	size_t count = 0;
++	hwc2_error_t error = hwc2_compat_display_get_configs(hwc2_output->hwc2_display,
++		&configs, &count);
++	if (error != HWC2_ERROR_NONE || configs == NULL) {
++		wlr_log(WLR_ERROR, "hwcomposer2: get_configs failed for display %" PRIu64 ": %d",
++			output->hwc_display_id, error);
++		free(configs);
++		return NULL;
++	}
++
++	struct wl_list found;
++	wl_list_init(&found);
++	struct wlr_hwcomposer_mode *active = NULL;
++	for (size_t i = 0; i < count; i++) {
++		const HWC2DisplayConfig *config = &configs[i];
++		// The client target buffers have the output's size, so only modes of
++		// that size can be switched to without making them again.
++		if (config->width != output->hwc_width || config->height != output->hwc_height ||
++				config->vsyncPeriod <= 0) {
++			continue;
++		}
++		int32_t refresh = (int32_t)((1000000000000LL + config->vsyncPeriod / 2) /
++			config->vsyncPeriod);
++		bool is_active = config->id == hwc2_output->hwc2_active_config;
++
++		// Configs that differ only in what wlroots cannot show (a config
++		// group, the DPI) become one mode; the active config wins.
++		struct wlr_hwcomposer_mode *mode = NULL, *m;
++		wl_list_for_each(m, &found, wlr_mode.link) {
++			if (m->wlr_mode.refresh == refresh) {
++				mode = m;
++				break;
++			}
++		}
++		if (mode == NULL) {
++			mode = calloc(1, sizeof(*mode));
++			if (mode == NULL) {
++				break;
++			}
++			mode->wlr_mode.width = config->width;
++			mode->wlr_mode.height = config->height;
++			mode->wlr_mode.refresh = refresh;
++			mode->hwc_config_id = config->id;
++			mode->vsync_period = config->vsyncPeriod;
++			wl_list_insert(found.prev, &mode->wlr_mode.link);
++		}
++		if (is_active) {
++			mode->hwc_config_id = config->id;
++			mode->vsync_period = config->vsyncPeriod;
++			mode->wlr_mode.preferred = true;
++			active = mode;
++		}
++		wlr_log(WLR_INFO, "hwcomposer2: display %" PRIu64 " config %u: %dx%d, %d mHz%s",
++			output->hwc_display_id, config->id, config->width, config->height,
++			refresh, is_active ? " (active)" : "");
++	}
++	free(configs);
++
++	struct wlr_hwcomposer_mode *mode, *tmp;
++	if (active == NULL) {
++		wl_list_for_each_safe(mode, tmp, &found, wlr_mode.link) {
++			wl_list_remove(&mode->wlr_mode.link);
++			free(mode);
++		}
++		return NULL;
++	}
++	wl_list_insert_list(modes->prev, &found);
++	return active;
++}
++
++static bool hwcomposer2_set_mode(struct wlr_hwcomposer_output *output,
++		struct wlr_hwcomposer_mode *mode)
++{
++	struct wlr_hwcomposer_output_hwc2 *hwc2_output = hwc2_output_from_base(output);
++	if (mode->hwc_config_id == hwc2_output->hwc2_active_config) {
++		return true;
++	}
++
++	int64_t applied = 0;
++	hwc2_error_t error = hwc2_compat_display_set_active_config(hwc2_output->hwc2_display,
++		mode->hwc_config_id, &applied);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "hwcomposer2: cannot switch display %" PRIu64 " to config %u: %d",
++			output->hwc_display_id, mode->hwc_config_id, error);
++		return false;
++	}
++	hwc2_output->hwc2_active_config = mode->hwc_config_id;
++	wlr_log(WLR_INFO, "hwcomposer2: display %" PRIu64 " now config %u, %d mHz, from %" PRId64,
++		output->hwc_display_id, mode->hwc_config_id, mode->wlr_mode.refresh, applied);
++	return true;
++}
++
+ const struct hwcomposer_impl hwcomposer_hwc2 = {
+ 	.register_callbacks = hwcomposer2_register_callbacks,
+ 	.present = hwcomposer2_present,
+@@ -291,4 +417,6 @@ const struct hwcomposer_impl hwcomposer_hwc2 = {
+ 	.add_output = hwcomposer2_add_output,
+ 	.destroy_output = hwcomposer2_destroy_output,
+ 	.close = hwcomposer2_close,
++	.get_modes = hwcomposer2_get_modes,
++	.set_mode = hwcomposer2_set_mode,
+ };
+diff --git a/backend/hwcomposer/output.c b/backend/hwcomposer/output.c
+index a4c8a00..7f44f65 100644
+--- a/backend/hwcomposer/output.c
++++ b/backend/hwcomposer/output.c
+@@ -66,6 +66,60 @@ static void schedule_frame(struct wlr_hwcomposer_output *output) {
+ 	}
+ }
+ 
++static void set_refresh(struct wlr_hwcomposer_output *output, int64_t vsync_period) {
++	output->hwc_refresh = vsync_period;
++	output->frame_delay = MAX(1, (int)(vsync_period / 1000000));
++	if (output->hwc_is_primary) {
++		output->hwc_backend->hwc_device_refresh = vsync_period;
++	}
++}
++
++// The mode a commit asks for, or NULL if this output cannot show it. A
++// custom mode is taken as the listed mode of that size and refresh rate.
++// *unchanged is set when the request is the current custom mode (no listed
++// modes: the compat layer cannot switch).
++static struct wlr_hwcomposer_mode *pending_mode(struct wlr_hwcomposer_output *output,
++		const struct wlr_output_state *state, bool *unchanged) {
++	struct wlr_output *wlr_output = &output->wlr_output;
++	*unchanged = false;
++	struct wlr_hwcomposer_mode *mode;
++	struct wlr_output_mode *m;
++	if (state->mode_type == WLR_OUTPUT_STATE_MODE_FIXED) {
++		wl_list_for_each(m, &wlr_output->modes, link) {
++			if (m == state->mode) {
++				return wl_container_of(m, mode, wlr_mode);
++			}
++		}
++		return NULL;
++	}
++	const __typeof__(state->custom_mode) *custom = &state->custom_mode;
++	wl_list_for_each(m, &wlr_output->modes, link) {
++		int32_t diff = m->refresh - custom->refresh;
++		if (m->width == custom->width && m->height == custom->height &&
++				(custom->refresh == 0 ? m == wlr_output->current_mode :
++				 (diff < 0 ? -diff : diff) * 100 <= m->refresh)) {
++			return wl_container_of(m, mode, wlr_mode);
++		}
++	}
++	*unchanged = custom->width == wlr_output->width && custom->height == wlr_output->height &&
++		(custom->refresh == 0 || custom->refresh == wlr_output->refresh);
++	return NULL;
++}
++
++static bool output_test(struct wlr_output *wlr_output,
++		const struct wlr_output_state *state) {
++	struct wlr_hwcomposer_output *output =
++		(struct wlr_hwcomposer_output *)wlr_output;
++	if (state->committed & WLR_OUTPUT_STATE_MODE) {
++		bool unchanged;
++		if (pending_mode(output, state, &unchanged) == NULL && !unchanged) {
++			wlr_log(WLR_DEBUG, "output_test: this output has no such mode");
++			return false;
++		}
++	}
++	return true;
++}
++
+ static bool output_commit(struct wlr_output *wlr_output,
+ 		const struct wlr_output_state *state) {
+ 	struct wlr_hwcomposer_output *output =
+@@ -76,6 +130,21 @@ static bool output_commit(struct wlr_output *wlr_output,
+ 		return false;
+ 	}
+ 
++	if (state->committed & WLR_OUTPUT_STATE_MODE) {
++		bool unchanged;
++		struct wlr_hwcomposer_mode *mode = pending_mode(output, state, &unchanged);
++		if (mode != NULL) {
++			if (!hwc_backend->impl->set_mode(output, mode)) {
++				wlr_log(WLR_ERROR, "output_commit: unable to change the display mode");
++				return false;
++			}
++			set_refresh(output, mode->vsync_period);
++		} else if (!unchanged) {
++			wlr_log(WLR_ERROR, "output_commit: this output has no such mode");
++			return false;
++		}
++	}
++
+ 	if (state->committed & WLR_OUTPUT_STATE_ENABLED) {
+ 		wlr_log(WLR_DEBUG, "output_commit: STATE_ENABLE, pending state %d", state->enabled);
+ 		if (!hwc_backend->impl->set_power_mode(output, state->enabled)) {
+@@ -148,6 +217,13 @@ static void output_destroy(struct wlr_output *wlr_output) {
+ 
+ 	//wlr_egl_destroy_surface(&hwc_backend->egl, output->egl_surface);
+ 
++	// The backend owns the modes it listed.
++	struct wlr_hwcomposer_mode *mode, *mode_tmp;
++	wl_list_for_each_safe(mode, mode_tmp, &wlr_output->modes, wlr_mode.link) {
++		wl_list_remove(&mode->wlr_mode.link);
++		free(mode);
++	}
++
+ 	hwc_backend->impl->destroy_output(output);
+ }
+ 
+@@ -162,6 +238,7 @@ static const struct wlr_drm_format_set *output_get_formats(
+ 
+ static const struct wlr_output_impl output_impl = {
+ 	.destroy = output_destroy,
++	.test = output_test,
+ 	.commit = output_commit,
+ 	.get_primary_formats = output_get_formats,
+ };
+@@ -240,12 +317,30 @@ struct wlr_output *wlr_hwcomposer_add_output(struct wlr_backend *wlr_backend,
+ 	}
+ 	output->frame_delay = 1000000 / refresh;
+ 
++	// The composer's configs of this size become the output's modes, so
++	// that wlr-output-management clients (op13-refreshd) can switch the
++	// refresh rate. Like the DRM backend, fill the list after
++	// wlr_output_init().
++	struct wl_list modes;
++	wl_list_init(&modes);
++	struct wlr_hwcomposer_mode *active = NULL;
++	if (hwc_backend->impl->get_modes != NULL && hwc_backend->impl->set_mode != NULL) {
++		active = hwc_backend->impl->get_modes(output, &modes);
++	}
++
+ 	struct wlr_output_state state;
+ 	wlr_output_state_init(&state);
+-	wlr_output_state_set_custom_mode(&state, output->hwc_width, output->hwc_height, refresh);
++	if (active != NULL) {
++		refresh = active->wlr_mode.refresh;
++		set_refresh(output, active->vsync_period);
++		wlr_output_state_set_mode(&state, &active->wlr_mode);
++	} else {
++		wlr_output_state_set_custom_mode(&state, output->hwc_width, output->hwc_height, refresh);
++	}
+ 	wlr_output_init(&output->wlr_output, &hwc_backend->backend, &output_impl,
+ 					hwc_backend->display, &state);
+ 	wlr_output_state_finish(&state);
++	wl_list_insert_list(&output->wlr_output.modes, &modes);
+ 	wlr_log(WLR_INFO, "wlr_hwcomposer_add_output width=%d height=%d refresh=%d idle_time=%ld",
+ 			output->hwc_width, output->hwc_height, refresh, hwc_backend->idle_time);
+ 
+diff --git a/include/backend/hwcomposer.h b/include/backend/hwcomposer.h
+index 6ea0709..b182246 100644
+--- a/include/backend/hwcomposer.h
++++ b/include/backend/hwcomposer.h
+@@ -15,6 +15,13 @@
+ 
+ struct hwcomposer_impl;
+ 
++// One display config (mode) of the composer, in the output's mode list.
++struct wlr_hwcomposer_mode {
++	struct wlr_output_mode wlr_mode;
++	uint32_t hwc_config_id;
++	int64_t vsync_period; // nsec
++};
++
+ struct wlr_hwcomposer_backend {
+ 	struct wlr_backend backend;
+ 
+@@ -78,6 +85,14 @@ struct hwcomposer_impl {
+ 	struct wlr_hwcomposer_output *(*add_output)(struct wlr_hwcomposer_backend *hwc_backend, int display);
+ 	void (*destroy_output)(struct wlr_hwcomposer_output *output);
+ 	void (*close)(struct wlr_hwcomposer_backend *hwc_backend);
++	// Optional. Append the display's modes that can be switched to (configs
++	// of the output's size) to the list; returns the active one, or NULL
++	// (and appends nothing) when the composer cannot list or switch them.
++	struct wlr_hwcomposer_mode *(*get_modes)(struct wlr_hwcomposer_output *output,
++		struct wl_list *modes);
++	// Make this mode the active one. Only called with modes from get_modes.
++	bool (*set_mode)(struct wlr_hwcomposer_output *output,
++		struct wlr_hwcomposer_mode *mode);
+ };
+ 
+ void hwcomposer_init(struct wlr_hwcomposer_backend *hwc_backend);
