@@ -267,11 +267,21 @@ class InstallerTests(unittest.TestCase):
         (src / "lineage/system-apex/com.android.tethering.capex").write_bytes(b"apex" * 100)
         (src / "gsi.img").write_bytes(b"gsi")
         (src / "seed.erofs").write_bytes(b"seed" * 10)
+        (src / "key.pub").write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample test@pc\n")
+        (src / "key").write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nx\n")
         out = self.tmp / "made"
-        r = subprocess.run(["bash", str(ROOT / "installer/make_package.sh"), "--lineage", str(src / "lineage"),
-                            "--gsi", str(src / "gsi.img"), "--seed", str(src / "seed.erofs"),
-                            "--boot", str(src / "boot"), "--out", str(out)], capture_output=True, text=True)
+        args = ["bash", str(ROOT / "installer/make_package.sh"), "--lineage", str(src / "lineage"),
+                "--gsi", str(src / "gsi.img"), "--seed", str(src / "seed.erofs"),
+                "--boot", str(src / "boot"), "--out", str(out)]
+        r = subprocess.run(args + ["--ssh-key", str(src / "key")], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("private key", r.stderr)
+        r = subprocess.run(args + ["--ssh-key", str(src / "key.pub")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ssh_key=yes", (out / "PACKAGE.txt").read_text())
+        cat = subprocess.run(["debugfs", "-R", "cat /ssh/authorized_keys", str(out / "images/op13_extra.img")],
+                             capture_output=True, text=True)
+        self.assertIn("ssh-ed25519 AAAAC3", cat.stdout)
         self.assertIn("lineage_zip=lineage.zip", (out / "PACKAGE.txt").read_text())
         self.assertIn("extra_apex=com.android.tethering.capex", (out / "PACKAGE.txt").read_text())
         ls = subprocess.run(["debugfs", "-R", "ls -p /apex", str(out / "images/op13_extra.img")],

@@ -20,6 +20,7 @@
 
 Design: [`docs/FULL_OS_ARCHITECTURE.md`](docs/FULL_OS_ARCHITECTURE.md).
 Test without touching the phone's storage: [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md).
+Step-by-step trial run and log collection (in Russian): [`docs/TRIAL_RUN.md`](docs/TRIAL_RUN.md).
 
 ## Target ROM
 

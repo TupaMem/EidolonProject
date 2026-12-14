@@ -1,0 +1,48 @@
+#!/bin/sh
+# Gather what a trial run needs into one archive:
+#   op13-collect-logs [OUT_DIR]      (default /root; prints the archive's path)
+# Kernel and journal logs of this and the previous boot, pstore (the log of
+# a boot that crashed or was cut off), the project's units, the Android
+# container's state and, if it runs, its logcat. Read-only apart from the
+# archive. NOT TESTED ON A PHONE YET.
+set -u
+OUT="${1:-/root}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+W="$(mktemp -d)"
+D="$W/op13-logs-$STAMP"
+mkdir -p "$D"
+
+run() {  # NAME COMMAND...: output and errors to NAME.txt, never fails
+    name="$1"; shift
+    { echo "\$ $*"; "$@"; echo "[exit $?]"; } > "$D/$name.txt" 2>&1
+}
+
+run system        sh -c 'uname -a; echo; cat /etc/op13-arch; echo; cat /proc/cmdline; echo; cat /proc/bootconfig'
+run boots         journalctl --list-boots --no-pager
+run journal       journalctl -b -o short-monotonic --no-pager
+run journal-prev  journalctl -b -1 -o short-monotonic --no-pager
+run dmesg         dmesg
+run failed        systemctl --failed --no-pager
+run units         sh -c 'systemctl status --no-pager -l "op13-*" op13-android 2>&1; systemctl list-units --all --no-pager "op13-*"'
+run modules       sh -c 'lsmod; echo; cat /run/op13-modules.err 2>/dev/null'
+run hardware      sh -c 'ls -l /sys/class/udc /sys/class/drm /sys/class/power_supply /dev/binder* /dev/dri 2>&1'
+run network       ip addr
+run disk          sh -c 'df -h; echo; free -m; echo; ls -l /dev/mapper'
+run packages      pacman -Q
+run android       sh -c 'lxc-info -n android 2>&1; echo; ls -l /system /vendor /apex 2>&1'
+if lxc-info -n android -s 2>/dev/null | grep -q RUNNING; then
+    run logcat         lxc-attach -n android -- /system/bin/logcat -d -b all -v monotonic
+    run android-props  lxc-attach -n android -- /system/bin/getprop
+fi
+if [ -d /sys/fs/pstore ] && [ -n "$(ls -A /sys/fs/pstore 2>/dev/null)" ]; then
+    mkdir -p "$D/pstore"
+    cp /sys/fs/pstore/* "$D/pstore/" 2>/dev/null
+fi
+for f in /run/op13*.log /var/log/lxc/android.log; do
+    [ -f "$f" ] && cp "$f" "$D/" 2>/dev/null
+done
+
+mkdir -p "$OUT"
+tar -C "$W" -czf "$OUT/op13-logs-$STAMP.tar.gz" "op13-logs-$STAMP"
+rm -rf "$W"
+echo "$OUT/op13-logs-$STAMP.tar.gz"

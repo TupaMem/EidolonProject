@@ -1,0 +1,14 @@
+[Unit]
+Description=SSH key for root from the installer package (op13_extra)
+Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+# NOT TESTED ON A PHONE YET. Part of op13-debug, for trial runs.
+Before=sshd.service
+ConditionPathExists=!/root/.ssh/authorized_keys
+ConditionPathExists=/dev/disk/by-partlabel/super
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/op13/op13-debug-key
+
+[Install]
+WantedBy=multi-user.target

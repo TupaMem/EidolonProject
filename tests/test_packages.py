@@ -313,3 +313,93 @@ class PackageLayoutTests(unittest.TestCase):
             for name in ("src", "pkg"):
                 self.assertFalse((pkgbuild.parent / name).exists(),
                                  f"{pkgbuild.parent.name}/{name} would be deleted by makepkg")
+
+
+class DebugAccessTests(unittest.TestCase):
+    """op13-debug: USB gadget and the SSH key from op13_extra (fakes only)."""
+    PKG = ROOT / "packages/op13-debug"
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.log = self.t / "log"
+
+    def fake(self, name, body):
+        p = self.t / name
+        p.write_text("#!/bin/sh\n" + body.format(log=self.log) + "\n")
+        p.chmod(0o755)
+
+    def test_gadget_binds_ncm_and_acm_then_stops(self):
+        t = self.t
+        (t / "cfg/usb_gadget").mkdir(parents=True)
+        (t / "udc/a600000.usb").mkdir(parents=True)
+        env = dict(os.environ, OP13_CONFIGFS=str(t / "cfg"), OP13_UDC_DIR=str(t / "udc"), OP13_UDC_WAIT="0")
+        run = lambda a: subprocess.run(["sh", str(self.PKG / "op13-usb-gadget"), a], env=env,
+                                       capture_output=True, text=True)
+        r = run("start")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        g = t / "cfg/usb_gadget/op13"
+        self.assertEqual((g / "UDC").read_text().strip(), "a600000.usb")
+        self.assertEqual((g / "idProduct").read_text().strip(), "0x0104")
+        self.assertTrue((g / "configs/c.1/ncm.usb0").is_symlink())
+        self.assertTrue((g / "configs/c.1/acm.GS0").is_symlink())
+        self.assertIn("already bound", run("start").stdout)
+        self.assertEqual(run("stop").returncode, 0)
+        self.assertFalse((g / "configs/c.1/ncm.usb0").exists())
+
+    def test_gadget_without_controller_fails(self):
+        (self.t / "cfg/usb_gadget").mkdir(parents=True)
+        (self.t / "udc").mkdir()
+        env = dict(os.environ, OP13_CONFIGFS=str(self.t / "cfg"), OP13_UDC_DIR=str(self.t / "udc"),
+                   OP13_UDC_WAIT="0")
+        r = subprocess.run(["sh", str(self.PKG / "op13-usb-gadget"), "start"], env=env,
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no USB device controller", r.stderr)
+
+    def _key_env(self, with_key=True):
+        t = self.t
+        (t / "proc").mkdir()
+        (t / "proc/bootconfig").write_text('androidboot.slot_suffix = "_a"\n')
+        (t / "proc/cmdline").write_text("")
+        d = t / "sys/class/block/sda7"
+        d.mkdir(parents=True)
+        (d / "uevent").write_text("DEVNAME=sda7\nPARTNAME=super\n")
+        self.fake("op13-lp", 'echo "lp $*" >> {log}\necho "0 8 linear $2 2048"')
+        self.fake("dmsetup", 'echo "dmsetup $*" >> {log}\n[ "$1" = create ] && cat > /dev/null; exit 0')
+        key = "mkdir -p \"$last/ssh\"; echo 'ssh-ed25519 AAAA test' > \"$last/ssh/authorized_keys\"" \
+            if with_key else ":"
+        self.fake("mount", 'echo "mount $*" >> {log}\nfor a; do last="$a"; done\n' + key.replace("{", "{{").replace("}", "}}"))
+        self.fake("umount", 'echo "umount $*" >> {log}')
+        return dict(os.environ, OP13_LP=str(t / "op13-lp"), OP13_DMSETUP=str(t / "dmsetup"),
+                    OP13_MOUNT=str(t / "mount"), OP13_UMOUNT=str(t / "umount"), OP13_SYSFS=str(t / "sys"),
+                    OP13_PROC=str(t / "proc"), OP13_DEV="/dev", OP13_ROOT_HOME=str(t / "root"),
+                    OP13_DEBUG_MNT=str(t / "mnt"))
+
+    def test_debug_key_installed_read_only_and_released(self):
+        env = self._key_env()
+        r = subprocess.run(["sh", str(self.PKG / "op13-debug-key")], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        keys = self.t / "root/.ssh/authorized_keys"
+        self.assertIn("ssh-ed25519", keys.read_text())
+        self.assertEqual(keys.stat().st_mode & 0o777, 0o600)
+        log = self.log.read_text()
+        self.assertIn("lp table /dev/sda7 0 op13_extra_a", log)
+        self.assertIn("dmsetup create --readonly op13-debug-extra", log)
+        self.assertIn("mount -o ro,nodev,nosuid,noexec", log)
+        self.assertIn("dmsetup remove op13-debug-extra", log)
+
+    def test_debug_key_keeps_existing_keys(self):
+        env = self._key_env()
+        (self.t / "root/.ssh").mkdir(parents=True)
+        (self.t / "root/.ssh/authorized_keys").write_text("mine\n")
+        r = subprocess.run(["sh", str(self.PKG / "op13-debug-key")], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.t / "root/.ssh/authorized_keys").read_text(), "mine\n")
+        self.assertFalse(self.log.exists())
+
+    def test_debug_key_absent_in_package(self):
+        env = self._key_env(with_key=False)
+        r = subprocess.run(["sh", str(self.PKG / "op13-debug-key")], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("carries no SSH key", r.stdout)
+        self.assertFalse((self.t / "root/.ssh/authorized_keys").exists())

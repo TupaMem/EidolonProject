@@ -1,0 +1,32 @@
+# Access for trial runs of the full OS: a USB network to the PC (the phone
+# is 172.16.42.1), sshd with the key the installer package carries
+# (make_package.sh --ssh-key), the journal streamed read-only to the USB
+# serial port, and op13-collect-logs. Everything is enabled by the package.
+# NOT TESTED ON A PHONE YET. Meant to be dropped once the system has its own
+# shell and settings.
+pkgname=op13-debug
+pkgver=0.1
+pkgrel=1
+pkgdesc="USB network, SSH, serial log console and a log collector for op13 trial runs (untested)"
+arch=(any)
+url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
+# The project has no licence file yet; the owner picks one.
+license=(unknown)
+depends=(systemd openssh device-mapper op13-lp)
+source=(op13-usb-gadget op13-usb-gadget.service 80-op13-usb.network op13-log-console.service
+        op13-debug-key op13-debug-key.service op13-collect-logs)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+options=(!strip !debug)
+
+package() {
+    local sd="$pkgdir/usr/lib/systemd/system"
+    install -Dm755 op13-usb-gadget "$pkgdir/usr/lib/op13/op13-usb-gadget"
+    install -Dm755 op13-debug-key "$pkgdir/usr/lib/op13/op13-debug-key"
+    install -Dm755 op13-collect-logs "$pkgdir/usr/bin/op13-collect-logs"
+    install -Dm644 -t "$sd" op13-usb-gadget.service op13-log-console.service op13-debug-key.service
+    install -Dm644 80-op13-usb.network "$pkgdir/usr/lib/systemd/network/80-op13-usb.network"
+    install -d "$sd/multi-user.target.wants"
+    for u in op13-usb-gadget op13-log-console op13-debug-key sshd systemd-networkd; do
+        ln -s ../$u.service "$sd/multi-user.target.wants/$u.service"
+    done
+}

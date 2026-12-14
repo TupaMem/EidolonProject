@@ -4,6 +4,11 @@
 #   adb root            # LineageOS: Developer options > Rooted debugging first
 #   bash scripts/host/backup_partitions.sh ./op13-backup
 #
+# Where Android gives no root adb (EvolutionX and other user builds), boot
+# the phone's recovery instead ("adb reboot recovery", then enable ADB in its
+# menu): adb in LineageOS-based recovery is root, and the script accepts a
+# phone in recovery as well.
+#
 # Read-only on the phone: it reads each /dev/block/by-name entry with cat over
 # adb and checks the SHA-256 on both ends. It skips userdata (your Android
 # data, encrypted and specific to this install) and, unless INCLUDE_SUPER=1,
@@ -20,8 +25,8 @@ die() {
 }
 [ -n "$OUT" ] || die "Usage: backup_partitions.sh <output folder>"
 command -v adb >/dev/null || die "Missing adb (Android platform tools)."
-[ "$(adb devices | awk 'NR > 1 && $2 == "device"' | wc -l)" -eq 1 ] ||
-    die "Connect exactly one phone with Android booted and USB debugging on."
+[ "$(adb devices | awk 'NR > 1 && ($2 == "device" || $2 == "recovery")' | wc -l)" -eq 1 ] ||
+    die "Connect exactly one phone, with Android booted and USB debugging on, or in recovery with ADB on."
 if [ -e "$OUT" ] && [ -n "$(find "$OUT" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
     die "$OUT is not empty; pick a new folder."
 fi
@@ -30,7 +35,7 @@ device="$(ash getprop ro.product.device)"
 [ "$device" = dodge ] || [ "$(ash getprop ro.lineage.device)" = dodge ] ||
     die "This is '$device', not a OnePlus 13 (dodge)."
 [ "$(ash id -u)" = 0 ] ||
-    die "adb is not root. On LineageOS enable Developer options > Rooted debugging, then run: adb root"
+    die "adb is not root. On LineageOS enable Developer options > Rooted debugging, then run: adb root (or use recovery: adb reboot recovery)"
 
 mkdir -p "$OUT/partitions"
 free_kb="$(df -Pk "$OUT" | awk 'NR == 2 {print $4}')"

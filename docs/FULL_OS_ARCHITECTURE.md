@@ -275,6 +275,19 @@ Seed run 49273208294 built all 16 project packages with these in, the
 library from run 49255744650; the image is 795 MB and unpacks and boots
 systemd twice in QEMU.
 
+### Trial-run access (op13-debug, 2026-12-14)
+
+The full OS had no way in for a first test (root locked, no USB network).
+`packages/op13-debug` adds a USB gadget (CDC NCM network, phone
+172.16.42.1, plus an ACM serial port that streams the journal), sshd with
+the key that `make_package.sh --ssh-key` puts into `op13_extra` as
+`ssh/authorized_keys` (copied to `/root/.ssh` at boot only if none exists),
+and `op13-collect-logs`. On the PC, `scripts/host/collect_logs.sh` takes
+the archive over ssh, or reads pstore and the Arch journal over adb in
+recovery. `backup_partitions.sh` now also runs from recovery, where adb is
+root on EvolutionX too. Guide: [`TRIAL_RUN.md`](TRIAL_RUN.md). Untested on
+a phone.
+
 ### Our own GSI build (owner's decision, 2026-12-14)
 
 The owner chose both routes: the patch goes upstream, and we build the GSI
