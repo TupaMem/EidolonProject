@@ -19,6 +19,9 @@ sha256sums=(SKIP SKIP)
 options=(!debug)
 
 prepare() {
+    # The install step edits sensord-qt6.pc, which Sailfish OS's spec file
+    # generates from the .in template; do the same with Arch's /usr/lib.
+    sed "s=@LIB@=lib=g" sensorfw/sensord-qt6.pc.in > sensorfw/sensord-qt6.pc
     rm -rf sensorfw-hybris
     cp -a sensorfw sensorfw-hybris
 }
