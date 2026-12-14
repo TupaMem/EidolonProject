@@ -27,6 +27,7 @@ usage error. The report goes to stdout and to --report.
 from __future__ import annotations
 
 import argparse
+import os
 import struct
 import subprocess
 import sys
@@ -360,6 +361,36 @@ def abi_check(sysdir: Path, vendor_trees: list[Path], scratch: Path,
     return lines, ok
 
 
+CONTAINER_PATHS = ("init", "system", "system/apex", "vendor", "odm", "vendor_dlkm", "system_dlkm",
+                   "data", "apex", "dev", "proc", "sys", "mnt", "linkerconfig", "system_ext", "product")
+
+
+def root_layout(tree: Path) -> list[str]:
+    """How the GSI's root looks to the Android container: what op13-android-mounts
+    mounts on, and whether init.rc mounts binderfs itself."""
+    out = []
+    for rel in CONTAINER_PATHS:
+        p = tree / rel
+        if p.is_symlink():
+            out.append(f"root: /{rel} -> {os.readlink(p)}")
+        elif p.is_dir():
+            out.append(f"root: /{rel}/")
+        elif p.exists():
+            out.append(f"root: /{rel} (file)")
+        else:
+            out.append(f"root: /{rel} missing")
+    rc = tree / "system/etc/init/hw/init.rc"
+    if not rc.is_file():
+        rc = tree / "init.rc"
+    if rc.is_file():
+        text = rc.read_text(errors="replace")
+        out.append(f"root: {rc.relative_to(tree)} mounts binderfs: {'yes' if 'binderfs' in text else 'no'}")
+    halium = sorted(str(p.relative_to(tree)) for pat in ("system/etc/init/*halium*", "system/halium*", "halium*")
+                    for p in tree.glob(pat))
+    out.append(f"root: halium init files: {', '.join(halium) or 'none'}")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("system_img", type=Path)
@@ -381,6 +412,7 @@ def main() -> int:
         if args.vendor_hals and args.vendor_hals.is_file():
             hidl = sum(1 for l in args.vendor_hals.read_text().splitlines() if l.startswith("hidl "))
         lines, ok = check(tree, props(args.vendor_props), hidl)
+        lines += root_layout(tree)
         trees = []
         for label, img in (("vendor", args.vendor_image), ("odm", args.odm_image)):
             if img:

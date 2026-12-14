@@ -77,6 +77,8 @@ jobs:
           rm -f "$zip"
           cat "$RUNNER_TEMP/lineage/vendor-props.txt"
           wc -l "$RUNNER_TEMP/lineage/vendor-hals.txt"
+          # Which HALs the bridge services talk to (radio, sensors, vibrator, composer, ...).
+          cat "$RUNNER_TEMP/lineage/vendor-hals.txt"
 
       - name: Compare
         run: |
