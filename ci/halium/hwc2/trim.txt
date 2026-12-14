@@ -15,13 +15,9 @@ lineage-sdk
 frameworks/ex
 frameworks/layoutlib
 frameworks/multidex
-frameworks/opt
-frameworks/compile
-frameworks/rs
 frameworks/libs/systemui
 frameworks/libs/service_entitlement
 frameworks/libs/gsma_services
-frameworks/libs/binary_translation
 
 # Tests and test tools
 cts
@@ -46,7 +42,7 @@ tools/content_addressed_storage
 developers
 sdk
 
-# Other devices, emulators, trusted OS
+# Other devices and emulators
 device/google
 device/generic/goldfish
 device/generic/car
@@ -55,7 +51,6 @@ device/generic/x86
 device/generic/x86_64
 device/generic/armv7-a-neon
 device/sample
-trusty
 # hardware/* stays: Lineage's interfaces import hardware/google namespaces, and the rest is small.
 
 # Prebuilts nothing native in the system needs
@@ -79,7 +74,9 @@ prebuilts/vndk/v33
 prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8
 prebuilts/jdk/jdk8
 
-# Large external code the graphics stack does not use
+# Large external code nothing else in the tree builds on. Code that other
+# modules take headers from (mesa3d, angle, ...) stays: Soong refuses a
+# module that exports a missing header library.
 external/chromium-webview
 external/cronet
 external/exoplayer
@@ -87,20 +84,10 @@ external/deqp
 external/deqp-deps
 external/google-fonts
 external/noto-fonts
-external/angle
-external/swiftshader
-external/mesa3d
-external/tensorflow
-external/pytorch
-external/executorch
 external/ltp
 external/linux-kselftest
 external/robolectric
 external/robolectric-shadows
 external/kotlinc
-external/webrtc
 external/crosvm
 external/OpenCL-CTS
-external/vulkan-validation-layers
-external/libtextclassifier
-external/tflite-support
