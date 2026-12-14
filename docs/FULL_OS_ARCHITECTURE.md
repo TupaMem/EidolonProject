@@ -95,7 +95,11 @@ Arch (systemd)
 - `build_boot.sh` builds all three; `check_boot.py` checks the kernel, the
   module set and vermagic, the unchanged vendor_boot files and the
   init_boot contents. `boot-images.yml` runs both; it uploads `boot.img`
-  and `init_boot.img` only, never `vendor_boot.img`.
+  and `init_boot.img` only, never `vendor_boot.img`. First CI run
+  (49188078768): all 399 first-stage modules swapped with vermagic
+  `6.6.144-4k-op13-g01ee97578159`, every other vendor_boot file unchanged;
+  boot.img 37 MB, init_boot.img 1.6 MB, vendor_boot.img 24 MB, all within
+  their partitions.
 - Not covered yet: loading the second-stage modules from `vendor_dlkm`
   (they are in the Arch root's `/usr/lib/modules` too), and whether ABL on
   dodge boots a `vendor_boot` it did not sign (verification is off in
@@ -149,8 +153,8 @@ wants to avoid.
      services `nicmd`, `qms` and `libnicm_modemproxy.so` need it, so mobile
      data may not come up until that APEX is added from LineageOS's own
      system image.
-   - HIDL HALs need `hwservicemanager`; the check now reports where the GSI
-     has it.
+   - `servicemanager` and `hwservicemanager` (for HIDL HALs) are in the
+     GSI; `vndservicemanager` comes from LineageOS's vendor.
    Usual GSI pitfalls and how the installer handles them: `vbmeta` is
    flashed with verity and verification off (our boot images are unsigned);
    the GSI goes to `system_<slot>` through fastbootd, which resizes it in
