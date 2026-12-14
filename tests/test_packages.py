@@ -162,3 +162,25 @@ class AndroidMountTests(unittest.TestCase):
         self.assertNotIn("losetup", text)
         self.assertEqual(text.count("create --readonly"), 1)
         self.assertNotRegex(text, r"\bdd\b|mkfs|mke2fs|-o rw")
+
+
+class RefreshPolicyTests(unittest.TestCase):
+    def test_policy_unit_tests(self):
+        import shutil
+        cc = shutil.which("cc") or shutil.which("gcc")
+        if not cc:
+            self.skipTest("no C compiler")
+        src = ROOT / "packages/op13-refreshd"
+        with tempfile.TemporaryDirectory() as temp:
+            exe = Path(temp) / "test_policy"
+            subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-o", str(exe),
+                            str(src / "tests/test_policy.c"), str(src / "src/policy.c")], check=True)
+            r = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_pkgbuild_ships_every_source(self):
+        src = ROOT / "packages/op13-refreshd"
+        text = (src / "PKGBUILD").read_text()
+        for f in ("meson.build", "meson_options.txt", "op13-refreshd.service", "src", "tests"):
+            self.assertIn(f'"$startdir"/{f}', text)
+            self.assertTrue((src / f).exists(), f)
