@@ -1,6 +1,6 @@
 project('op13-refreshd', 'c', version: '0.1', default_options: ['warning_level=3', 'werror=true', 'c_std=c11'])
 
-policy = static_library('op13policy', 'src/policy.c')
+policy = static_library('op13policy', 'daemon/policy.c')
 test('policy', executable('test_policy', 'tests/test_policy.c', link_with: policy))
 
 if get_option('daemon')
@@ -23,7 +23,7 @@ if get_option('daemon')
     proto_src += custom_target(name + '-code', input: xml, output: name + '-protocol.c',
                                command: [scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
   endforeach
-  executable('op13-refreshd', 'src/main.c', proto_src, link_with: policy,
+  executable('op13-refreshd', 'daemon/main.c', proto_src, link_with: policy,
              dependencies: [wayland_client, libsystemd], install: true,
              c_args: ['-D_GNU_SOURCE'])
   install_data('op13-refreshd.service', install_dir: get_option('prefix') / 'lib/systemd/user')

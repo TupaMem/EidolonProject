@@ -174,14 +174,14 @@ class RefreshPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             exe = Path(temp) / "test_policy"
             subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-o", str(exe),
-                            str(src / "tests/test_policy.c"), str(src / "src/policy.c")], check=True)
+                            str(src / "tests/test_policy.c"), str(src / "daemon/policy.c")], check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_pkgbuild_ships_every_source(self):
         src = ROOT / "packages/op13-refreshd"
         text = (src / "PKGBUILD").read_text()
-        for f in ("meson.build", "meson_options.txt", "op13-refreshd.service", "src", "tests"):
+        for f in ("meson.build", "meson_options.txt", "op13-refreshd.service", "daemon", "tests"):
             self.assertIn(f'"$startdir"/{f}', text)
             self.assertTrue((src / f).exists(), f)
 
@@ -234,3 +234,11 @@ class BuildOrderTests(unittest.TestCase):
             self.assertIn("cmake", removal[0])
             self.assertIn("fakeroot", removal[0])
             self.assertNotIn("systemd", removal[0])
+
+
+class PackageLayoutTests(unittest.TestCase):
+    def test_no_directory_makepkg_wipes(self):
+        for pkgbuild in (ROOT / "packages").glob("*/PKGBUILD"):
+            for name in ("src", "pkg"):
+                self.assertFalse((pkgbuild.parent / name).exists(),
+                                 f"{pkgbuild.parent.name}/{name} would be deleted by makepkg")

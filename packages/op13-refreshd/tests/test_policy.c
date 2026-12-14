@@ -1,5 +1,5 @@
 /* Unit tests for the refresh-rate policy; no Wayland or D-Bus needed. */
-#include "../src/policy.h"
+#include "../daemon/policy.h"
 #include <stdio.h>
 #include <stdlib.h>
 

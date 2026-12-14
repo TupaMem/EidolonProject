@@ -11,14 +11,14 @@ url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
 license=(unknown)
 depends=(wayland systemd-libs)
 makedepends=(gcc meson ninja pkgconf wayland-protocols wlr-protocols)
-# The sources are this directory itself (meson.build, src/, tests/), built in
-# CI from the project's checkout; makepkg's source=() would flatten src/.
+# The sources are this directory itself (meson.build, daemon/, tests/), built in
+# CI from the project's checkout. Not src/: makepkg uses and wipes src/ and pkg/.
 options=(!debug)
 
 prepare() {
     mkdir -p tree
     cp -r "$startdir"/meson.build "$startdir"/meson_options.txt "$startdir"/op13-refreshd.service \
-        "$startdir"/src "$startdir"/tests tree/
+        "$startdir"/daemon "$startdir"/tests tree/
 }
 
 build() {
