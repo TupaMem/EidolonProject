@@ -196,9 +196,13 @@ def satisfied(sym: str, defined: set[str]) -> bool:
     return bool(ver) and f"{base}@*" in defined
 
 
+APEX_NOTES: list[str] = []
+
+
 def unpack_apexes(sysdir: Path, scratch: Path) -> list[Path]:
     """Unpack system/apex/*.apex and *.capex payloads; return their lib64 folders."""
     out: list[Path] = []
+    APEX_NOTES.clear()
     for apex in sorted(list(sysdir.glob("apex/*.apex")) + list(sysdir.glob("apex/*.capex"))):
         dest = scratch / "apex" / apex.stem
         try:
@@ -208,17 +212,21 @@ def unpack_apexes(sysdir: Path, scratch: Path) -> list[Path]:
                     inner.write_bytes(z.read("original_apex"))
                     z = zipfile.ZipFile(inner)
                 if "apex_payload.img" not in z.namelist():
+                    APEX_NOTES.append(f"{apex.name}: no payload")
                     continue
                 payload = scratch / f"{apex.stem}.payload"
                 payload.write_bytes(z.read("apex_payload.img"))
         except zipfile.BadZipFile:
+            APEX_NOTES.append(f"{apex.name}: not a zip")
             continue
         try:
             unpack(payload, dest, scratch)
         except (SystemExit, subprocess.CalledProcessError):
+            APEX_NOTES.append(f"{apex.name}: payload not unpacked")
             continue
         finally:
             payload.unlink(missing_ok=True)
+        APEX_NOTES.append(f"{apex.name}: unpacked")
         for sub in ("lib64", "lib64/bionic"):
             if (dest / sub).is_dir():
                 out.append(dest / sub)
@@ -299,6 +307,7 @@ def abi_check(sysdir: Path, vendor_trees: list[Path], scratch: Path) -> tuple[li
     for sym in sorted(missing_syms):
         who = sorted(missing_syms[sym])
         lines.append(f"FAIL symbol {sym} undefined (used by {len(who)}: {', '.join(who[:5])})")
+    lines.append(f"apex: {len(APEX_NOTES)} in system/apex: " + "; ".join(APEX_NOTES))
     if unbound:
         lines.append(f"note {len(unbound)} unversioned symbols not found in the libraries a file names "
                      f"(they may come from the program that loads it): {', '.join(sorted(unbound)[:10])}")

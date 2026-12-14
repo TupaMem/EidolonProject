@@ -29,6 +29,8 @@ jobs:
 
       - name: Install dependencies
         run: |
+          # The runner's Microsoft package source is not needed and sometimes refuses requests.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             arch-install-scripts qemu-user-static binfmt-support libarchive-tools erofs-utils \
