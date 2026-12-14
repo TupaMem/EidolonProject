@@ -116,3 +116,59 @@ class LpToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import sys  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "ci/boot"))
+import ramdisk  # noqa: E402
+
+
+class RamdiskTests(unittest.TestCase):
+    def test_swap_keeps_everything_else(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            src = ramdisk.write([
+                {"name": "lib", "mode": 0o040755, "data": b""},
+                {"name": "lib/modules/a.ko", "mode": 0o100644, "data": b"old-a"},
+                {"name": "lib/modules/modules.load", "mode": 0o100644, "data": b"a.ko\n"},
+                {"name": "first_stage_ramdisk/fstab.qcom", "mode": 0o100640, "data": b"fstab"},
+            ])
+            (t / "in.cpio").write_bytes(src)
+            (t / "mods/extra").mkdir(parents=True)
+            (t / "mods/extra/a.ko").write_bytes(b"new-a")
+            self.assertEqual(ramdisk.swap_modules(t / "in.cpio", t / "out.cpio", t / "mods"), 1)
+            out = {e["name"]: e for e in ramdisk.read((t / "out.cpio").read_bytes())}
+            self.assertEqual(out["lib/modules/a.ko"]["data"], b"new-a")
+            self.assertEqual(out["lib/modules/modules.load"]["data"], b"a.ko\n")
+            self.assertEqual(out["first_stage_ramdisk/fstab.qcom"]["mode"], 0o100640)
+
+    def test_swap_refuses_missing_module(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            (t / "in.cpio").write_bytes(ramdisk.write([{"name": "lib/modules/b.ko", "mode": 0o100644, "data": b"x"}]))
+            (t / "mods").mkdir()
+            with self.assertRaises(ValueError):
+                ramdisk.swap_modules(t / "in.cpio", t / "out.cpio", t / "mods")
+
+    def test_cpio_tool_reads_our_archive(self):
+        if not shutil.which("cpio"):
+            self.skipTest("no cpio")
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            (t / "f").write_text("hello")
+            (t / "spec").write_text(f"dir bin 0755\nfile init {t / 'f'} 0755\nlink bin/sh busybox\n")
+            ramdisk.pack(t / "a.cpio", t / "spec")
+            r = subprocess.run(["cpio", "-it"], input=(t / "a.cpio").read_bytes(), capture_output=True)
+            self.assertEqual(r.stdout.decode().split(), ["bin", "init", "bin/sh"])
+
+    def test_workflow_never_uploads_vendor_boot(self):
+        wf = (ROOT / ".github/workflows/boot-images.yml").read_text()
+        keep = wf.split("Keep only our own images")[1].split("Upload")[0]
+        self.assertNotIn("vendor_boot.img", keep.replace("# vendor_boot", ""))
+        self.assertIn("upload/", wf.split("upload-artifact")[1])
+
+    def test_init_never_formats(self):
+        text = (ROOT / "ci/boot/init").read_text()
+        for word in ("mkfs", "mke2fs", "rm -rf", "dd ", "format"):
+            self.assertNotIn(word, text.replace("formats or deletes", ""))
