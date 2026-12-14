@@ -28,7 +28,7 @@ prepare() {
 
 build() {
     cd "$srcdir/sensorfw"
-    qmake6 PC_VERSION=$pkgver
+    qmake6 MAKE_DOCS=no PC_VERSION=$pkgver
     make
     # The hybris build links against the main build's libraries, which
     # Sailfish OS takes from the installed package; here they come from the
@@ -36,7 +36,7 @@ build() {
     cd "$srcdir/sensorfw-hybris"
     cp -P "$srcdir"/sensorfw/datatypes/libsensordatatypes-qt6.so* datatypes/
     cp -P "$srcdir"/sensorfw/core/libsensorfw-qt6.so* core/
-    qmake6 CONFIG+=hybris CONFIG+=binder PC_VERSION=$pkgver \
+    qmake6 CONFIG+=hybris CONFIG+=binder MAKE_DOCS=no PC_VERSION=$pkgver \
         "QMAKE_LFLAGS+=-Wl,-rpath-link,$srcdir/sensorfw-hybris/datatypes -Wl,-rpath-link,$srcdir/sensorfw-hybris/core"
     make
     # The binder backend is the reason for this package; refuse a build without it.
