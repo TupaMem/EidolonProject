@@ -1,0 +1,86 @@
+#!/bin/sh
+# Binder devices for Waydroid on the OnePlus 13.
+# NOT TESTED ON A PHONE YET.
+#
+# Waydroid's container needs a binder context of its own, apart from the
+# Halium container's. A fresh binderfs instance gives one: the kernel makes
+# binder, hwbinder and vndbinder in every new instance
+# (CONFIG_ANDROID_BINDER_DEVICES), and they are linked as /dev/anbox-binder,
+# /dev/anbox-hwbinder and /dev/anbox-vndbinder, the names Waydroid's tools
+# pick for a Halium vendor.
+#
+# Waydroid's Android 16 system (android_vendor_waydroid dev/lineage-23.2)
+# also asks the Halium host's servicemanager for the services listed in its
+# hostaidls.conf (graphics allocator, camera provider, Codec2 stores),
+# through /dev/host_binder. Waydroid's tools bind the host's /dev/hwbinder as
+# host_hwbinder, but not /dev/binder yet, so an LXC snippet adds that mount;
+# "link" adds an include of it to Waydroid's LXC config, which `waydroid
+# init` rewrites, and "unlink" takes it out again.
+#
+#   op13-waydroid-binder link     needs the Halium container's /dev/binder
+#   op13-waydroid-binder unlink   remove only what "link" made
+set -eu
+
+DEV="${OP13_DEV:-/dev}"
+FS="${OP13_WAYDROID_BINDERFS:-$DEV/op13-waydroid-binderfs}"
+LXCCFG="${OP13_WAYDROID_LXC_CONFIG:-/var/lib/waydroid/lxc/waydroid/config}"
+SNIPPET="${OP13_WAYDROID_SNIPPET:-/usr/lib/op13/waydroid-host-binder.conf}"
+MOUNTPOINT="${OP13_MOUNTPOINT:-mountpoint}"
+MOUNT="${OP13_MOUNT:-mount}"
+UMOUNT="${OP13_UMOUNT:-umount}"
+NODES="binder hwbinder vndbinder"
+INCLUDE="lxc.include = $SNIPPET"
+
+die() { echo "op13-waydroid-binder: $*" >&2; exit 1; }
+say() { echo "op13-waydroid-binder: $*"; }
+
+ours() {  # LINK: true if LINK points into our binderfs
+    case "$(readlink "$1" 2>/dev/null || true)" in "$FS"/*) return 0 ;; esac
+    return 1
+}
+
+link() {
+    [ -e "$DEV/binder" ] || die "$DEV/binder is missing: start op13-android first"
+    mkdir -p "$FS"
+    if ! "$MOUNTPOINT" -q "$FS"; then
+        "$MOUNT" -t binder binder "$FS" || die "cannot mount a binderfs on $FS"
+    fi
+    for n in $NODES; do
+        [ -e "$FS/$n" ] || die "$FS has no $n (kernel CONFIG_ANDROID_BINDER_DEVICES)"
+        l="$DEV/anbox-$n"
+        if [ -e "$l" ] || [ -L "$l" ]; then
+            [ -L "$l" ] && ours "$l" || die "$l exists and is not our link; not replacing it"
+        fi
+        ln -sfn "$FS/$n" "$l"
+    done
+    if [ -f "$LXCCFG" ]; then
+        if ! grep -qxF "$INCLUDE" "$LXCCFG"; then
+            printf '%s\n' "$INCLUDE" >> "$LXCCFG"
+            say "added the host_binder mount to $LXCCFG"
+        fi
+    else
+        say "Waydroid is not initialised ($LXCCFG missing); after \`waydroid init\`, restart op13-waydroid-binder"
+    fi
+    say "Waydroid binder nodes ready in $FS"
+}
+
+unlink() {
+    for n in $NODES; do
+        l="$DEV/anbox-$n"
+        if [ -L "$l" ] && ours "$l"; then rm -f "$l"; fi
+    done
+    if [ -f "$LXCCFG" ] && grep -qxF "$INCLUDE" "$LXCCFG"; then
+        grep -vxF "$INCLUDE" "$LXCCFG" > "$LXCCFG.op13" || true
+        cat "$LXCCFG.op13" > "$LXCCFG"
+        rm -f "$LXCCFG.op13"
+    fi
+    if "$MOUNTPOINT" -q "$FS"; then
+        "$UMOUNT" "$FS" || say "$FS is still in use; left mounted"
+    fi
+}
+
+case "${1:-}" in
+    link) link ;;
+    unlink) unlink ;;
+    *) die "usage: op13-waydroid-binder link|unlink" ;;
+esac

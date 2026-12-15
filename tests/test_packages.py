@@ -235,6 +235,93 @@ class AndroidBinderLinkTests(unittest.TestCase):
             self.assertTrue((t / "host/system").is_dir())
 
 
+class WaydroidBinderTests(unittest.TestCase):
+    """op13-waydroid: its own binderfs plus the host_binder mount (fakes only)."""
+    SCRIPT = ROOT / "packages/op13-waydroid/op13-waydroid-binder"
+
+    def run_script(self, t, *args):
+        env = dict(os.environ, OP13_DEV=str(t / "dev"), OP13_WAYDROID_BINDERFS=str(t / "wfs"),
+                   OP13_WAYDROID_LXC_CONFIG=str(t / "lxc/config"),
+                   OP13_WAYDROID_SNIPPET="/usr/lib/op13/waydroid-host-binder.conf",
+                   OP13_MOUNTPOINT=str(t / "bin/mountpoint"), OP13_MOUNT=str(t / "bin/mount"),
+                   OP13_UMOUNT=str(t / "bin/umount"))
+        return subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
+
+    def setup_tree(self, t, nodes=("binder", "hwbinder", "vndbinder")):
+        (t / "dev").mkdir()
+        (t / "dev/binder").touch()  # on the phone, a link into the Halium container
+        (t / "lxc").mkdir()
+        (t / "lxc/config").write_text("lxc.rootfs.path = /var/lib/waydroid/rootfs\n")
+        b = t / "bin"
+        b.mkdir()
+        mounted = t / "mounted"
+        made = " ".join(f'"$4/{n}"' for n in nodes)
+        scripts = {
+            "mountpoint": f'[ -e "{mounted}" ]',
+            "mount": f'[ "$1 $2 $3" = "-t binder binder" ] || exit 2\ntouch {made} "{mounted}"',
+            "umount": f'rm -f "{mounted}"; echo "umount $1" >> "{t}/log"',
+        }
+        for n, body in scripts.items():
+            (b / n).write_text("#!/bin/sh\n" + body + "\n")
+            (b / n).chmod(0o755)
+
+    def test_link_then_unlink(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            self.setup_tree(t)
+            for _ in range(2):  # a second link changes nothing
+                r = self.run_script(t, "link")
+                self.assertEqual(r.returncode, 0, r.stderr)
+            for n in ("binder", "hwbinder", "vndbinder"):
+                self.assertEqual(os.readlink(t / f"dev/anbox-{n}"), str(t / "wfs" / n))
+            cfg = (t / "lxc/config").read_text().splitlines()
+            self.assertEqual(cfg.count("lxc.include = /usr/lib/op13/waydroid-host-binder.conf"), 1)
+            r = self.run_script(t, "unlink")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(os.listdir(t / "dev"), ["binder"])
+            self.assertEqual((t / "lxc/config").read_text(), "lxc.rootfs.path = /var/lib/waydroid/rootfs\n")
+            self.assertIn("umount", (t / "log").read_text())
+
+    def test_needs_the_halium_binder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            self.setup_tree(t)
+            (t / "dev/binder").unlink()
+            r = self.run_script(t, "link")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("start op13-android first", r.stderr)
+
+    def test_missing_node_and_foreign_link_stop(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            self.setup_tree(t, nodes=("binder", "hwbinder"))
+            r = self.run_script(t, "link")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("has no vndbinder", r.stderr)
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            self.setup_tree(t)
+            (t / "dev/anbox-binder").touch()
+            r = self.run_script(t, "link")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("not our link", r.stderr)
+            self.assertTrue((t / "dev/anbox-binder").is_file())
+
+    def test_without_waydroid_init(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            self.setup_tree(t)
+            (t / "lxc/config").unlink()
+            r = self.run_script(t, "link")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("not initialised", r.stdout)
+            self.assertFalse((t / "lxc/config").exists())
+
+    def test_snippet_mounts_the_host_binder(self):
+        text = (ROOT / "packages/op13-waydroid/waydroid-host-binder.conf").read_text()
+        self.assertIn("lxc.mount.entry = /dev/binder dev/host_binder none bind,create=file,optional 0 0", text)
+
+
 class RefreshPolicyTests(unittest.TestCase):
     def test_policy_unit_tests(self):
         import shutil

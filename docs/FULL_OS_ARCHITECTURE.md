@@ -167,6 +167,7 @@ passed, with `op13-load-modules` skipped as intended under the VM kernel.
 | `op13-lp` | Read-only reader for `super`'s partition table (same source as the early-boot init) | Built in CI |
 | `op13-android` | The Android container: maps the slot's `system` (GSI), `vendor`, `odm`, `vendor_dlkm`, `system_dlkm` and `op13_extra` read-only with dm-linear, adds `op13_extra/apex` (the tethering APEX) to `/system/apex` with a read-only overlay, runs the GSI with LXC, links `/dev/binder`, `/dev/hwbinder` and `/dev/vndbinder` into the container's own binderfs | **Not enabled**: first thing to try on the phone |
 | `op13-refreshd` | Refresh-rate daemon (below) | User service, not enabled |
+| `op13-waydroid` | Binder devices for Waydroid: its own binderfs as `/dev/anbox-*`, and the Halium container's `/dev/binder` mounted as the Waydroid container's `/dev/host_binder` (below) | **Not enabled**: Waydroid has no Android 16 images yet |
 
 GSI layout as the container sees it (GSI run 49198061618): `/init` links
 to `/system/bin/init`; `/vendor`, `/odm`, `/vendor_dlkm`, `/system_dlkm`,
@@ -376,6 +377,19 @@ neither a free CI runner nor the owner's PC can do. Our part is the host
 side: give the Waydroid container the Halium container's binder as
 `/dev/host_binder`, its own `/dev/binder` and `/dev/hwbinder`, and a
 Wayland compositor that imports the buffers (wlroots with `android_wlegl`).
+
+Waydroid image lists (survey run 49450562618, 2026-12-15): system images
+are still LineageOS 20 (Android 13), Halium vendor images stop at
+`HALIUM_13`, and `HALIUM_14` to `HALIUM_17` do not exist. The package
+`op13-waydroid` prepares the host side meanwhile. `op13-waydroid-binder
+link` mounts a fresh binderfs (a binder context apart from the Halium
+container's), links its nodes as `/dev/anbox-binder`, `anbox-hwbinder` and
+`anbox-vndbinder`, the names Waydroid's tools pick for a Halium vendor, and
+adds an `lxc.include` of `waydroid-host-binder.conf` to Waydroid's LXC
+config. That snippet binds the host's `/dev/binder` (the Halium
+container's, through `op13-android-binder`) as `/dev/host_binder`, which
+Waydroid's tools (main, 2026-11-16) do not do yet; they already bind
+`/dev/hwbinder` as `host_hwbinder`.
 
 ## Decisions only the owner can make
 

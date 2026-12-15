@@ -1,0 +1,17 @@
+[Unit]
+Description=Binder devices for Waydroid (own context plus the Halium host's binder)
+Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+# NOT TESTED ON A PHONE YET.
+Requires=op13-android.service
+After=op13-android.service
+Before=waydroid-container.service
+ConditionPathExists=/dev/disk/by-partlabel/super
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/op13/op13-waydroid-binder link
+ExecStop=/usr/lib/op13/op13-waydroid-binder unlink
+
+[Install]
+WantedBy=multi-user.target
