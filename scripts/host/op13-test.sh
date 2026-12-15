@@ -6,6 +6,7 @@
 #   bash scripts/host/op13-test.sh state                   what the phone is on USB right now
 #   bash scripts/host/op13-test.sh watch [SECONDS]         log every USB change and read the serial port (default: until Ctrl-C)
 #   bash scripts/host/op13-test.sh boot IMAGE [SECONDS]    fastboot boot IMAGE (never flash), then watch (default 1000 s)
+#   While USB shows nothing, a live "nothing for N s" line counts up in the terminal.
 #   bash scripts/host/op13-test.sh probes DIR              the probe images in order, then the shell image, one log
 #   bash scripts/host/op13-test.sh logs [DIR]              collect logs from the phone (collect_logs.sh)
 #   bash scripts/host/op13-test.sh backup DIR              back up partitions (backup_partitions.sh, read-only)
@@ -53,7 +54,10 @@ usb_state() {
 # serial port that appears into the log. SECONDS=0: until Ctrl-C.
 watch_usb() {
     local limit="$1" log="$2" start now last="" cur tty readers="" readers_ttys=""
-    start="$(date +%s)"
+    local since live=0 shown=-1
+    # A live "nothing for N s" counter on one terminal line; not in the log.
+    [ -t 2 ] && live=1
+    start="$(date +%s)"; since="$start"
     say "watching USB, log: $log (Ctrl-C to stop)"
     echo "== watch started $(date -u +%FT%TZ)" >> "$log"
     # ${readers:-}: the RETURN trap stays set after this function returns and
@@ -63,13 +67,23 @@ watch_usb() {
         now="$(date +%s)"
         cur="$(usb_state)"
         if [ "$cur" != "$last" ]; then
-            echo "+$((now - start))s usb: ${cur:-nothing}" | tee -a "$log" >&2
-            last="$cur"
+            [ "$live" = 1 ] && [ "$shown" -ge 0 ] && printf '\r\033[K' >&2
+            shown=-1
+            if [ -z "$last" ] && [ "$now" -gt "$since" ]; then
+                echo "+$((now - start))s usb: ${cur:-nothing} (after $((now - since))s of nothing)" | tee -a "$log" >&2
+            else
+                echo "+$((now - start))s usb: ${cur:-nothing}" | tee -a "$log" >&2
+            fi
+            last="$cur"; since="$now"
+        elif [ -z "$cur" ] && [ "$live" = 1 ] && [ "$((now - since))" != "$shown" ]; then
+            shown=$((now - since))
+            printf '\r\033[K  nothing for %ss (+%ss)' "$shown" "$((now - start))" >&2
         fi
         for tty in $TTYGLOB; do
             [ -e "$tty" ] || continue
             case " $readers_ttys " in *" $tty "*) continue ;; esac
             readers_ttys="$readers_ttys $tty"
+            if [ "$live" = 1 ] && [ "$shown" -ge 0 ]; then printf '\r\033[K' >&2; shown=-1; fi
             echo "+$((now - start))s serial port $tty appeared; copying it into the log" | tee -a "$log" >&2
             if [ -r "$tty" ]; then
                 ( stty -F "$tty" raw -echo 115200 2>/dev/null || true; cat "$tty" | sed "s|^|[$tty] |" >> "$log" ) &
@@ -79,6 +93,7 @@ watch_usb() {
             readers="$readers $!"
         done
         if [ "$limit" -gt 0 ] && [ $((now - start)) -ge "$limit" ]; then
+            if [ "$live" = 1 ] && [ "$shown" -ge 0 ]; then printf '\r\033[K' >&2; shown=-1; fi
             echo "+$((now - start))s watch ended, last usb: ${cur:-nothing}" | tee -a "$log" >&2
             break
         fi

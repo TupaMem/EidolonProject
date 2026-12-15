@@ -46,6 +46,29 @@ class Op13TestScriptTests(unittest.TestCase):
         self.assertIn("usb: android", log)
         self.assertIn("serial port", log)
 
+    def test_watch_says_how_long_nothing_lasted(self):
+        import shutil
+        import threading
+        import time
+        self.dev("1-1", "18d1", "d00d")
+
+        def phone():
+            time.sleep(1.2)
+            shutil.rmtree(self.usb / "1-1")
+            time.sleep(2.5)
+            self.dev("1-2", "22d9", "2765")
+
+        th = threading.Thread(target=phone)
+        th.start()
+        r = self.run_it("watch", "6")
+        th.join()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = next((self.t / "logs").glob("watch-*.log")).read_text()
+        self.assertIn("usb: nothing", log)
+        self.assertRegex(log, r"usb: android \(after [23]s of nothing\)")
+        # No terminal here, so no live counter in the output or the log.
+        self.assertNotIn("nothing for", r.stderr + log)
+
     def test_fetch_refuses_a_folder_in_use(self):
         d = self.t / "dl"
         d.mkdir()
