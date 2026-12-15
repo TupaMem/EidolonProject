@@ -9,6 +9,26 @@
 (platform-tools), `gh` (GitHub CLI, вход в свой аккаунт), `picocom`,
 `ssh`, `python3`. Команды ниже запускаются из корня этого репозитория.
 
+## Общий скрипт: scripts/host/op13-test.sh
+
+Один скрипт на ПК для всех шагов ниже. Логи пишутся в `./op13-test-logs/`.
+
+```bash
+S=scripts/host/op13-test.sh
+bash $S fetch 49447586029 ~/op13-live-8   # скачать артефакты сборки в новую папку и проверить суммы
+bash $S state                             # что телефон сейчас на USB: fastboot, android, recovery-adb, live-usb
+bash $S watch                             # следить за USB и читать /dev/ttyACM* в лог, до Ctrl-C
+bash $S boot ОБРАЗ.img                    # fastboot boot (не flash) и 3 минуты наблюдения
+bash $S probes ~/op13-live-8              # пробные образы по очереди, затем обычный, всё в один лог
+bash $S logs                              # собрать логи с телефона (collect_logs.sh)
+bash $S backup ~/op13-backup              # резервная копия разделов
+bash $S install ./op13-pkg ~/op13-backup/MANIFEST.txt --dry-run   # установщик, вывод сохраняется
+```
+
+В логе видно время каждого перехода: когда телефон ушёл из fastboot, что
+появилось потом и через сколько секунд, и всё, что пришло с
+последовательного порта.
+
 ## Шаг 1. Режим в RAM (ничего не прошивается)
 
 Загружается только через `fastboot boot`: ни один раздел не пишется,

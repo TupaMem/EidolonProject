@@ -1,0 +1,64 @@
+"""scripts/host/op13-test.sh with a fake USB sysfs and fake tools (no phone)."""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/host/op13-test.sh"
+
+
+class Op13TestScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.usb = self.t / "usb"
+        self.usb.mkdir()
+
+    def dev(self, name, vid, pid):
+        d = self.usb / name
+        d.mkdir()
+        (d / "idVendor").write_text(vid + "\n")
+        (d / "idProduct").write_text(pid + "\n")
+
+    def run_it(self, *args, **env):
+        e = dict(os.environ, OP13_USB_SYSFS=str(self.usb), OP13_TTY_GLOB=str(self.t / "ttyACM*"),
+                 OP13_LOGDIR=str(self.t / "logs"), **env)
+        return subprocess.run(["bash", str(SCRIPT), *args], env=e, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=60)
+
+    def test_state_names_the_phone_modes(self):
+        self.dev("1-1", "18d1", "d00d")
+        self.dev("1-2", "1d6b", "0104")
+        self.dev("1-3", "1d6b", "0002")  # a root hub is not the phone
+        r = self.run_it("state")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(r.stdout.split()), ["fastboot", "live-usb"])
+
+    def test_watch_logs_changes_and_serial_port(self):
+        self.dev("1-1", "22d9", "2765")
+        (self.t / "ttyACM0").write_text("op13-live: hello\n")
+        r = self.run_it("watch", "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = next((self.t / "logs").glob("watch-*.log")).read_text()
+        self.assertIn("usb: android", log)
+        self.assertIn("serial port", log)
+
+    def test_fetch_refuses_a_folder_in_use(self):
+        d = self.t / "dl"
+        d.mkdir()
+        (d / "BUILD_INFO.txt").write_text("x")
+        r = self.run_it("fetch", "123", str(d), OP13_GH="false")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not empty", r.stderr)
+
+    def test_unknown_command_shows_usage(self):
+        r = self.run_it("nope")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("op13-test.sh fetch", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
