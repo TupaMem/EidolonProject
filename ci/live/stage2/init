@@ -115,6 +115,39 @@ guard_block_devices() {
     return $found
 }
 
+# Retry passes per list; 0 means until a pass loads nothing new.
+LOAD_PASSES=0
+# Debug (build 17): build 16 reset the phone about 41 s in, while loading the
+# 132 modules that the single-retry loader never reached (it stopped at
+# secure_buffer). They are loaded here one at a time after the lists, each
+# 2 s after the previous one's 3 s pause, in an order where each comes after
+# what it needs. If one of them resets the phone, Android comes back about
+# 57 + 5 x (place - 1) + 2..5 s after fastboot boot: place = floor((s - 57) / 5) + 1.
+SLOW_MODULES="pinctrl-msm pinctrl-tuna pinctrl-kera pinctrl-sun mdt_loader qcom_ice
+    secure_buffer qcom_iommu_util cqhci gunyah_loader gh_tlmm_vm_mem_access
+    hvc_gunyah qcom_iommu_debug gh_irq_lend gh_panic_notifier mem_buf_dev
+    mem_buf_msgq arm_smmu qcom_dma_heaps msm_sysstats mem_object minidump
+    qcom_logbuf_vendor_hooks qcom_logbuf_boot_log mem_buf qcom-dload-mode
+    qcom_va_minidump dmesg_dumper qcom_ipc_logging qcom-pdc qcom_aoss crm-v2
+    qcom_rpmh dcc_v2 qcom_wdt_core memory_dump_v2 dcvs_fp qcom-dcvs
+    pmic-pon-log rpmh-regulator qcom_tsens bcl_pmic5 msm_qmp gh_virt_wdt
+    icc-bcm-voter icc-rpmh qnoc-sun qnoc-kera qnoc-tuna qrtr qrtr-gunyah
+    bam_dma msm_gpi smp2p qcom_stats memlat bwmon sys_pm_vx sps_drv
+    qti-ocp-notifier msm_geni_serial spi-msm-geni q2spi-geni f_fs_ipc_log
+    i2c-msm-geni i3c-master-msm-geni qcom_glink qcom_glink_smem
+    qcom_glink_spss glink_pkt qcom-spmi-adc5-gen3 snd-usb-audio-qmi qrtr-smd
+    qrtr-tun clk-qcom clk-dummy clk-rpmh dispcc-tuna gcc-sun gcc-kera gcc-tuna
+    gpucc-tuna gpucc-kera cambistmclkcc-tuna camcc-tuna tcsrcc-tuna camcc-kera
+    camcc-sun evacc-sun gpucc-sun dispcc-sun cambistmclkcc-sun tcsrcc-sun
+    videocc-sun evacc-tuna debugcc-kera debugcc-sun debugcc-tuna videocc-tuna
+    rproc_qcom_common qcom_sysmon qcom_spss pci-msm-drv pdr_interface
+    msm_memshare qsee_ipc_irq_bridge glink_probe qti_pmic_glink altmode-glink
+    qti_battery_debug charger-ulog-glink pmic-glink-debug ucsi_qti_glink
+    oplus_chg_v2 oplus_wireless_pen leds-qti-flash qcom_q6v5 qcom_q6v5_pas
+    qti-glink-adc slim-qcom-ngd-ctrl mhi mhi_dev_uci mhi_dev_satellite
+    adsp_sleepmon wcd_usbss_i2c fsa4480-i2c dwc3-msm usb_f_qdss usb_f_gsi
+    qcom-hv-haptics coresight-tmc qrtr-mhi"
+
 is_loaded() { [ -d "/sys/module/$(echo "$1" | tr - _)" ]; }
 
 load_list() {
@@ -145,7 +178,10 @@ load_list() {
     # resolve dependencies. So retry until a pass loads nothing new; only the
     # errors of the last pass are kept.
     : > /run/op13-pass.err
+    passes=0
     while [ -s /run/op13-retry ]; do
+        [ "${LOAD_PASSES:-0}" -gt 0 ] && [ "$passes" -ge "${LOAD_PASSES:-0}" ] && break
+        passes=$((passes + 1))
         mv /run/op13-retry /run/op13-retry.prev
         : > /run/op13-retry; : > /run/op13-pass.err; progress=0
         while read -r m; do
@@ -184,9 +220,24 @@ usb_report() {
 bc_lines=0
 [ -r /proc/bootconfig ] && bc_lines="$(grep -c . /proc/bootconfig 2>/dev/null)"
 log "bootconfig from the bootloader: ${bc_lines:-0} lines"
+# First as builds up to 14 did (one retry), which never reset the phone.
+LOAD_PASSES=1
 load_list /lib/modules
 # Recovery's own extra modules (USB for adb on many Qualcomm phones).
 : > /run/op13-modules.err
+load_list /lib/modules modules.load.recovery
+LOAD_PASSES=0
+n=0
+for m in $SLOW_MODULES; do n=$((n + 1)); done
+log "loading $n more modules one at a time, 5 s apart"
+for m in $SLOW_MODULES; do
+    sleep 2
+    if ! is_loaded "$m" && ! is_blocked "$m" && [ -f "/lib/modules/$m.ko" ]; then
+        insmod "/lib/modules/$m.ko" 2>>/run/op13-modules.err || echo "failed: $m" >> /run/op13-modules.err
+    fi
+    sleep 3
+done
+# Anything else either list still has.
 load_list /lib/modules modules.load.recovery
 # Some of modules.load need modules that only the recovery list has, so give
 # modules.load one more go now. The first go's errors are stale by then.

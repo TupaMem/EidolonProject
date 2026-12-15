@@ -340,6 +340,20 @@ code = round((seconds − 102) / 15) − 1.
 The longest wait is about 14.5 minutes, so `op13-test.sh boot` now watches
 for 1000 s by default.
 
+Eighth result (2026-12-15, build 49480433156): Android back at 57 s, before
+any timing code, with a PS_HOLD hard reset in the PMIC log: something reset
+the phone about 41 s in, once the fixed loader reached modules it never
+loaded before. A model of the loader (module lists plus each module's
+`depends=`) reproduces build 14's code 35 exactly and says those are 132
+modules, from `pinctrl-msm` to `dwc3-msm`. Debug build 17 first loads the
+lists as builds up to 14 did, then those 132 one at a time, 5 s apart
+(`SLOW_MODULES` in stage 2), then the rest. If one of them resets the phone,
+Android comes back at about 57 + 5 × (place − 1) + 2 to 5 s, so
+place = floor((seconds − 57) / 5) + 1 in `SLOW_MODULES`, give or take one.
+If none does, the run takes 660 s longer and the USB code reads as
+code = round((seconds − 762) / 15) − 1; watch with
+`op13-test.sh boot IMAGE 1800`.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
