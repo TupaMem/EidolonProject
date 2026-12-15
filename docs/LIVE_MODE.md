@@ -214,6 +214,19 @@ the phone did not restart on its own. That rules out the 60 s restart of a
 stage 1 stop, so the stop is in the stage 1 kernel before its init, in the
 kexec into the LineageOS kernel, or in stage 2 without USB.
 
+Second result (2026-12-15): all three probes restarted on time, so stage 1,
+the kexec into the LineageOS kernel and the first-stage modules work. Every
+restart went to Android, not recovery: this kernel has no reboot-mode
+handler for "recovery" at that point. The shell image found no USB device
+controller and restarted after its wait. Stage 2 now also loads
+`modules.load.recovery` (recovery's own extra modules, which give it adb
+over USB), asks every USB role switch for device mode while it waits, and
+writes a report (controllers, roles, Type-C ports, platform drivers,
+remote processors, deferred devices, module errors) to the kernel log
+before the restart. Holding Volume down during that restart opens the
+bootloader without Android in between, and recovery then shows the report
+under `/sys/fs/pstore`.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

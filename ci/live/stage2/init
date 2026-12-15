@@ -113,11 +113,13 @@ guard_block_devices() {
     return $found
 }
 
+is_loaded() { [ -d "/sys/module/$(echo "$1" | tr - _)" ]; }
+
 load_list() {
-    # $1: directory with .ko files and modules.load
-    dir="$1"
-    [ -r "$dir/modules.load" ] || return 0
-    ok=0; bad=0; skipped=0
+    # $1: directory with .ko files, $2: list file in it (default modules.load)
+    dir="$1"; list="${2:-modules.load}"
+    [ -r "$dir/$list" ] || return 0
+    ok=0; bad=0; skipped=0; had=0
     : > /run/op13-retry
     while read -r m; do
         m="${m##*/}"
@@ -126,13 +128,16 @@ load_list() {
         if is_blocked "$name"; then
             skipped=$((skipped + 1)); continue
         fi
+        if is_loaded "$name"; then
+            had=$((had + 1)); continue
+        fi
         [ -f "$dir/$m" ] || { bad=$((bad + 1)); continue; }
         if insmod "$dir/$m" 2>>/run/op13-modules.err; then
             ok=$((ok + 1))
         else
             echo "$m" >> /run/op13-retry
         fi
-    done < "$dir/modules.load"
+    done < "$dir/$list"
     # One more pass for modules listed before something they depend on.
     while read -r m; do
         if insmod "$dir/$m" 2>>/run/op13-modules.err; then
@@ -141,22 +146,50 @@ load_list() {
             bad=$((bad + 1)); echo "failed: $dir/$m" >> /run/op13-modules.err
         fi
     done < /run/op13-retry
-    log "modules from $dir: $ok loaded, $bad failed, $skipped blocked"
+    log "modules from $dir/$list: $ok loaded, $bad failed, $skipped blocked, $had already in"
+}
+
+# Everything worth knowing when the USB link does not come up, written to the
+# kernel log so that it survives a warm restart in /sys/fs/pstore.
+usb_report() {
+    log "report: UDCs: $(ls /sys/class/udc 2>/dev/null | tr '\n' ' ')"
+    log "report: usb_role: $(for r in /sys/class/usb_role/*; do [ -e "$r/role" ] && printf '%s=%s ' "${r##*/}" "$(cat "$r/role")"; done)"
+    log "report: typec: $(ls /sys/class/typec 2>/dev/null | tr '\n' ' ')"
+    log "report: usb drivers: $(ls /sys/bus/platform/drivers 2>/dev/null | grep -iE 'dwc|usb|phy|glink|ucsi|pmic|role' | tr '\n' ' ')"
+    log "report: remoteprocs: $(for r in /sys/class/remoteproc/*; do [ -e "$r/state" ] && printf '%s:%s ' "$(cat "$r/name" 2>/dev/null)" "$(cat "$r/state")"; done)"
+    mkdir -p /sys/kernel/debug
+    mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
+    if [ -r /sys/kernel/debug/devices_deferred ]; then
+        head -n 60 /sys/kernel/debug/devices_deferred | while read -r l; do log "report: deferred: $l"; done
+    fi
+    grep -v '^$' /run/op13-modules.err 2>/dev/null | head -n 60 | while read -r l; do log "report: module: $l"; done
 }
 
 bc_lines=0
 [ -r /proc/bootconfig ] && bc_lines="$(grep -c . /proc/bootconfig 2>/dev/null)"
 log "bootconfig from the bootloader: ${bc_lines:-0} lines"
 load_list /lib/modules
+# Recovery's own extra modules (USB for adb on many Qualcomm phones).
+load_list /lib/modules modules.load.recovery
 guard_block_devices || stop_here "a block device appeared after the first-stage modules"
 
 [ "$PROBE" = modules ] && probe_restart "first-stage modules loaded"
 
 # --- USB link to the PC: NCM network + ACM serial shell ---------------------
 G=/sys/kernel/config/usb_gadget/op13
+# Without Android the charger firmware may never report the cable's role:
+# ask every role switch for device mode while waiting for the controller.
+force_device_role() {
+    for r in /sys/class/usb_role/*/role; do
+        [ -w "$r" ] || continue
+        [ "$(cat "$r" 2>/dev/null)" = device ] && continue
+        echo device > "$r" 2>/dev/null && log "usb role ${r%/role} set to device"
+    done
+}
 UDC=""
 i=0
-while [ $i -lt 30 ]; do
+while [ $i -lt 45 ]; do
+    force_device_role
     UDC="$(ls /sys/class/udc 2>/dev/null | head -n 1)"
     [ -n "$UDC" ] && break
     sleep 1; i=$((i + 1))
@@ -178,10 +211,11 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
     log "USB gadget on $UDC, network interface ${IFACE:-none}"
 else
     log "no USB device controller came up"
+    usb_report
     # Nobody can reach a phone without USB: restart into recovery, where the
     # next kernel shows this boot's log under /sys/fs/pstore.
     if ! has_flag op13.qemu; then
-        log "restarting into recovery in 60 s (this log is in /sys/fs/pstore there)"
+        log "restarting in 60 s; hold Volume down for the bootloader, then Recovery (this log is in /sys/fs/pstore there)"
         sleep 60
         /bin/op13-reboot recovery
     fi
