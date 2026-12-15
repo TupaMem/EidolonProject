@@ -462,6 +462,36 @@ Build 24 splits the repeater step, with the same timing
 | 568 | 12 | dwc3 core (`a600000.dwc3`) missing or not bound |
 | 598 | 13 | everything bound, still no controller |
 
+Fourteenth result (2026-12-15, build 49522562718): Android back at 297 s,
+code 3: rail `ldob5` itself is not bound, so build 23's repeater was only
+waiting for its vdd3. Bound early (build 20) the rail reset the phone; bound
+last (builds 22 to 24) it reset nothing and stayed unbound, so its probe
+probably fails late. Build 25 keeps the kernel's answer to the late bind
+and splits that step; the timing is unchanged
+(code = round((seconds − 208) / 30)):
+
+| Seconds (about) | Code | Where the USB chain stops |
+| --- | --- | --- |
+| 238 | 1 | `dwc3-msm` module not loaded |
+| 268 | 2 | EUD not bound |
+| 298 | 3 | no `ldob5` device |
+| 328 | 4 | no `qcom,rpmh-regulator` driver |
+| 358 | 5 | `ldob5` waiting (deferred-probe list) |
+| 388 | 6 | `ldob5` bind: No such device |
+| 418 | 7 | `ldob5` bind: Invalid argument |
+| 448 | 8 | `ldob5` bind: timed out |
+| 478 | 9 | `ldob5` unbound, any other answer |
+| 508 | 10 | rail `ldob15` not bound |
+| 538 | 11 | no repeater device |
+| 568 | 12 | no `eusb2-repeater` driver |
+| 598 | 13 | repeater waiting (deferred) |
+| 628 | 14 | repeater probe failed |
+| 658 | 15 | eUSB2 PHY not bound |
+| 688 | 16 | QMP PHY not bound |
+| 718 | 17 | `dwc3-msm` not bound |
+| 748 | 18 | dwc3 core missing or not bound |
+| 778 | 19 | everything bound, still no controller |
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

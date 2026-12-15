@@ -139,7 +139,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('DEBUG_BIND="rpmh-regulator"', s2)
         self.assertIn('DEBUG_SKIP_RAIL="ldob5"', s2)
         self.assertIn('DEBUG_LATE_RAIL="ldob5"', s2)
-        self.assertLess(s2.index('log "binding rail $DEBUG_LATE_RAIL'), s2.index('UDC=""'))
+        self.assertLess(s2.index('log "binding rail $DEBUG_LATE_RAIL'), s2.index('UDC=""\ni=0'))
         # No long pauses left in the module walk (builds 17 to 22 had 5 s each).
         walk = s2[s2.index("bind_one_at_a_time() {"):s2.index("# Anything else either list still has.")]
         self.assertEqual(walk.count("sleep"), 1)
@@ -313,46 +313,62 @@ class LiveScriptTests(unittest.TestCase):
         init = (LIVE / "stage2/init").read_text()
         fns = init[init.index("is_bound() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
         rep = "c42d000.qcom,spmi:qcom,pmih010x@7:eusb2-repeater@fd00"
-        # In chain order: each must be bound for the code to move past it.
-        before = ["88e0000.qcom,msm-eud", "16500000.rsc:drv@2:rpmh-regulator-ldob5",
-                  "16500000.rsc:drv@2:rpmh-regulator-ldob15"]
+        l5, l15 = "16500000.rsc:drv@2:rpmh-regulator-ldob5", "16500000.rsc:drv@2:rpmh-regulator-ldob15"
         after = ["88e3000.hsphy", "88e8000.ssphy", "a600000.ssusb", "a600000.dwc3"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            def code(module=True, bound_before=3, device=True, driver=True,
-                     deferred=False, rep_bound=False, bound_after=0) -> str:
+            def code(module=True, eud=True, l5dev=True, rpmh=True, l5_bound=True, err="",
+                     deferred="", l15_bound=True, device=True, driver=True, rep_bound=False,
+                     bound_after=0) -> str:
                 for d in list(root.iterdir()):
-                    shutil.rmtree(d)
-                mods, devs, drvs, dbg = (root / n for n in ("module", "devices", "drivers", "debug"))
-                for d in (mods, devs, drvs, dbg):
+                    shutil.rmtree(d) if d.is_dir() else d.unlink()
+                mods, devs, drvs, dbg, run = (root / n for n in ("module", "devices", "drivers", "debug", "run"))
+                for d in (mods, devs, drvs, dbg, run):
                     d.mkdir()
                 if module:
                     (mods / "dwc3_msm").mkdir()
-                for i, n in enumerate(before + after):
-                    (devs / n).mkdir()
-                    if (i < bound_before) if i < 3 else (i - 3 < bound_after):
-                        (devs / n / "driver").mkdir()
+                def dev(name, bound):
+                    (devs / name).mkdir()
+                    if bound:
+                        (devs / name / "driver").mkdir()
+                dev("88e0000.qcom,msm-eud", eud)
+                if l5dev:
+                    dev(l5, l5_bound)
+                dev(l15, l15_bound)
+                for i, n in enumerate(after):
+                    dev(n, i < bound_after)
                 if device:
-                    (devs / rep).mkdir()
-                    if rep_bound:
-                        (devs / rep / "driver").mkdir()
+                    dev(rep, rep_bound)
                 if driver:
                     (drvs / "eusb2-repeater").mkdir()
-                (dbg / "devices_deferred").write_text(rep + "\tvdd3\n" if deferred else "")
+                if rpmh:
+                    (drvs / "qcom,rpmh-regulator").mkdir()
+                (dbg / "devices_deferred").write_text(deferred)
+                (run / "op13-late-rail.err").write_text(err)
                 script = fns.replace("/sys/module", str(mods)).replace(
                     "/sys/bus/platform/devices", str(devs)).replace(
                     "/sys/bus/platform/drivers", str(drvs)).replace(
-                    "/sys/kernel/debug", str(dbg)) + "\nusb_code\n"
+                    "/sys/kernel/debug", str(dbg)).replace("/run", str(run)) + "\nusb_code\n"
                 return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.strip()
             self.assertEqual(code(module=False), "1")
-            for n in range(3):
-                self.assertEqual(code(bound_before=n), str(n + 2))
-            self.assertEqual(code(device=False), "5")
-            self.assertEqual(code(driver=False), "6")
-            self.assertEqual(code(deferred=True), "7")
-            self.assertEqual(code(), "8")
+            self.assertEqual(code(eud=False), "2")
+            self.assertEqual(code(l5_bound=False, l5dev=False), "3")
+            self.assertEqual(code(l5_bound=False, rpmh=False), "4")
+            self.assertEqual(code(l5_bound=False, deferred=l5 + "\n"), "5")
+            self.assertEqual(code(l5_bound=False, err="sh: write error: No such device\n"), "6")
+            self.assertEqual(code(l5_bound=False, err="sh: write error: Invalid argument\n"), "7")
+            self.assertEqual(code(l5_bound=False, err="sh: write error: Connection timed out\n"), "8")
+            self.assertEqual(code(l5_bound=False, err="sh: write error: Unknown error 517\n"), "9")
+            self.assertEqual(code(l5_bound=False), "9")
+            self.assertEqual(code(l15_bound=False), "10")
+            self.assertEqual(code(device=False), "11")
+            self.assertEqual(code(driver=False), "12")
+            self.assertEqual(code(deferred=rep + "\tvdd3\n"), "13")
+            self.assertEqual(code(), "14")
             for n in range(5):
-                self.assertEqual(code(rep_bound=True, bound_after=n), str(n + 9))
+                self.assertEqual(code(rep_bound=True, bound_after=n), str(n + 15))
+        # The late bind keeps the kernel's answer for usb_code.
+        self.assertIn('echo "$e" >> /run/op13-late-rail.err', init)
 
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
