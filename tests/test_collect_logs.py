@@ -58,6 +58,19 @@ class CollectLogsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.strip().endswith(".tar.gz"))
 
+    def test_android_without_adb_root_reads_pstore_through_su(self):
+        log = self.t / "adb.log"
+        adb = self.fake("adb", f'echo "$*" >> {log}\n'
+                        'case "$1" in devices) printf "List of devices attached\\nABC\\tdevice\\n" ;;'
+                        ' root|wait-for-device) exit 0 ;;'
+                        ' shell) case "$2" in "id -u") echo 2000 ;; "su -c \'id -u\'") echo 0 ;;'
+                        ' *) echo "out: $2" ;; esac ;; *) exit 1 ;; esac')
+        r = self.run_it(adb=adb)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("root through su", r.stderr + r.stdout)
+        calls = log.read_text()
+        self.assertIn("shell su -c 'ls -l /sys/fs/pstore/;", calls)
+
     def test_nothing_answers(self):
         r = self.run_it()
         self.assertNotEqual(r.returncode, 0)

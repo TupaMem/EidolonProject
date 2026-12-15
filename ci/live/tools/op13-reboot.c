@@ -1,7 +1,7 @@
 /*
- * op13-reboot [REASON]
+ * op13-reboot [REASON | poweroff]
  *
- * Restart the phone, passing REASON ("recovery", "bootloader") to the
+ * "poweroff" turns the phone off. Otherwise restart the phone, passing REASON ("recovery", "bootloader") to the
  * kernel's reboot-mode handler when there is one. Busybox's reboot cannot
  * pass a reason. A kernel without a handler for REASON restarts normally,
  * so the worst case is the ordinary boot. Used by the live-mode probes and
@@ -23,6 +23,12 @@ int main(int argc, char **argv)
         return 2;
     }
     sync();
+    if (strcmp(reason, "poweroff") == 0) {
+        syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2,
+                LINUX_REBOOT_CMD_POWER_OFF, NULL);
+        perror("op13-reboot: power off");
+        return 1;
+    }
     if (*reason)
         syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2,
                 LINUX_REBOOT_CMD_RESTART2, reason);

@@ -124,8 +124,22 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('"$PROBE" = stage1', s1)
         self.assertIn('[ "$PROBE" = kexec ] && probe_restart', s2)
         self.assertIn('[ "$PROBE" = modules ] && probe_restart', s2)
-        # With no USB controller, stage 2 restarts into recovery, except under QEMU.
-        self.assertIn("/bin/op13-reboot recovery", s2.split("no USB device controller came up")[1])
+        # With no USB controller, stage 2 powers off (default) or restarts, except under QEMU.
+        tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
+        self.assertIn("/bin/op13-reboot poweroff", tail)
+        self.assertIn("/bin/op13-reboot recovery", tail)
+        self.assertIn('USB_FAIL) case "$v" in poweroff|restart) USB_FAIL="$v"', s2)
+        self.assertIn("USB_FAIL=poweroff\n", s2)
+
+    def test_usb_fail_goes_into_meta(self) -> None:
+        meta = patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True)
+        self.assertIn(b"USB_FAIL=poweroff\n", meta)
+        meta = patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True, None, "restart")
+        self.assertIn(b"USB_FAIL=restart\n", meta)
+        with self.assertRaises(patcher.PatchError):
+            patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True, None, "halt; x")
+        c = (LIVE / "tools/op13-reboot.c").read_text()
+        self.assertIn("LINUX_REBOOT_CMD_POWER_OFF", c)
 
     def test_cli_refuses_to_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

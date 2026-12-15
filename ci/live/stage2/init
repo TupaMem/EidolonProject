@@ -52,6 +52,7 @@ ROOT_SHA256=""
 ROOT_URL="http://172.16.42.2:8000/op13-live-root.erofs"
 SHELL_ONLY=0
 PROBE=""
+USB_FAIL=poweroff
 if [ -r /op13/meta.env ]; then
     while IFS='=' read -r k v; do
         case "$k" in
@@ -59,6 +60,7 @@ if [ -r /op13/meta.env ]; then
             ROOT_URL) case "$v" in http://172.16.42.2:[0-9]*/*) case "$v" in *[!A-Za-z0-9:/._-]*) ;; *) ROOT_URL="$v" ;; esac ;; esac ;;
             SHELL_ONLY) [ "$v" = 1 ] && SHELL_ONLY=1 ;;
             PROBE) case "$v" in kexec|modules) PROBE="$v" ;; esac ;;
+            USB_FAIL) case "$v" in poweroff|restart) USB_FAIL="$v" ;; esac ;;
         esac
     done < /op13/meta.env
 fi
@@ -212,12 +214,21 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
 else
     log "no USB device controller came up"
     usb_report
-    # Nobody can reach a phone without USB: restart into recovery, where the
-    # next kernel shows this boot's log under /sys/fs/pstore.
+    # Nobody can reach a phone without USB. The bootloader ignores reboot
+    # reasons, so a restart boots the installed Android; Android with root
+    # can still read this boot's log under /sys/fs/pstore until it restarts
+    # again. USB_FAIL=poweroff (the default) turns the phone off instead, so
+    # that the owner chooses what boots next; a power-off loses this log.
     if ! has_flag op13.qemu; then
-        log "restarting in 60 s; hold Volume down for the bootloader, then Recovery (this log is in /sys/fs/pstore there)"
-        sleep 60
-        /bin/op13-reboot recovery
+        if [ "$USB_FAIL" = restart ]; then
+            log "restarting in 60 s; this log is in /sys/fs/pstore of the next boot"
+            sleep 60
+            /bin/op13-reboot recovery
+        else
+            log "powering off in 30 s"
+            sleep 30
+            /bin/op13-reboot poweroff
+        fi
     fi
 fi
 

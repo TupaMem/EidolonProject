@@ -227,6 +227,17 @@ before the restart. Holding Volume down during that restart opens the
 bootloader without Android in between, and recovery then shows the report
 under `/sys/fs/pstore`.
 
+Third result (2026-12-15, build 49447586029): `fastboot boot` of the shell
+image was accepted, no USB device appeared, and the phone was back in
+Android 163 s later, too fast to catch with Volume down. Stage 2 now powers
+the phone off 30 s after the USB report (`USB_FAIL=poweroff`, the default,
+`op13_live_patch.py --usb-fail`), so the owner chooses what boots next.
+A power-off loses the RAM log. `op13-live-lineage-shell-restart.img`
+(`--usb-fail restart`) keeps the old behaviour: the installed Android
+boots, and with root (adb root, or su from Magisk or KernelSU, which
+`collect_logs.sh` now tries) it can read the live boot's report under
+`/sys/fs/pstore` until the next restart.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

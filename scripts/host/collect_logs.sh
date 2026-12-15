@@ -66,10 +66,21 @@ if [ "$state" = device ]; then
 fi
 say "adb in $state; reading the phone"
 ash 'id; getprop ro.product.device; getprop ro.build.fingerprint; getprop ro.boot.slot_suffix' > "$D/phone.txt"
+# pstore needs root. Android without adb root: try su (Magisk, KernelSU);
+# the phone may ask to allow it on its screen.
+SU=""
+if [ "$state" = device ] && ! ash 'id -u' | grep -qx 0; then
+    if ash "su -c 'id -u'" | grep -qx 0; then
+        SU=1; say "root through su"
+    else
+        say "no root in Android: pstore and dmesg may come back empty"
+    fi
+fi
+rsh() { if [ -n "$SU" ]; then ash "su -c '$1'"; else ash "$1"; fi; }
 say "pstore (log of the previous boot)"
-ash 'ls -l /sys/fs/pstore/; for f in /sys/fs/pstore/*; do [ -f "$f" ] && { echo "== $f"; cat "$f"; }; done' > "$D/pstore.txt"
-ash 'dmesg' > "$D/dmesg-now.txt"
-ash 'cat /proc/last_kmsg 2>/dev/null; ls -l /sys/fs/pstore /proc/last_kmsg 2>&1; mount | grep -i pstore' > "$D/last-kmsg.txt"
+rsh 'ls -l /sys/fs/pstore/; for f in /sys/fs/pstore/*; do [ -f "$f" ] && { echo "== $f"; cat "$f"; }; done' > "$D/pstore.txt"
+rsh 'dmesg' > "$D/dmesg-now.txt"
+rsh 'cat /proc/last_kmsg 2>/dev/null; ls -l /sys/fs/pstore /proc/last_kmsg 2>&1; mount | grep -i pstore' > "$D/last-kmsg.txt"
 if [ "$state" = recovery ]; then
     ash 'mount /data 2>/dev/null; ls -la /data/op13 /data/op13/arch/var/log/journal 2>&1' > "$D/userdata.txt"
     if ash 'test -d /data/op13/arch/var/log/journal && echo yes' | grep -qx yes; then
