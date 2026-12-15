@@ -239,6 +239,12 @@ load_list /lib/modules
 : > /run/op13-modules.err
 load_list /lib/modules modules.load.recovery
 LOAD_PASSES=0
+has_device() {
+    for d in /sys/bus/platform/devices/$1; do
+        [ -e "$d" ] && return 0
+    done
+    return 1
+}
 # rpmh-regulator's devices: the module loads with automatic binding off,
 # then each rail but DEBUG_SKIP_RAIL is bound, one after another.
 bind_one_at_a_time() {
@@ -246,6 +252,7 @@ bind_one_at_a_time() {
     insmod "/lib/modules/$1.ko" 2>>/run/op13-modules.err || echo "failed: $1" >> /run/op13-modules.err
     echo 1 > /sys/bus/platform/drivers_autoprobe
     sleep 1
+    has_device "*rpmh-regulator-$DEBUG_SKIP_RAIL" && : > /run/op13-rail-seen-at-load
     drv=/sys/bus/platform/drivers/qcom,rpmh-regulator
     for d in /sys/bus/platform/devices/*; do
         [ -r "$d/of_node/compatible" ] || continue
@@ -258,6 +265,7 @@ bind_one_at_a_time() {
             *) echo "${d##*/}" > "$drv/bind" 2>/dev/null || echo "bind failed: ${d##*/}" >> /run/op13-modules.err ;;
         esac
     done
+    has_device "*rpmh-regulator-$DEBUG_SKIP_RAIL" && : > /run/op13-rail-seen-after-bind
 }
 n=0
 for m in $SLOW_MODULES; do n=$((n + 1)); done
@@ -288,23 +296,26 @@ G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
 # Where the USB chain stops, as a number sent out as timing when no USB
-# device controller comes up. Builds 23 and 24 stopped at rail ldob5 (the
-# eUSB2 repeater's vdd3): bound last, it stays unbound, so this build says
-# why. dwc3-msm (a600000.ssusb) waits for the EUD (its extcon), the eUSB2
-# PHY (88e3000.hsphy, which waits for the PMIC's repeater, which needs rails
-# ldob5 and ldob15) and the QMP PHY (88e8000.ssphy); once bound it makes the
-# dwc3 core (a600000.dwc3), and with it the controller, only when it is told
-# a role. The code is the first step that is missing:
-#   1 dwc3-msm module not loaded     11 no repeater device
-#   2 EUD not bound                  12 no eusb2-repeater driver
-#   3 no ldob5 device                13 repeater waiting (deferred)
-#   4 no rpmh-regulator driver       14 repeater probe failed
-#   5 ldob5 waiting (deferred)       15 eUSB2 PHY not bound
-#   6 ldob5 bind: No such device     16 QMP PHY not bound
-#   7 ldob5 bind: Invalid argument   17 dwc3-msm not bound
-#   8 ldob5 bind: timed out          18 dwc3 core missing or not bound
-#   9 ldob5 unbound, other reason    19 all bound, still no controller
-#  10 rail ldob15 not bound
+# device controller comes up. Builds 24 and 25 stopped at rail ldob5 (the
+# eUSB2 repeater's vdd3): at the end its device no longer exists, although
+# builds 20 and 21 show it there when the rails are bound. This build says
+# when it went: whether it was there once rpmh-regulator loaded (L), once
+# the other rails were bound (B), and whether rail ldob15 is still bound at
+# the end (R), as code 3 + L + 2B + 4R. dwc3-msm (a600000.ssusb) waits for
+# the EUD (its extcon), the eUSB2 PHY (88e3000.hsphy, which waits for the
+# PMIC's repeater, which needs rails ldob5 and ldob15) and the QMP PHY
+# (88e8000.ssphy); once bound it makes the dwc3 core (a600000.dwc3), and
+# with it the controller, only when it is told a role. The code is the
+# first step that is missing:
+#   1 dwc3-msm module not loaded     14 no repeater device
+#   2 EUD not bound                  15 no eusb2-repeater driver
+#   3-10 no ldob5 device (L, B, R)   16 repeater waiting (deferred)
+#   11 ldob5 waiting (deferred)      17 repeater probe failed
+#   12 ldob5 there but unbound       18 eUSB2 PHY not bound
+#   13 rail ldob15 not bound         19 QMP PHY not bound
+#                                    20 dwc3-msm not bound
+#                                    21 dwc3 core missing or not bound
+#                                    22 all bound, still no controller
 is_bound() {
     for d in /sys/bus/platform/devices/$1; do
         [ -e "$d/driver" ] && return 0
@@ -319,33 +330,29 @@ usb_code() {
     [ -d /sys/module/dwc3_msm ] || { echo 1; return; }
     is_bound "*.qcom,msm-eud" || { echo 2; return; }
     if ! is_bound "*rpmh-regulator-ldob5"; then
-        found=""
-        for d in /sys/bus/platform/devices/*rpmh-regulator-ldob5; do
-            [ -e "$d" ] && found=1
-        done
-        [ -n "$found" ] || { echo 3; return; }
-        [ -d /sys/bus/platform/drivers/qcom,rpmh-regulator ] || { echo 4; return; }
-        is_deferred "rpmh-regulator-ldob5" && { echo 5; return; }
-        case "$(cat /run/op13-late-rail.err 2>/dev/null)" in
-            *"No such device"*) echo 6 ;;
-            *"Invalid argument"*) echo 7 ;;
-            *"timed out"*) echo 8 ;;
-            *) echo 9 ;;
-        esac
+        if ! has_device "*rpmh-regulator-ldob5"; then
+            c=3
+            [ -e /run/op13-rail-seen-at-load ] && c=$((c + 1))
+            [ -e /run/op13-rail-seen-after-bind ] && c=$((c + 2))
+            is_bound "*rpmh-regulator-ldob15" && c=$((c + 4))
+            echo "$c"
+            return
+        fi
+        if is_deferred "rpmh-regulator-ldob5"; then echo 11; else echo 12; fi
         return
     fi
-    is_bound "*rpmh-regulator-ldob15" || { echo 10; return; }
+    is_bound "*rpmh-regulator-ldob15" || { echo 13; return; }
     r=""
     for d in /sys/bus/platform/devices/*eusb2-repeater@fd00; do
         [ -e "$d" ] && r="$d"
     done
-    [ -n "$r" ] || { echo 11; return; }
-    [ -d /sys/bus/platform/drivers/eusb2-repeater ] || { echo 12; return; }
+    [ -n "$r" ] || { echo 14; return; }
+    [ -d /sys/bus/platform/drivers/eusb2-repeater ] || { echo 15; return; }
     if [ ! -e "$r/driver" ]; then
-        if is_deferred "eusb2-repeater@fd00"; then echo 13; else echo 14; fi
+        if is_deferred "eusb2-repeater@fd00"; then echo 16; else echo 17; fi
         return
     fi
-    c=15
+    c=18
     for p in 88e3000.hsphy 88e8000.ssphy a600000.ssusb a600000.dwc3; do
         is_bound "$p" || { echo "$c"; return; }
         c=$((c + 1))

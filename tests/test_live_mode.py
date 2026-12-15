@@ -311,17 +311,18 @@ class LiveScriptTests(unittest.TestCase):
 
     def test_usb_code_names_the_first_missing_step(self) -> None:
         init = (LIVE / "stage2/init").read_text()
-        fns = init[init.index("is_bound() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
+        fns = init[init.index("has_device() {"):init.index("\n}\n", init.index("has_device() {")) + 3]
+        fns += init[init.index("is_bound() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
         rep = "c42d000.qcom,spmi:qcom,pmih010x@7:eusb2-repeater@fd00"
         l5, l15 = "16500000.rsc:drv@2:rpmh-regulator-ldob5", "16500000.rsc:drv@2:rpmh-regulator-ldob15"
         after = ["88e3000.hsphy", "88e8000.ssphy", "a600000.ssusb", "a600000.dwc3"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            def code(module=True, eud=True, l5dev=True, rpmh=True, l5_bound=True, err="",
-                     deferred="", l15_bound=True, device=True, driver=True, rep_bound=False,
-                     bound_after=0) -> str:
+            def code(module=True, eud=True, l5dev=True, l5_bound=True, seen_load=False,
+                     seen_bind=False, deferred="", l15_bound=True, device=True, driver=True,
+                     rep_bound=False, bound_after=0) -> str:
                 for d in list(root.iterdir()):
-                    shutil.rmtree(d) if d.is_dir() else d.unlink()
+                    shutil.rmtree(d)
                 mods, devs, drvs, dbg, run = (root / n for n in ("module", "devices", "drivers", "debug", "run"))
                 for d in (mods, devs, drvs, dbg, run):
                     d.mkdir()
@@ -341,10 +342,11 @@ class LiveScriptTests(unittest.TestCase):
                     dev(rep, rep_bound)
                 if driver:
                     (drvs / "eusb2-repeater").mkdir()
-                if rpmh:
-                    (drvs / "qcom,rpmh-regulator").mkdir()
+                if seen_load:
+                    (run / "op13-rail-seen-at-load").write_text("")
+                if seen_bind:
+                    (run / "op13-rail-seen-after-bind").write_text("")
                 (dbg / "devices_deferred").write_text(deferred)
-                (run / "op13-late-rail.err").write_text(err)
                 script = fns.replace("/sys/module", str(mods)).replace(
                     "/sys/bus/platform/devices", str(devs)).replace(
                     "/sys/bus/platform/drivers", str(drvs)).replace(
@@ -352,23 +354,23 @@ class LiveScriptTests(unittest.TestCase):
                 return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.strip()
             self.assertEqual(code(module=False), "1")
             self.assertEqual(code(eud=False), "2")
-            self.assertEqual(code(l5_bound=False, l5dev=False), "3")
-            self.assertEqual(code(l5_bound=False, rpmh=False), "4")
-            self.assertEqual(code(l5_bound=False, deferred=l5 + "\n"), "5")
-            self.assertEqual(code(l5_bound=False, err="sh: write error: No such device\n"), "6")
-            self.assertEqual(code(l5_bound=False, err="sh: write error: Invalid argument\n"), "7")
-            self.assertEqual(code(l5_bound=False, err="sh: write error: Connection timed out\n"), "8")
-            self.assertEqual(code(l5_bound=False, err="sh: write error: Unknown error 517\n"), "9")
-            self.assertEqual(code(l5_bound=False), "9")
-            self.assertEqual(code(l15_bound=False), "10")
-            self.assertEqual(code(device=False), "11")
-            self.assertEqual(code(driver=False), "12")
-            self.assertEqual(code(deferred=rep + "\tvdd3\n"), "13")
-            self.assertEqual(code(), "14")
+            for L in (0, 1):
+                for B in (0, 1):
+                    for R in (0, 1):
+                        self.assertEqual(code(l5dev=False, seen_load=bool(L), seen_bind=bool(B),
+                                              l15_bound=bool(R)), str(3 + L + 2 * B + 4 * R))
+            self.assertEqual(code(l5_bound=False, deferred=l5 + "\n"), "11")
+            self.assertEqual(code(l5_bound=False), "12")
+            self.assertEqual(code(l15_bound=False), "13")
+            self.assertEqual(code(device=False), "14")
+            self.assertEqual(code(driver=False), "15")
+            self.assertEqual(code(deferred=rep + "\tvdd3\n"), "16")
+            self.assertEqual(code(), "17")
             for n in range(5):
-                self.assertEqual(code(rep_bound=True, bound_after=n), str(n + 15))
-        # The late bind keeps the kernel's answer for usb_code.
-        self.assertIn('echo "$e" >> /run/op13-late-rail.err', init)
+                self.assertEqual(code(rep_bound=True, bound_after=n), str(n + 18))
+        # Where the rail's device was seen, for usb_code.
+        self.assertIn(': > /run/op13-rail-seen-at-load', init)
+        self.assertIn(': > /run/op13-rail-seen-after-bind', init)
 
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

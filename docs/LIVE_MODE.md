@@ -492,6 +492,23 @@ and splits that step; the timing is unchanged
 | 748 | 18 | dwc3 core missing or not bound |
 | 778 | 19 | everything bound, still no controller |
 
+Fifteenth result (2026-12-15, build 49527880207): Android back at 298 s,
+code 3: at the end there is no `ldob5` device at all, so builds 22 to 25
+never bound it. (The 2 s gap at 307 s is Android itself restarting its USB
+gadget.) Build 26 says when the device was there: once `rpmh-regulator`
+loaded (L), once the other rails were bound (B), and whether rail `ldob15`
+is still bound at the end (R). Same timing, code = round((seconds − 208) / 30):
+
+| Seconds (about) | Code | Meaning |
+| --- | --- | --- |
+| 238 / 268 | 1 / 2 | `dwc3-msm` not loaded / EUD not bound |
+| 298 to 508 | 3 to 10 | no `ldob5` device; code − 3 = L + 2B + 4R |
+| 538 / 568 | 11 / 12 | `ldob5` there but waiting (deferred) / unbound |
+| 598 | 13 | rail `ldob15` not bound |
+| 628 to 718 | 14 to 17 | repeater: no device, no driver, waiting, failed |
+| 748 to 838 | 18 to 21 | eUSB2 PHY, QMP PHY, `dwc3-msm`, dwc3 core not bound |
+| 868 | 22 | everything bound, still no controller |
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
