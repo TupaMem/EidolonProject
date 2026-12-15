@@ -128,7 +128,7 @@ class PatcherTests(unittest.TestCase):
         tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
         self.assertIn("/bin/op13-reboot poweroff", tail)
         self.assertIn("/bin/op13-reboot recovery", tail)
-        self.assertIn('sleep $((7 * (1 + code)))', tail)
+        self.assertIn('sleep $((15 * (1 + code)))', tail)
         chain = s2.split('DWC3_CHAIN="')[1].split('"')[0].split()
         self.assertEqual(len(chain), 49)
         self.assertEqual(chain[-1], "wcd_usbss_i2c")
@@ -290,6 +290,24 @@ class LiveScriptTests(unittest.TestCase):
             err = (t / "run/op13-modules.err").read_text()
             self.assertIn("broken: Unknown symbol", err)
             self.assertNotIn("secure_buffer", err)
+
+    def test_usb_code_puts_the_likely_outcome_first(self) -> None:
+        init = (LIVE / "stage2/init").read_text()
+        chain = init[init.index('DWC3_CHAIN="'):init.index('"', init.index('DWC3_CHAIN="') + 12) + 1]
+        fn = init[init.index("usb_code() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            def code(*loaded: str) -> str:
+                for d in Path(tmp).iterdir():
+                    d.rmdir()
+                for m in loaded:
+                    (Path(tmp) / m).mkdir()
+                script = chain + "\n" + fn.replace("/sys/module", tmp) + "\nusb_code\n"
+                return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.strip()
+            names = chain.split('"')[1].split()
+            self.assertEqual(code("dwc3_msm"), "0")
+            self.assertEqual(code(*names), "1")
+            self.assertEqual(code(), "2")
+            self.assertEqual(code(*names[:34]), "36")  # secure_buffer, as in build 14
 
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

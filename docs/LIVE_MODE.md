@@ -324,7 +324,21 @@ The cause was our loader, not the kernel: `modules.load.recovery` lists
 retried only once. On that one retry `secure_buffer` still came before
 `qcom-scm`. Stage 2 now retries until a pass loads nothing new, and then goes
 over `modules.load` again, because `dwc3-msm` is in it and needs modules that
-only the recovery list has. The timing code stays: 50 means `dwc3-msm` loaded.
+only the recovery list has.
+
+The step is now 15 s (7 s left little room if Android's own boot time
+varies), and the codes are shifted so the likely outcome waits least.
+Android comes back about 102 + 15 × (1 + code) s after `fastboot boot`:
+code = round((seconds − 102) / 15) − 1.
+
+| Seconds (about) | Code | Meaning |
+| --- | --- | --- |
+| 117 | 0 | `dwc3-msm` loaded, but no USB controller came up |
+| 132 | 1 | all 49 modules in, `dwc3-msm` itself did not load |
+| 147 to 867 | 2 to 50 | module number code − 1 in `DWC3_CHAIN` failed |
+
+The longest wait is about 14.5 minutes, so `op13-test.sh boot` now watches
+for 1000 s by default.
 
 ## Fallbacks if this ABL path fails
 

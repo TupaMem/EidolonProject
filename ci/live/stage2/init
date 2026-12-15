@@ -206,9 +206,10 @@ G=/sys/kernel/config/usb_gadget/op13
 # Build 13 gave code 10 on the earlier bits: dwc3-msm was not loaded and a
 # module had failed. dwc3-msm needs the 49 modules below, in dependency
 # order (each after what it needs; from the kernel build's modinfo). The
-# code is the place (1..49) of the first one that is not loaded, which is
-# the module that failed and took dwc3-msm down with it; 0 means all 49
-# are in but dwc3-msm itself is not; 50 means dwc3-msm is loaded.
+# code is 0 when dwc3-msm is loaded (the likely case once the loader retries
+# properly, so it gets the shortest wait), 1 when all 49 are in but dwc3-msm
+# itself is not, and otherwise 1 + the place (1..49) of the first one that is
+# not loaded, which is the module that failed and took dwc3-msm down with it.
 DWC3_CHAIN="buildvariant debug_regulator debug_symbol gh_arm_drv gh_dbl 
     gh_msgq kernel_fb msm_dma_iommu_mapping olc oplus_bsp_fpga_notify 
     oplus_bsp_fw_update oplus_charger_present oplus_ftm_mode 
@@ -221,13 +222,13 @@ DWC3_CHAIN="buildvariant debug_regulator debug_symbol gh_arm_drv gh_dbl
     rproc_qcom_common pdr_interface qti_pmic_glink oplus_chg_v2 
     ucsi_qti_glink wcd_usbss_i2c"
 usb_code() {
-    if [ -d /sys/module/dwc3_msm ]; then echo 50; return; fi
-    c=1
+    if [ -d /sys/module/dwc3_msm ]; then echo 0; return; fi
+    c=2
     for m in $DWC3_CHAIN; do
         [ -d "/sys/module/$m" ] || { echo "$c"; return; }
         c=$((c + 1))
     done
-    echo 0
+    echo 1
 }
 
 force_device_role() {
@@ -274,15 +275,15 @@ else
     # Nobody can reach a phone without USB, and nothing in RAM survives a
     # restart on this phone (the PMIC makes every restart a hard reset), so
     # the report goes out as timing. USB_FAIL=signal (the default) waits
-    # 7 s x (1 + code) and restarts; the PC sees Android come back that much
+    # 15 s x (1 + code) and restarts; the PC sees Android come back that much
     # later (docs/LIVE_MODE.md has the table). A power-off with the cable in
     # turns the phone straight back on, so it tells nothing.
     if ! has_flag op13.qemu; then
         case "$USB_FAIL" in
             signal)
                 code="$(usb_code)"
-                log "USB code $code; restarting in $((7 * (1 + code))) s"
-                sleep $((7 * (1 + code)))
+                log "USB code $code; restarting in $((15 * (1 + code))) s"
+                sleep $((15 * (1 + code)))
                 /bin/op13-reboot ;;
             restart)
                 log "restarting in 60 s"
