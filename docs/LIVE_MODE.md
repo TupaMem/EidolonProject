@@ -273,6 +273,22 @@ on builds 8 and 10):
 | ~312 s | 6 | no | yes | yes |
 | ~342 s | 7 | yes | yes | yes |
 
+Fifth result (2026-12-15, build 49461976968): Android back at 133 s, code
+0. The `msm-dwc3` glue never bound, no `mode` file, no `dwc3` core. The
+timing held to a second (132 s and 133 s for the same 30 s wait), so the
+next build asks four new questions with 15 s steps; Android comes back
+about 102 + 15 × (1 + code) s after `fastboot boot`:
+
+| Bit | Question |
+| --- | --- |
+| 1 | the `dwc3-msm` module is loaded |
+| 2 | a `*.ssusb` platform device exists |
+| 4 | that device waits in `devices_deferred` |
+| 8 | some first-stage module failed to load |
+
+Code = round((seconds − 102) / 15) − 1; for example 117 s is 0, 147 s is 2,
+207 s is 6, 342 s is 15.
+
 Stage 1 also stops passing the bootloader's `fw_devlink.strict=1` to
 stage 2 and passes `fw_devlink=permissive`: with strict links the USB glue
 can wait for ever for the ADSP's Type-C service, which never starts here.

@@ -128,7 +128,7 @@ class PatcherTests(unittest.TestCase):
         tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
         self.assertIn("/bin/op13-reboot poweroff", tail)
         self.assertIn("/bin/op13-reboot recovery", tail)
-        self.assertIn('sleep $((30 * (1 + code)))', tail)
+        self.assertIn('sleep $((15 * (1 + code)))', tail)
         self.assertIn('USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v"', s2)
         self.assertIn("USB_FAIL=signal\n", s2)
         self.assertIn("fw_devlink=permissive", s1)

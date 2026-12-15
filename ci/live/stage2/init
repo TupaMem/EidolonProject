@@ -182,15 +182,20 @@ guard_block_devices || stop_here "a block device appeared after the first-stage 
 G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
-# The USB state as a number 0..7, sent out as timing when USB fails:
-#   1  the msm-dwc3 glue is bound to the *.ssusb device
-#   2  its "mode" file exists (and took "peripheral")
-#   4  a dwc3 core device (*.dwc3) exists
+# The USB state as a number 0..15, sent out as timing when USB fails.
+# Build 11 gave 0 on the old bits: msm-dwc3 never bound, so these ask why.
+#   1  the dwc3-msm module is loaded (/sys/module/dwc3_msm)
+#   2  a *.ssusb platform device exists (the device tree node was created)
+#   4  that device waits in devices_deferred (a missing supplier)
+#   8  some module failed to load (/run/op13-modules.err is not empty)
 usb_code() {
     c=0
-    ls -d /sys/bus/platform/drivers/msm-dwc3/*.ssusb >/dev/null 2>&1 && c=$((c + 1))
-    ls /sys/bus/platform/devices/*.ssusb/mode >/dev/null 2>&1 && c=$((c + 2))
-    ls -d /sys/bus/platform/devices/*.dwc3 >/dev/null 2>&1 && c=$((c + 4))
+    [ -d /sys/module/dwc3_msm ] && c=$((c + 1))
+    ls -d /sys/bus/platform/devices/*.ssusb >/dev/null 2>&1 && c=$((c + 2))
+    mkdir -p /sys/kernel/debug
+    mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
+    grep -q 'ssusb' /sys/kernel/debug/devices_deferred 2>/dev/null && c=$((c + 4))
+    grep -q . /run/op13-modules.err 2>/dev/null && c=$((c + 8))
     echo "$c"
 }
 
@@ -238,15 +243,15 @@ else
     # Nobody can reach a phone without USB, and nothing in RAM survives a
     # restart on this phone (the PMIC makes every restart a hard reset), so
     # the report goes out as timing. USB_FAIL=signal (the default) waits
-    # 30 s x (1 + code) and restarts; the PC sees Android come back that much
+    # 15 s x (1 + code) and restarts; the PC sees Android come back that much
     # later (docs/LIVE_MODE.md has the table). A power-off with the cable in
     # turns the phone straight back on, so it tells nothing.
     if ! has_flag op13.qemu; then
         case "$USB_FAIL" in
             signal)
                 code="$(usb_code)"
-                log "USB code $code; restarting in $((30 * (1 + code))) s"
-                sleep $((30 * (1 + code)))
+                log "USB code $code; restarting in $((15 * (1 + code))) s"
+                sleep $((15 * (1 + code)))
                 /bin/op13-reboot ;;
             restart)
                 log "restarting in 60 s"
