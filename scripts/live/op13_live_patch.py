@@ -117,11 +117,11 @@ def newc(entries: list[tuple[str, int, bytes]]) -> bytes:
 
 
 PROBES = ("stage1", "kexec", "modules")
-USB_FAIL = ("poweroff", "restart")
+USB_FAIL = ("signal", "poweroff", "restart")
 
 
 def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = False,
-              probe: str | None = None, usb_fail: str = "poweroff") -> bytes:
+              probe: str | None = None, usb_fail: str = "signal") -> bytes:
     if not re.fullmatch(r"[0-9a-f]{64}", root_sha256):
         raise PatchError("--root-sha256 must be 64 lowercase hex digits")
     if not ROOT_URL_RE.fullmatch(root_url):
@@ -172,7 +172,7 @@ def build_payload(image: bytes, meta: bytes, slot_size: int, modules: bytes | No
 
 def patch(template: bytes, stock_boot: bytes, root_sha256: str, root_url: str,
           shell_only: bool = False, modules: bytes | None = None,
-          probe: str | None = None, usb_fail: str = "poweroff") -> tuple[bytes, str]:
+          probe: str | None = None, usb_fail: str = "signal") -> tuple[bytes, str]:
     boot_kernel(template)  # the template must itself be a sane boot.img
     image = decompress_kernel(boot_kernel(stock_boot))
     release = kernel_release(image)
@@ -206,10 +206,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="restart at one point to show the phone got there: stage1 (stage 1 runs, "
                         "restarts normally), kexec (the LineageOS kernel runs stage 2) or modules "
                         "(first-stage modules loaded); the last two restart into recovery")
-    p.add_argument("--usb-fail", choices=USB_FAIL, default="poweroff",
-                   help="what stage 2 does when no USB link comes up: poweroff (default; the "
-                        "owner picks what boots next, the RAM log is lost) or restart (the "
-                        "installed Android boots; with root it can read the log from pstore)")
+    p.add_argument("--usb-fail", choices=USB_FAIL, default="signal",
+                   help="what stage 2 does when no USB link comes up: signal (default; restart "
+                        "after 30 s x (1 + a USB state code), read from the time Android comes "
+                        "back), poweroff, or restart after 60 s")
     p.add_argument("-o", "--output", type=Path, required=True)
     args = ap.parse_args(argv)
     try:

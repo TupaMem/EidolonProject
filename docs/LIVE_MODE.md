@@ -248,6 +248,35 @@ in Android the ADSP's Type-C report does it, and the ADSP needs firmware
 that live mode does not have. Stage 2 now writes that file while it waits
 for the controller.
 
+Fourth result (2026-12-15, build 49458396330): no USB again, and the
+phone came back in Android 132 s after `fastboot boot`, 31 s sooner than
+with the 60 s wait of build 8. So stage 2 ran to its USB fallback both
+times, writing `peripheral` did not bring a controller up within 45 s, and
+the power-off turned straight back into a boot: with the cable in, the
+PMIC powers the phone on again (its log names `USB_CHARGER` as a power-on
+reason).
+
+Since the time Android comes back is the one thing the PC can measure,
+stage 2 now reports the USB state that way (`USB_FAIL=signal`, the
+default): it waits 30 s × (1 + code) and restarts. Android then shows up on
+the PC about 102 + 30 × (1 + code) s after `fastboot boot` (102 s measured
+on builds 8 and 10):
+
+| Android after | Code | msm-dwc3 bound to `*.ssusb` | its `mode` file | a `*.dwc3` core |
+| --- | --- | --- | --- | --- |
+| ~132 s | 0 | no | no | no |
+| ~162 s | 1 | yes | no | no |
+| ~192 s | 2 | no | yes | no |
+| ~222 s | 3 | yes | yes | no |
+| ~252 s | 4 | no | no | yes |
+| ~282 s | 5 | yes | no | yes |
+| ~312 s | 6 | no | yes | yes |
+| ~342 s | 7 | yes | yes | yes |
+
+Stage 1 also stops passing the bootloader's `fw_devlink.strict=1` to
+stage 2 and passes `fw_devlink=permissive`: with strict links the USB glue
+can wait for ever for the ADSP's Type-C service, which never starts here.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

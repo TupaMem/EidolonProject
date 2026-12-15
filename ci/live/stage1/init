@@ -123,11 +123,15 @@ fi
 CMD=""
 for w in $BOOTARGS; do
     case "$w" in
-        rdinit=*|init=*|root=*|op13.live=*) ;;
+        rdinit=*|init=*|root=*|op13.live=*|fw_devlink=*|fw_devlink.strict=*) ;;
         *) CMD="$CMD $w" ;;
     esac
 done
-CMD="${CMD# } rdinit=/init op13.live=1"
+# fw_devlink.strict=1 (the bootloader's) makes a driver wait for every
+# supplier in the device tree; in live mode the ADSP and its Type-C service
+# never start, so the USB glue could wait for ever. Permissive waits only
+# for the suppliers a driver really needs.
+CMD="${CMD# } rdinit=/init op13.live=1 fw_devlink=permissive"
 # The stock kernel reads the bootconfig trailer only when told to.
 if [ -s /tmp/bootconfig.txt ]; then
     case " $CMD " in *" bootconfig "*) ;; *) CMD="bootconfig $CMD" ;; esac

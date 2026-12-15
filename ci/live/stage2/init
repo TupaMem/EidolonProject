@@ -52,7 +52,7 @@ ROOT_SHA256=""
 ROOT_URL="http://172.16.42.2:8000/op13-live-root.erofs"
 SHELL_ONLY=0
 PROBE=""
-USB_FAIL=poweroff
+USB_FAIL=signal
 if [ -r /op13/meta.env ]; then
     while IFS='=' read -r k v; do
         case "$k" in
@@ -60,7 +60,7 @@ if [ -r /op13/meta.env ]; then
             ROOT_URL) case "$v" in http://172.16.42.2:[0-9]*/*) case "$v" in *[!A-Za-z0-9:/._-]*) ;; *) ROOT_URL="$v" ;; esac ;; esac ;;
             SHELL_ONLY) [ "$v" = 1 ] && SHELL_ONLY=1 ;;
             PROBE) case "$v" in kexec|modules) PROBE="$v" ;; esac ;;
-            USB_FAIL) case "$v" in poweroff|restart) USB_FAIL="$v" ;; esac ;;
+            USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v" ;; esac ;;
         esac
     done < /op13/meta.env
 fi
@@ -182,6 +182,18 @@ guard_block_devices || stop_here "a block device appeared after the first-stage 
 G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
+# The USB state as a number 0..7, sent out as timing when USB fails:
+#   1  the msm-dwc3 glue is bound to the *.ssusb device
+#   2  its "mode" file exists (and took "peripheral")
+#   4  a dwc3 core device (*.dwc3) exists
+usb_code() {
+    c=0
+    ls -d /sys/bus/platform/drivers/msm-dwc3/*.ssusb >/dev/null 2>&1 && c=$((c + 1))
+    ls /sys/bus/platform/devices/*.ssusb/mode >/dev/null 2>&1 && c=$((c + 2))
+    ls -d /sys/bus/platform/devices/*.dwc3 >/dev/null 2>&1 && c=$((c + 4))
+    echo "$c"
+}
+
 force_device_role() {
     # Qualcomm's dwc3-msm glue: LineageOS's recovery (init.qcom.recovery.rc)
     # writes "peripheral" to its "mode" file; without that, the role waits
@@ -223,21 +235,28 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
 else
     log "no USB device controller came up"
     usb_report
-    # Nobody can reach a phone without USB. The bootloader ignores reboot
-    # reasons, so a restart boots the installed Android; Android with root
-    # can still read this boot's log under /sys/fs/pstore until it restarts
-    # again. USB_FAIL=poweroff (the default) turns the phone off instead, so
-    # that the owner chooses what boots next; a power-off loses this log.
+    # Nobody can reach a phone without USB, and nothing in RAM survives a
+    # restart on this phone (the PMIC makes every restart a hard reset), so
+    # the report goes out as timing. USB_FAIL=signal (the default) waits
+    # 30 s x (1 + code) and restarts; the PC sees Android come back that much
+    # later (docs/LIVE_MODE.md has the table). A power-off with the cable in
+    # turns the phone straight back on, so it tells nothing.
     if ! has_flag op13.qemu; then
-        if [ "$USB_FAIL" = restart ]; then
-            log "restarting in 60 s; this log is in /sys/fs/pstore of the next boot"
-            sleep 60
-            /bin/op13-reboot recovery
-        else
-            log "powering off in 30 s"
-            sleep 30
-            /bin/op13-reboot poweroff
-        fi
+        case "$USB_FAIL" in
+            signal)
+                code="$(usb_code)"
+                log "USB code $code; restarting in $((30 * (1 + code))) s"
+                sleep $((30 * (1 + code)))
+                /bin/op13-reboot ;;
+            restart)
+                log "restarting in 60 s"
+                sleep 60
+                /bin/op13-reboot recovery ;;
+            *)
+                log "powering off in 30 s"
+                sleep 30
+                /bin/op13-reboot poweroff ;;
+        esac
     fi
 fi
 

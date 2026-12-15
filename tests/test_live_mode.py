@@ -128,8 +128,11 @@ class PatcherTests(unittest.TestCase):
         tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
         self.assertIn("/bin/op13-reboot poweroff", tail)
         self.assertIn("/bin/op13-reboot recovery", tail)
-        self.assertIn('USB_FAIL) case "$v" in poweroff|restart) USB_FAIL="$v"', s2)
-        self.assertIn("USB_FAIL=poweroff\n", s2)
+        self.assertIn('sleep $((30 * (1 + code)))', tail)
+        self.assertIn('USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v"', s2)
+        self.assertIn("USB_FAIL=signal\n", s2)
+        self.assertIn("fw_devlink=permissive", s1)
+        self.assertIn("fw_devlink.strict=*) ;;", s1)
         # dwc3-msm only starts its gadget once "peripheral" is written to its mode
         # file, as LineageOS's recovery does (init.qcom.recovery.rc).
         self.assertIn('for m in /sys/bus/platform/devices/*.ssusb/mode; do', s2)
@@ -137,7 +140,7 @@ class PatcherTests(unittest.TestCase):
 
     def test_usb_fail_goes_into_meta(self) -> None:
         meta = patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True)
-        self.assertIn(b"USB_FAIL=poweroff\n", meta)
+        self.assertIn(b"USB_FAIL=signal\n", meta)
         meta = patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True, None, "restart")
         self.assertIn(b"USB_FAIL=restart\n", meta)
         with self.assertRaises(patcher.PatchError):

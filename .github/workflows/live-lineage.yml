@@ -87,11 +87,6 @@ jobs:
           python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \
             --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
             --shell-only -o "$O/op13-live-lineage-shell.img"
-          # Same, but restarts into the installed Android when USB never comes
-          # up, where root can read the log from pstore.
-          python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \
-            --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
-            --shell-only --usb-fail restart -o "$O/op13-live-lineage-shell-restart.img"
           # Probe images: each restarts the phone at one point of the chain.
           for probe in stage1 kexec modules; do
             python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \

@@ -5,7 +5,7 @@
 #   bash scripts/host/op13-test.sh fetch RUN_ID [DIR]      download a CI run's artifacts into a new folder, check SHA256SUMS
 #   bash scripts/host/op13-test.sh state                   what the phone is on USB right now
 #   bash scripts/host/op13-test.sh watch [SECONDS]         log every USB change and read the serial port (default: until Ctrl-C)
-#   bash scripts/host/op13-test.sh boot IMAGE [SECONDS]    fastboot boot IMAGE (never flash), then watch (default 180 s)
+#   bash scripts/host/op13-test.sh boot IMAGE [SECONDS]    fastboot boot IMAGE (never flash), then watch (default 420 s)
 #   bash scripts/host/op13-test.sh probes DIR              the probe images in order, then the shell image, one log
 #   bash scripts/host/op13-test.sh logs [DIR]              collect logs from the phone (collect_logs.sh)
 #   bash scripts/host/op13-test.sh backup DIR              back up partitions (backup_partitions.sh, read-only)
@@ -133,7 +133,7 @@ case "$cmd" in
         ;;
     boot)
         [ -n "${1:-}" ] || die "usage: op13-test.sh boot IMAGE [SECONDS]"
-        boot_image "$1" "${2:-180}" "$LOGDIR/boot-$(basename "$1" .img)-$STAMP.log"
+        boot_image "$1" "${2:-420}" "$LOGDIR/boot-$(basename "$1" .img)-$STAMP.log"
         ;;
     probes)
         dir="${1:-}"; [ -d "$dir" ] || die "usage: op13-test.sh probes DIR (the folder with op13-live-probe-*.img)"
