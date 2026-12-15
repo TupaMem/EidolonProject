@@ -315,6 +315,17 @@ Stage 1 also stops passing the bootloader's `fw_devlink.strict=1` to
 stage 2 and passes `fw_devlink=permissive`: with strict links the USB glue
 can wait for ever for the ADSP's Type-C service, which never starts here.
 
+Seventh result (2026-12-15, build 49473947676): Android back at 355 s,
+code 35, `secure_buffer`. Its own dependencies (`gh_rm_drv`, `qcom_scm`)
+loaded, and everything the USB glue and the flash driver need sits above it.
+The cause was our loader, not the kernel: `modules.load.recovery` lists
+`secure_buffer` (line 60) before `qcom-scm` (104), which comes before
+`gh_rm_drv` (111), busybox `insmod` does not resolve dependencies, and stage 2
+retried only once. On that one retry `secure_buffer` still came before
+`qcom-scm`. Stage 2 now retries until a pass loads nothing new, and then goes
+over `modules.load` again, because `dwc3-msm` is in it and needs modules that
+only the recovery list has. The timing code stays: 50 means `dwc3-msm` loaded.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

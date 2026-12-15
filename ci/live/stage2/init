@@ -134,19 +134,32 @@ load_list() {
             had=$((had + 1)); continue
         fi
         [ -f "$dir/$m" ] || { bad=$((bad + 1)); continue; }
-        if insmod "$dir/$m" 2>>/run/op13-modules.err; then
+        if insmod "$dir/$m" 2>/dev/null; then
             ok=$((ok + 1))
         else
             echo "$m" >> /run/op13-retry
         fi
     done < "$dir/$list"
-    # One more pass for modules listed before something they depend on.
+    # The lists are not in dependency order (secure_buffer comes before
+    # qcom-scm, which comes before gh_rm_drv), and busybox insmod does not
+    # resolve dependencies. So retry until a pass loads nothing new; only the
+    # errors of the last pass are kept.
+    : > /run/op13-pass.err
+    while [ -s /run/op13-retry ]; do
+        mv /run/op13-retry /run/op13-retry.prev
+        : > /run/op13-retry; : > /run/op13-pass.err; progress=0
+        while read -r m; do
+            if insmod "$dir/$m" 2>>/run/op13-pass.err; then
+                ok=$((ok + 1)); progress=1
+            else
+                echo "$m" >> /run/op13-retry
+            fi
+        done < /run/op13-retry.prev
+        [ "$progress" = 1 ] || break
+    done
+    cat /run/op13-pass.err >> /run/op13-modules.err
     while read -r m; do
-        if insmod "$dir/$m" 2>>/run/op13-modules.err; then
-            ok=$((ok + 1))
-        else
-            bad=$((bad + 1)); echo "failed: $dir/$m" >> /run/op13-modules.err
-        fi
+        bad=$((bad + 1)); echo "failed: $dir/$m" >> /run/op13-modules.err
     done < /run/op13-retry
     log "modules from $dir/$list: $ok loaded, $bad failed, $skipped blocked, $had already in"
 }
@@ -173,7 +186,13 @@ bc_lines=0
 log "bootconfig from the bootloader: ${bc_lines:-0} lines"
 load_list /lib/modules
 # Recovery's own extra modules (USB for adb on many Qualcomm phones).
+: > /run/op13-modules.err
 load_list /lib/modules modules.load.recovery
+# Some of modules.load need modules that only the recovery list has, so give
+# modules.load one more go now. The first go's errors are stale by then.
+mv /run/op13-modules.err /run/op13-modules.err.recovery
+load_list /lib/modules
+cat /run/op13-modules.err.recovery >> /run/op13-modules.err
 guard_block_devices || stop_here "a block device appeared after the first-stage modules"
 
 [ "$PROBE" = modules ] && probe_restart "first-stage modules loaded"

@@ -261,6 +261,36 @@ class LiveScriptTests(unittest.TestCase):
             self.assertEqual((unpacked / "lib/modules/a.ko").read_bytes(), b"A" * 100)
             self.assertEqual((unpacked / "lib/modules/modules.load").read_text(), "a.ko\n")
 
+    def test_loader_follows_dependency_chains_in_any_order(self) -> None:
+        # Same order as LineageOS's modules.load.recovery: secure_buffer needs
+        # qcom-scm, which needs gh_rm_drv, and both come after it.
+        init = (LIVE / "stage2/init").read_text()
+        start = init.index("is_loaded() {")
+        end = init.index("\n}\n", init.index("load_list() {")) + 3
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "run").mkdir()
+            (t / "sys").mkdir()
+            (t / "m").mkdir()
+            deps = {"secure_buffer": "qcom_scm", "qcom-scm": "gh_rm_drv", "gh_rm_drv": "", "broken": "missing"}
+            for name in deps:
+                (t / "m" / f"{name}.ko").write_text(deps[name])
+            (t / "m/modules.load").write_text("secure_buffer.ko\nqcom-scm.ko\ngh_rm_drv.ko\nbroken.ko\n")
+            fn = init[start:end].replace("/sys/module", f"{t}/sys").replace("/run/", f"{t}/run/")
+            script = (
+                f"insmod() {{ d=$(cat \"$1\"); n=$(basename \"$1\" .ko | tr - _); "
+                f"if [ -n \"$d\" ] && [ ! -d {t}/sys/$d ]; then echo \"$n: Unknown symbol\" >&2; return 1; fi; "
+                f"mkdir {t}/sys/$n; }}\n"
+                "is_blocked() { return 1; }\nlog() { echo \"$*\"; }\n"
+                f"{fn}\n: > {t}/run/op13-modules.err\nload_list {t}/m\n"
+            )
+            out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(sorted(p.name for p in (t / "sys").iterdir()), ["gh_rm_drv", "qcom_scm", "secure_buffer"])
+            self.assertIn("3 loaded, 1 failed", out)
+            err = (t / "run/op13-modules.err").read_text()
+            self.assertIn("broken: Unknown symbol", err)
+            self.assertNotIn("secure_buffer", err)
+
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "a.ko").write_bytes(b"x")
