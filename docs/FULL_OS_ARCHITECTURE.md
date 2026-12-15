@@ -352,6 +352,31 @@ works on dma-heap and KGSL directly, so nothing there is exclusive, unlike
 the composer); and how the host compositor imports Qualcomm gralloc
 buffers (through libhybris).
 
+### Update (2026-12-15): the GSI cannot be the shared image
+
+The LuneOS Halium 16 GSI is built from `vendor/halium/config/halium.mk`,
+which leaves out the Java framework: no `app_process`, `framework.jar`,
+`services.jar` or `surfaceflinger` binary (Halium starts `minisfservice`
+and the other mini services instead). It cannot run Android apps, so a
+second container cannot reuse it for Waydroid.
+
+Waydroid's own Android 16 work (`waydroid/android_vendor_waydroid`,
+branch `dev/lineage-23.2`, `waydroid-patches/base-patches-36`, about 170
+patches, 36 of them in `frameworks/native`) is written for a Halium host:
+libbinder gains a second driver, `/dev/host_binder`, and the services named
+in `/system/etc/hostaidls.conf` (the graphics allocator, the camera
+provider, the vendor Codec2 stores) are looked up in the host's
+servicemanager (patches 0014, 0018, 0019, 0024, 0026). That answers the
+allocator question above: Waydroid's Android 16 system would use this
+vendor's AIDL allocator from the Halium container, and the camera with it.
+
+So the Waydroid system image is Waydroid's Android 16 build, not ours.
+Building it means a full LineageOS 23.2 build with those patches, which
+neither a free CI runner nor the owner's PC can do. Our part is the host
+side: give the Waydroid container the Halium container's binder as
+`/dev/host_binder`, its own `/dev/binder` and `/dev/hwbinder`, and a
+Wayland compositor that imports the buffers (wlroots with `android_wlegl`).
+
 ## Decisions only the owner can make
 
 1. **Where Arch lives.** Decided (owner, 2026-12-13): `userdata`, formatted
