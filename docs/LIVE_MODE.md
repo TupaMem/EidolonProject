@@ -431,6 +431,37 @@ Android back well before 230 s means something reset the phone while
 loading. If the controller comes up, the USB serial port and network appear
 instead, and Android does not come back by itself.
 
+Thirteenth result (2026-12-15, build 49514363781): Android back at 297 s,
+code round((297 − 208) / 30) = 3: the EUD bound, the PMIC's eUSB2 repeater
+did not. Nothing reset the phone. The screen went dark at about 50 s, which
+builds up to 22 never did: 30 s after the kernel starts, the regulator core
+switches off every regulator that reads as on but has no user
+(`regulator_init_complete`, `regulator_late_cleanup`; this kernel has no
+`regulator_ignore_unused`). With no pauses the clock controllers and power
+domains of the display are already registered by then, so the splash
+screen's power goes off; in builds 17 to 22 they came long after. The
+repeater's probe only looks up its two rails and touches no hardware, so
+this does not explain code 3.
+
+Build 24 splits the repeater step, with the same timing
+(code = round((seconds − 208) / 30)):
+
+| Seconds (about) | Code | Where the USB chain stops |
+| --- | --- | --- |
+| 238 | 1 | `dwc3-msm` module not loaded |
+| 268 | 2 | EUD not bound |
+| 298 | 3 | rail `ldob5` (repeater vdd3) not bound |
+| 328 | 4 | rail `ldob15` (repeater vdd18) not bound |
+| 358 | 5 | no repeater device (the PMIC driver did not create it) |
+| 388 | 6 | no `eusb2-repeater` driver |
+| 418 | 7 | repeater still waiting (on the deferred-probe list) |
+| 448 | 8 | repeater probe failed for good |
+| 478 | 9 | eUSB2 PHY (`88e3000.hsphy`) not bound |
+| 508 | 10 | QMP PHY (`88e8000.ssphy`) not bound |
+| 538 | 11 | `dwc3-msm` (`a600000.ssusb`) not bound |
+| 568 | 12 | dwc3 core (`a600000.dwc3`) missing or not bound |
+| 598 | 13 | everything bound, still no controller |
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

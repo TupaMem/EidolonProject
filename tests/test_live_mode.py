@@ -311,29 +311,48 @@ class LiveScriptTests(unittest.TestCase):
 
     def test_usb_code_names_the_first_missing_step(self) -> None:
         init = (LIVE / "stage2/init").read_text()
-        steps = init[init.index('USB_STEPS="'):init.index('"', init.index('USB_STEPS="') + 11) + 1]
         fns = init[init.index("is_bound() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
-        names = ["88e0000.qcom,msm-eud",
-                 "c42d000.qcom,spmi:qcom,pmih010x@7:eusb2-repeater@fd00",
-                 "88e3000.hsphy", "88e8000.ssphy", "a600000.ssusb", "a600000.dwc3"]
+        rep = "c42d000.qcom,spmi:qcom,pmih010x@7:eusb2-repeater@fd00"
+        # In chain order: each must be bound for the code to move past it.
+        before = ["88e0000.qcom,msm-eud", "16500000.rsc:drv@2:rpmh-regulator-ldob5",
+                  "16500000.rsc:drv@2:rpmh-regulator-ldob15"]
+        after = ["88e3000.hsphy", "88e8000.ssphy", "a600000.ssusb", "a600000.dwc3"]
         with tempfile.TemporaryDirectory() as tmp:
-            mods, devs = Path(tmp, "module"), Path(tmp, "devices")
-            def code(module: bool, bound: int) -> str:
-                shutil.rmtree(tmp)
-                mods.mkdir(parents=True)
-                devs.mkdir()
+            root = Path(tmp)
+            def code(module=True, bound_before=3, device=True, driver=True,
+                     deferred=False, rep_bound=False, bound_after=0) -> str:
+                for d in list(root.iterdir()):
+                    shutil.rmtree(d)
+                mods, devs, drvs, dbg = (root / n for n in ("module", "devices", "drivers", "debug"))
+                for d in (mods, devs, drvs, dbg):
+                    d.mkdir()
                 if module:
                     (mods / "dwc3_msm").mkdir()
-                for i, n in enumerate(names):
+                for i, n in enumerate(before + after):
                     (devs / n).mkdir()
-                    if i < bound:
+                    if (i < bound_before) if i < 3 else (i - 3 < bound_after):
                         (devs / n / "driver").mkdir()
-                script = steps + "\n" + fns.replace("/sys/module", str(mods)).replace(
-                    "/sys/bus/platform/devices", str(devs)) + "\nusb_code\n"
+                if device:
+                    (devs / rep).mkdir()
+                    if rep_bound:
+                        (devs / rep / "driver").mkdir()
+                if driver:
+                    (drvs / "eusb2-repeater").mkdir()
+                (dbg / "devices_deferred").write_text(rep + "\tvdd3\n" if deferred else "")
+                script = fns.replace("/sys/module", str(mods)).replace(
+                    "/sys/bus/platform/devices", str(devs)).replace(
+                    "/sys/bus/platform/drivers", str(drvs)).replace(
+                    "/sys/kernel/debug", str(dbg)) + "\nusb_code\n"
                 return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.strip()
-            self.assertEqual(code(False, 6), "1")
-            for bound in range(7):
-                self.assertEqual(code(True, bound), str(bound + 2))
+            self.assertEqual(code(module=False), "1")
+            for n in range(3):
+                self.assertEqual(code(bound_before=n), str(n + 2))
+            self.assertEqual(code(device=False), "5")
+            self.assertEqual(code(driver=False), "6")
+            self.assertEqual(code(deferred=True), "7")
+            self.assertEqual(code(), "8")
+            for n in range(5):
+                self.assertEqual(code(rep_bound=True, bound_after=n), str(n + 9))
 
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
