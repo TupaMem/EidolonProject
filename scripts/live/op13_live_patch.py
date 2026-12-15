@@ -208,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
                         "(first-stage modules loaded); the last two restart into recovery")
     p.add_argument("--usb-fail", choices=USB_FAIL, default="signal",
                    help="what stage 2 does when no USB link comes up: signal (default; restart "
-                        "after 15 s x (1 + a USB state code), read from the time Android comes "
+                        "after 7 s x (1 + a USB state code), read from the time Android comes "
                         "back), poweroff, or restart after 60 s")
     p.add_argument("-o", "--output", type=Path, required=True)
     args = ap.parse_args(argv)

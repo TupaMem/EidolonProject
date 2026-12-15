@@ -128,9 +128,10 @@ class PatcherTests(unittest.TestCase):
         tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
         self.assertIn("/bin/op13-reboot poweroff", tail)
         self.assertIn("/bin/op13-reboot recovery", tail)
-        self.assertIn('sleep $((15 * (1 + code)))', tail)
-        self.assertIn('blink_code "$code" &', tail)
-        self.assertIn('for l in /sys/class/leds/*torch*; do', s2)
+        self.assertIn('sleep $((7 * (1 + code)))', tail)
+        chain = s2.split('DWC3_CHAIN="')[1].split('"')[0].split()
+        self.assertEqual(len(chain), 49)
+        self.assertEqual(chain[-1], "wcd_usbss_i2c")
         self.assertIn('USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v"', s2)
         self.assertIn("USB_FAIL=signal\n", s2)
         self.assertIn("fw_devlink=permissive", s1)

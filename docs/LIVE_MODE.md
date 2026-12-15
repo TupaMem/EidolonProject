@@ -289,7 +289,7 @@ about 102 + 15 × (1 + code) s after `fastboot boot`:
 Code = round((seconds − 102) / 15) − 1; for example 117 s is 0, 147 s is 2,
 207 s is 6, 342 s is 15.
 
-The same code also goes out on the flashlight, which needs no USB and no
+An earlier try also sent the code on the flashlight, which needs no USB and no
 firmware: the PMIC's flash LED drivers (`leds-qti-flash`,
 `leds-qcom-flash`) are in the first-stage list. One long flash (2 s) when
 stage 2 has loaded the first-stage modules; then, if USB fails, code + 1
@@ -298,6 +298,18 @@ was ruled out: the panel is a command-mode DSC panel
 (`..._dsc_cmd` on the bootloader's command line), which shows new content
 only when the display driver sends it a frame, so writing into the
 splash memory would not appear.
+
+Sixth result (2026-12-15, build 49467177920, clean run): Android back at
+270 s, code 10 (bits 2 and 8): a `*.ssusb` device exists, but the
+`dwc3-msm` module is not loaded and some module failed. No flash at all:
+`leds-qti-flash` depends on `oplus_chg_v2`, as `dwc3-msm` does, so one
+failed module explains both, and the flashlight is dropped again. The next
+build names that module: it walks the 49 modules `dwc3-msm` needs, in
+dependency order, and reports the place of the first one missing, with 7 s
+steps. Android comes back about 102 + 7 × (1 + code) s after `fastboot boot`:
+code = round((seconds − 102) / 7) − 1. Code 0: all 49 loaded but not
+`dwc3-msm`; 1 to 49: the module at that place in `DWC3_CHAIN` (stage 2
+init) failed; 50: `dwc3-msm` is loaded.
 
 Stage 1 also stops passing the bootloader's `fw_devlink.strict=1` to
 stage 2 and passes `fw_devlink=permissive`: with strict links the USB glue

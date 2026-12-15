@@ -178,61 +178,37 @@ guard_block_devices || stop_here "a block device appeared after the first-stage 
 
 [ "$PROBE" = modules ] && probe_restart "first-stage modules loaded"
 
-# --- Flashlight as a status light --------------------------------------------
-# The PMIC's flash LED (leds-qti-flash / leds-qcom-flash, both in the
-# first-stage list) needs no firmware, so it works where USB does not.
-# Downstream drivers have torch LEDs plus a "switch" LED that turns them on.
-# A low current and short flashes keep it cool.
-torch() {  # on|off
-    for l in /sys/class/leds/*torch*; do
-        [ -w "$l/brightness" ] || continue
-        if [ "$1" = on ]; then
-            m="$(cat "$l/max_brightness" 2>/dev/null)"; m=$(( ${m:-100} / 4 ))
-            [ "$m" -gt 0 ] || m=1
-            echo "$m" > "$l/brightness" 2>/dev/null
-        else
-            echo 0 > "$l/brightness" 2>/dev/null
-        fi
-    done
-    for l in /sys/class/leds/*switch*; do
-        [ -w "$l/brightness" ] || continue
-        if [ "$1" = on ]; then echo 1 > "$l/brightness"; else echo 0 > "$l/brightness"; fi 2>/dev/null
-    done
-}
-flash() {  # SECONDS_ON SECONDS_OFF
-    torch on; sleep "$1"; torch off; sleep "$2"
-}
-# CODE: (CODE + 1) short flashes, a 4 s pause, again until the restart.
-blink_code() {
-    while :; do
-        n=0
-        while [ $n -le "$1" ]; do flash 1 1; n=$((n + 1)); done
-        sleep 4
-    done
-}
-log "flash LEDs: $(ls /sys/class/leds 2>/dev/null | grep -iE 'torch|switch|flash' | tr '\n' ' ')"
-# One long flash: stage 2 runs and the first-stage modules are in.
-flash 2 1
 
 # --- USB link to the PC: NCM network + ACM serial shell ---------------------
 G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
-# The USB state as a number 0..15, sent out as timing when USB fails.
-# Build 11 gave 0 on the old bits: msm-dwc3 never bound, so these ask why.
-#   1  the dwc3-msm module is loaded (/sys/module/dwc3_msm)
-#   2  a *.ssusb platform device exists (the device tree node was created)
-#   4  that device waits in devices_deferred (a missing supplier)
-#   8  some module failed to load (/run/op13-modules.err is not empty)
+# Why msm-dwc3 never binds, as a number sent out as timing when USB fails.
+# Build 13 gave code 10 on the earlier bits: dwc3-msm was not loaded and a
+# module had failed. dwc3-msm needs the 49 modules below, in dependency
+# order (each after what it needs; from the kernel build's modinfo). The
+# code is the place (1..49) of the first one that is not loaded, which is
+# the module that failed and took dwc3-msm down with it; 0 means all 49
+# are in but dwc3-msm itself is not; 50 means dwc3-msm is loaded.
+DWC3_CHAIN="buildvariant debug_regulator debug_symbol gh_arm_drv gh_dbl 
+    gh_msgq kernel_fb msm_dma_iommu_mapping olc oplus_bsp_fpga_notify 
+    oplus_bsp_fw_update oplus_charger_present oplus_ftm_mode 
+    oplus_gauge_i2c_rst oplus_magcvr_notify oplus_mm_kevent oplusboot 
+    panel_event_notifier proxy_consumer qmi_helpers qti_regmap_debugfs 
+    redriver repeater smem test_kit ufcs_class boot_mode gdsc_regulator 
+    gh_rm_drv oplus_bsp_boot_projectinfo oplus_mm_kevent_fb qcom_smd 
+    device_info qcom_scm secure_buffer mem_buf_dev qcom_dma_heaps minidump 
+    qcom_ipc_logging crm_v2 qcom_glink clk_qcom qcom_glink_smem 
+    rproc_qcom_common pdr_interface qti_pmic_glink oplus_chg_v2 
+    ucsi_qti_glink wcd_usbss_i2c"
 usb_code() {
-    c=0
-    [ -d /sys/module/dwc3_msm ] && c=$((c + 1))
-    ls -d /sys/bus/platform/devices/*.ssusb >/dev/null 2>&1 && c=$((c + 2))
-    mkdir -p /sys/kernel/debug
-    mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
-    grep -q 'ssusb' /sys/kernel/debug/devices_deferred 2>/dev/null && c=$((c + 4))
-    grep -q . /run/op13-modules.err 2>/dev/null && c=$((c + 8))
-    echo "$c"
+    if [ -d /sys/module/dwc3_msm ]; then echo 50; return; fi
+    c=1
+    for m in $DWC3_CHAIN; do
+        [ -d "/sys/module/$m" ] || { echo "$c"; return; }
+        c=$((c + 1))
+    done
+    echo 0
 }
 
 force_device_role() {
@@ -279,16 +255,15 @@ else
     # Nobody can reach a phone without USB, and nothing in RAM survives a
     # restart on this phone (the PMIC makes every restart a hard reset), so
     # the report goes out as timing. USB_FAIL=signal (the default) waits
-    # 15 s x (1 + code) and restarts; the PC sees Android come back that much
+    # 7 s x (1 + code) and restarts; the PC sees Android come back that much
     # later (docs/LIVE_MODE.md has the table). A power-off with the cable in
     # turns the phone straight back on, so it tells nothing.
     if ! has_flag op13.qemu; then
         case "$USB_FAIL" in
             signal)
                 code="$(usb_code)"
-                log "USB code $code; restarting in $((15 * (1 + code))) s"
-                blink_code "$code" &
-                sleep $((15 * (1 + code)))
+                log "USB code $code; restarting in $((7 * (1 + code))) s"
+                sleep $((7 * (1 + code)))
                 /bin/op13-reboot ;;
             restart)
                 log "restarting in 60 s"
