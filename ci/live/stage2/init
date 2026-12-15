@@ -18,6 +18,9 @@ export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+# Seconds since this kernel started, when stage 2 began (the USB code is
+# timed from here).
+T0="$(cut -d. -f1 /proc/uptime)"
 
 log() {
     echo "op13-live: $*" > /dev/kmsg 2>/dev/null || true
@@ -117,25 +120,21 @@ guard_block_devices() {
 }
 
 DEBUG_BLOCK=""
-# Debug (build 20): build 18 reset the phone at place 40 of SLOW_MODULES,
-# rpmh-regulator. It drives one platform device per power rail, so it is
-# loaded with automatic binding off and then bound to one rail at a time,
-# 5 s apart, to find the rail whose first request resets the phone.
+# rpmh-regulator drives one platform device per power rail. Build 20 reset
+# the phone while binding rail ldob5 (pm_humu_l5, 3.1 V, the eUSB2
+# repeater's vdd3) early on; builds 21 and 22 left it out and bound it last,
+# once every module was in, and nothing reset the phone. So the module loads
+# with automatic binding off, every other rail is bound at once, and ldob5
+# is bound after all the modules (DEBUG_LATE_RAIL).
 DEBUG_BIND="rpmh-regulator"
-# Debug: build 20 reset the phone while binding rail 19 of 70, ldob5
-# (pm_humu_l5, 3.1 V, the eUSB2 repeater's vdd3); build 21 left it unbound
-# and nothing reset the phone. Build 22 binds it last, once every module is
-# loaded, 20 s before the wait for a USB controller (DEBUG_LATE_RAIL).
 DEBUG_SKIP_RAIL="ldob5"
 DEBUG_LATE_RAIL="ldob5"
 # Retry passes per list; 0 means until a pass loads nothing new.
 LOAD_PASSES=0
-# Debug (build 17): build 16 reset the phone about 41 s in, while loading the
-# 132 modules that the single-retry loader never reached (it stopped at
-# secure_buffer). They are loaded here one at a time after the lists, each
-# 2 s after the previous one's 3 s pause, in an order where each comes after
-# what it needs. If one of them resets the phone, Android comes back about
-# 57 + 5 x (place - 1) + 2..5 s after fastboot boot: place = floor((s - 57) / 5) + 1.
+# The modules the single-retry loader of builds up to 14 never reached, in
+# an order where each comes after what it needs. Builds 17 to 22 loaded them
+# 5 s apart to time a reset; since build 23 they go one after another with
+# no pause, in the same order, which builds 21 and 22 showed to be safe.
 SLOW_MODULES="pinctrl-msm pinctrl-tuna pinctrl-kera pinctrl-sun mdt_loader qcom_ice
     secure_buffer qcom_iommu_util cqhci gunyah_loader gh_tlmm_vm_mem_access
     hvc_gunyah qcom_iommu_debug gh_irq_lend gh_panic_notifier mem_buf_dev
@@ -240,16 +239,13 @@ load_list /lib/modules
 : > /run/op13-modules.err
 load_list /lib/modules modules.load.recovery
 LOAD_PASSES=0
-# rpmh-regulator's devices, in name order (the order `ls` gives). Loading
-# the module with automatic binding off binds none of them; each is then
-# bound 2 s into its own 5 s slot. A reset while binding the rail at place j
-# brings Android back at about 259 + 5 x (j - 1) + 2..5 s after fastboot
-# boot (the module itself loads 5 s before the first one).
+# rpmh-regulator's devices: the module loads with automatic binding off,
+# then each rail but DEBUG_SKIP_RAIL is bound, one after another.
 bind_one_at_a_time() {
     echo 0 > /sys/bus/platform/drivers_autoprobe
     insmod "/lib/modules/$1.ko" 2>>/run/op13-modules.err || echo "failed: $1" >> /run/op13-modules.err
     echo 1 > /sys/bus/platform/drivers_autoprobe
-    sleep 5
+    sleep 1
     drv=/sys/bus/platform/drivers/qcom,rpmh-regulator
     for d in /sys/bus/platform/devices/*; do
         [ -r "$d/of_node/compatible" ] || continue
@@ -257,27 +253,23 @@ bind_one_at_a_time() {
             *qcom,rpmh-vrm-regulator*|*qcom,rpmh-arc-regulator*|*qcom,rpmh-xob-regulator*|*qcom,rpmh-pbs-regulator*) ;;
             *) continue ;;
         esac
-        sleep 2
         case "${d##*/}" in
             *rpmh-regulator-$DEBUG_SKIP_RAIL) echo "not bound: ${d##*/}" >> /run/op13-modules.err ;;
             *) echo "${d##*/}" > "$drv/bind" 2>/dev/null || echo "bind failed: ${d##*/}" >> /run/op13-modules.err ;;
         esac
-        sleep 3
     done
 }
 n=0
 for m in $SLOW_MODULES; do n=$((n + 1)); done
 # Not under QEMU (ci/live/qemu_smoke.sh): it has none of these modules.
 has_flag op13.qemu && SLOW_MODULES=""
-log "loading $n more modules one at a time, 5 s apart"
+log "loading $n more modules one at a time"
 for m in $SLOW_MODULES; do
-    sleep 2
     if [ "$m" = "$DEBUG_BIND" ] && ! is_loaded "$m" && [ -f "/lib/modules/$m.ko" ]; then
         bind_one_at_a_time "$m"
     elif ! is_loaded "$m" && ! is_blocked "$m" && [ -f "/lib/modules/$m.ko" ]; then
         insmod "/lib/modules/$m.ko" 2>>/run/op13-modules.err || echo "failed: $m" >> /run/op13-modules.err
     fi
-    sleep 3
 done
 # Anything else either list still has.
 load_list /lib/modules modules.load.recovery
@@ -295,33 +287,33 @@ guard_block_devices || stop_here "a block device appeared after the first-stage 
 G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
-# Why msm-dwc3 never binds, as a number sent out as timing when USB fails.
-# Build 13 gave code 10 on the earlier bits: dwc3-msm was not loaded and a
-# module had failed. dwc3-msm needs the 49 modules below, in dependency
-# order (each after what it needs; from the kernel build's modinfo). The
-# code is 0 when dwc3-msm is loaded (the likely case once the loader retries
-# properly, so it gets the shortest wait), 1 when all 49 are in but dwc3-msm
-# itself is not, and otherwise 1 + the place (1..49) of the first one that is
-# not loaded, which is the module that failed and took dwc3-msm down with it.
-DWC3_CHAIN="buildvariant debug_regulator debug_symbol gh_arm_drv gh_dbl 
-    gh_msgq kernel_fb msm_dma_iommu_mapping olc oplus_bsp_fpga_notify 
-    oplus_bsp_fw_update oplus_charger_present oplus_ftm_mode 
-    oplus_gauge_i2c_rst oplus_magcvr_notify oplus_mm_kevent oplusboot 
-    panel_event_notifier proxy_consumer qmi_helpers qti_regmap_debugfs 
-    redriver repeater smem test_kit ufcs_class boot_mode gdsc_regulator 
-    gh_rm_drv oplus_bsp_boot_projectinfo oplus_mm_kevent_fb qcom_smd 
-    device_info qcom_scm secure_buffer mem_buf_dev qcom_dma_heaps minidump 
-    qcom_ipc_logging crm_v2 qcom_glink clk_qcom qcom_glink_smem 
-    rproc_qcom_common pdr_interface qti_pmic_glink oplus_chg_v2 
-    ucsi_qti_glink wcd_usbss_i2c"
+# Where the USB chain stops, as a number sent out as timing when no USB
+# device controller comes up. Builds 21 and 22 had every module in and still
+# no controller. dwc3-msm (a600000.ssusb) waits for the EUD (its extcon),
+# the eUSB2 PHY (88e3000.hsphy, which waits for the PMIC's eUSB2 repeater)
+# and the QMP PHY (88e8000.ssphy); once bound it makes the dwc3 core
+# (a600000.dwc3), and with it the controller, only when it is told a role.
+# The code is the first step that is missing:
+#   1 dwc3-msm module not loaded     5 QMP PHY not bound
+#   2 EUD not bound                  6 dwc3-msm not bound
+#   3 eUSB2 repeater not bound       7 dwc3 core missing or not bound
+#   4 eUSB2 PHY not bound            8 all bound, still no controller
+USB_STEPS="*.qcom,msm-eud *eusb2-repeater@fd00 88e3000.hsphy 88e8000.ssphy
+    a600000.ssusb a600000.dwc3"
+is_bound() {
+    for d in /sys/bus/platform/devices/$1; do
+        [ -e "$d/driver" ] && return 0
+    done
+    return 1
+}
 usb_code() {
-    if [ -d /sys/module/dwc3_msm ]; then echo 0; return; fi
+    [ -d /sys/module/dwc3_msm ] || { echo 1; return; }
     c=2
-    for m in $DWC3_CHAIN; do
-        [ -d "/sys/module/$m" ] || { echo "$c"; return; }
+    for p in $USB_STEPS; do
+        is_bound "$p" || { echo "$c"; return; }
         c=$((c + 1))
     done
-    echo 1
+    echo "$c"
 }
 
 force_device_role() {
@@ -340,8 +332,8 @@ force_device_role() {
     done
 }
 if [ -n "$DEBUG_LATE_RAIL" ] && [ -d /sys/bus/platform/drivers/qcom,rpmh-regulator ]; then
-    log "binding rail $DEBUG_LATE_RAIL in 20 s"
-    sleep 20
+    log "binding rail $DEBUG_LATE_RAIL in 3 s"
+    sleep 3
     for d in /sys/bus/platform/devices/*rpmh-regulator-"$DEBUG_LATE_RAIL"; do
         [ -e "$d" ] || continue
         echo "${d##*/}" > /sys/bus/platform/drivers/qcom,rpmh-regulator/bind 2>/dev/null \
@@ -377,16 +369,18 @@ else
     usb_report
     # Nobody can reach a phone without USB, and nothing in RAM survives a
     # restart on this phone (the PMIC makes every restart a hard reset), so
-    # the report goes out as timing. USB_FAIL=signal (the default) waits
-    # 15 s x (1 + code) and restarts; the PC sees Android come back that much
-    # later (docs/LIVE_MODE.md has the table). A power-off with the cable in
-    # turns the phone straight back on, so it tells nothing.
+    # the report goes out as timing. USB_FAIL=signal (the default) restarts
+    # 180 + 30 x code s after stage 2 began; the PC sees Android come back
+    # that much later (docs/LIVE_MODE.md has the table). A power-off with
+    # the cable in turns the phone straight back on, so it tells nothing.
     if ! has_flag op13.qemu; then
         case "$USB_FAIL" in
             signal)
                 code="$(usb_code)"
-                log "USB code $code; restarting in $((15 * (1 + code))) s"
-                sleep $((15 * (1 + code)))
+                left=$((T0 + 180 + 30 * code - $(cut -d. -f1 /proc/uptime)))
+                [ "$left" -gt 0 ] || left=0
+                log "USB code $code; restarting in $left s"
+                sleep "$left"
                 /bin/op13-reboot ;;
             restart)
                 log "restarting in 60 s"

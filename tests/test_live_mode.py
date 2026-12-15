@@ -128,10 +128,8 @@ class PatcherTests(unittest.TestCase):
         tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
         self.assertIn("/bin/op13-reboot poweroff", tail)
         self.assertIn("/bin/op13-reboot recovery", tail)
-        self.assertIn('sleep $((15 * (1 + code)))', tail)
-        chain = s2.split('DWC3_CHAIN="')[1].split('"')[0].split()
-        self.assertEqual(len(chain), 49)
-        self.assertEqual(chain[-1], "wcd_usbss_i2c")
+        self.assertIn('left=$((T0 + 180 + 30 * code - $(cut -d. -f1 /proc/uptime)))', tail)
+        self.assertLess(s2.index('T0="$(cut -d. -f1 /proc/uptime)"'), s2.index("load_list /lib/modules\n"))
         slow = s2.split('SLOW_MODULES="')[1].split('"')[0].split()
         self.assertEqual(len(slow), 132)
         self.assertEqual(len(set(slow)), 132)
@@ -142,6 +140,11 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('DEBUG_SKIP_RAIL="ldob5"', s2)
         self.assertIn('DEBUG_LATE_RAIL="ldob5"', s2)
         self.assertLess(s2.index('log "binding rail $DEBUG_LATE_RAIL'), s2.index('UDC=""'))
+        # No long pauses left in the module walk (builds 17 to 22 had 5 s each).
+        walk = s2[s2.index("bind_one_at_a_time() {"):s2.index("# Anything else either list still has.")]
+        self.assertEqual(walk.count("sleep"), 1)
+        self.assertIn("sleep 1", walk)
+        self.assertIn('log "binding rail $DEBUG_LATE_RAIL in 3 s"\n    sleep 3', s2)
         self.assertIn("/sys/bus/platform/drivers/qcom,rpmh-regulator", s2)
         blk = s2[s2.index("is_blocked() {"):s2.index("\n}\n", s2.index("is_blocked() {")) + 3]
         for name, want in (("rpmh-regulator", 1), ("ufshcd-core", 0), ("pmic-pon-log", 1)):
@@ -306,23 +309,31 @@ class LiveScriptTests(unittest.TestCase):
             self.assertIn("broken: Unknown symbol", err)
             self.assertNotIn("secure_buffer", err)
 
-    def test_usb_code_puts_the_likely_outcome_first(self) -> None:
+    def test_usb_code_names_the_first_missing_step(self) -> None:
         init = (LIVE / "stage2/init").read_text()
-        chain = init[init.index('DWC3_CHAIN="'):init.index('"', init.index('DWC3_CHAIN="') + 12) + 1]
-        fn = init[init.index("usb_code() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
+        steps = init[init.index('USB_STEPS="'):init.index('"', init.index('USB_STEPS="') + 11) + 1]
+        fns = init[init.index("is_bound() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
+        names = ["88e0000.qcom,msm-eud",
+                 "c42d000.qcom,spmi:qcom,pmih010x@7:eusb2-repeater@fd00",
+                 "88e3000.hsphy", "88e8000.ssphy", "a600000.ssusb", "a600000.dwc3"]
         with tempfile.TemporaryDirectory() as tmp:
-            def code(*loaded: str) -> str:
-                for d in Path(tmp).iterdir():
-                    d.rmdir()
-                for m in loaded:
-                    (Path(tmp) / m).mkdir()
-                script = chain + "\n" + fn.replace("/sys/module", tmp) + "\nusb_code\n"
+            mods, devs = Path(tmp, "module"), Path(tmp, "devices")
+            def code(module: bool, bound: int) -> str:
+                shutil.rmtree(tmp)
+                mods.mkdir(parents=True)
+                devs.mkdir()
+                if module:
+                    (mods / "dwc3_msm").mkdir()
+                for i, n in enumerate(names):
+                    (devs / n).mkdir()
+                    if i < bound:
+                        (devs / n / "driver").mkdir()
+                script = steps + "\n" + fns.replace("/sys/module", str(mods)).replace(
+                    "/sys/bus/platform/devices", str(devs)) + "\nusb_code\n"
                 return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.strip()
-            names = chain.split('"')[1].split()
-            self.assertEqual(code("dwc3_msm"), "0")
-            self.assertEqual(code(*names), "1")
-            self.assertEqual(code(), "2")
-            self.assertEqual(code(*names[:34]), "36")  # secure_buffer, as in build 14
+            self.assertEqual(code(False, 6), "1")
+            for bound in range(7):
+                self.assertEqual(code(True, bound), str(bound + 2))
 
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

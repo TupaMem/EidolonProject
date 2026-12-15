@@ -398,6 +398,39 @@ brings Android back about 63 s or more earlier than the USB code would
 (roughly 1100 to 1130 s against 1194 s or later), and if the repeater and
 the eUSB2 PHY come up, the USB serial port appears.
 
+Twelfth result (2026-12-15, build 49505531527): Android back at 1194 s, 25 s
+after build 21, exactly the 20 s pause plus 5 s that build 22 added. So
+binding `ldob5` last reset nothing, and USB still did not come up, with the
+same code as build 21. Binding it early probably let the repeater and the
+eUSB2 PHY probe (they wait for it) before the modules and clocks they need
+were in; that is a guess.
+
+Build 23 drops the debug pauses: the 132 modules load one after another in
+the same order, `rpmh-regulator` binds every rail but `ldob5` at once, and
+`ldob5` follows 3 s after the last module. The USB code now says where the
+chain stops. `dwc3-msm` waits for the EUD (its extcon), the eUSB2 PHY (which
+waits for the repeater) and the QMP PHY; once bound it creates the dwc3 core,
+and with it the controller, only when it is told a role (stage 2 writes
+`peripheral` to its `mode` file). Stage 2 restarts the phone
+180 + 30 × code s after it starts, timed from the kernel's own clock, so the
+loading time no longer shifts the code. With about 28 s for `fastboot boot`,
+stage 1 and Android's own start, code = round((seconds − 208) / 30).
+
+| Seconds (about) | Code | Where the USB chain stops |
+| --- | --- | --- |
+| 238 | 1 | `dwc3-msm` module not loaded |
+| 268 | 2 | EUD (`*.qcom,msm-eud`) not bound |
+| 298 | 3 | eUSB2 repeater (`*eusb2-repeater@fd00`) not bound |
+| 328 | 4 | eUSB2 PHY (`88e3000.hsphy`) not bound |
+| 358 | 5 | QMP PHY (`88e8000.ssphy`) not bound |
+| 388 | 6 | `dwc3-msm` (`a600000.ssusb`) not bound |
+| 418 | 7 | dwc3 core (`a600000.dwc3`) missing or not bound |
+| 448 | 8 | everything bound, still no controller |
+
+Android back well before 230 s means something reset the phone while
+loading. If the controller comes up, the USB serial port and network appear
+instead, and Android does not come back by itself.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
