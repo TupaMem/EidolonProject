@@ -139,6 +139,7 @@ class PatcherTests(unittest.TestCase):
         self.assertLess(slow.index("secure_buffer"), slow.index("dwc3-msm"))
         self.assertEqual(slow.index("rpmh-regulator") + 1, 40)
         self.assertIn('DEBUG_BIND="rpmh-regulator"', s2)
+        self.assertIn('DEBUG_SKIP_RAIL="ldob5"', s2)
         self.assertIn("/sys/bus/platform/drivers/qcom,rpmh-regulator", s2)
         blk = s2[s2.index("is_blocked() {"):s2.index("\n}\n", s2.index("is_blocked() {")) + 3]
         for name, want in (("rpmh-regulator", 1), ("ufshcd-core", 0), ("pmic-pon-log", 1)):

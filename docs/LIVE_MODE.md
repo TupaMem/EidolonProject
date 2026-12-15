@@ -376,6 +376,17 @@ binding the rail at place j brings Android back at about
 device list comes from `ls /sys/bus/platform/drivers/qcom,rpmh-regulator`
 under Android, which binds the same devices.
 
+Tenth result (2026-12-15, build 49494192166): Android back at 352 s. With
+build 18's 255 s as the moment `rpmh-regulator` loads, rail j is bound at
+262 + 5 × (j − 1) s, and 352 s is exactly rail 19 of 70, `ldob5`
+(`pm_humu_l5`, L5B). Under Android it sits at 3.1 V (limits 3.1 to 3.148 V),
+enabled, with one consumer; Qualcomm's tree gives it to the eUSB2 repeater
+as `vdd3-supply`, so USB needs it. Binding it only sends its initial
+3.104 V and high-power mode, which should not reset anything, so the cause
+is still open. Build 21 leaves `ldob5` unbound (`DEBUG_SKIP_RAIL`), with
+the same timing, to see whether anything else resets the phone and what the
+USB code is without it.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

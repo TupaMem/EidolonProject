@@ -122,6 +122,11 @@ DEBUG_BLOCK=""
 # loaded with automatic binding off and then bound to one rail at a time,
 # 5 s apart, to find the rail whose first request resets the phone.
 DEBUG_BIND="rpmh-regulator"
+# Debug (build 21): build 20 reset the phone while binding rail 19 of 70,
+# ldob5 (pm_humu_l5, 3.1 V, the eUSB2 repeater's vdd3). Leave that one rail
+# unbound, same timing, to see whether anything else resets the phone and
+# how far USB gets without it.
+DEBUG_SKIP_RAIL="ldob5"
 # Retry passes per list; 0 means until a pass loads nothing new.
 LOAD_PASSES=0
 # Debug (build 17): build 16 reset the phone about 41 s in, while loading the
@@ -252,7 +257,10 @@ bind_one_at_a_time() {
             *) continue ;;
         esac
         sleep 2
-        echo "${d##*/}" > "$drv/bind" 2>/dev/null || echo "bind failed: ${d##*/}" >> /run/op13-modules.err
+        case "${d##*/}" in
+            *rpmh-regulator-$DEBUG_SKIP_RAIL) echo "not bound: ${d##*/}" >> /run/op13-modules.err ;;
+            *) echo "${d##*/}" > "$drv/bind" 2>/dev/null || echo "bind failed: ${d##*/}" >> /run/op13-modules.err ;;
+        esac
         sleep 3
     done
 }
