@@ -129,6 +129,8 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("/bin/op13-reboot poweroff", tail)
         self.assertIn("/bin/op13-reboot recovery", tail)
         self.assertIn('sleep $((15 * (1 + code)))', tail)
+        self.assertIn('blink_code "$code" &', tail)
+        self.assertIn('for l in /sys/class/leds/*torch*; do', s2)
         self.assertIn('USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v"', s2)
         self.assertIn("USB_FAIL=signal\n", s2)
         self.assertIn("fw_devlink=permissive", s1)

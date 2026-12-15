@@ -289,6 +289,16 @@ about 102 + 15 × (1 + code) s after `fastboot boot`:
 Code = round((seconds − 102) / 15) − 1; for example 117 s is 0, 147 s is 2,
 207 s is 6, 342 s is 15.
 
+The same code also goes out on the flashlight, which needs no USB and no
+firmware: the PMIC's flash LED drivers (`leds-qti-flash`,
+`leds-qcom-flash`) are in the first-stage list. One long flash (2 s) when
+stage 2 has loaded the first-stage modules; then, if USB fails, code + 1
+one-second flashes, a 4 s pause, and again, until the timed restart. The screen
+was ruled out: the panel is a command-mode DSC panel
+(`..._dsc_cmd` on the bootloader's command line), which shows new content
+only when the display driver sends it a frame, so writing into the
+splash memory would not appear.
+
 Stage 1 also stops passing the bootloader's `fw_devlink.strict=1` to
 stage 2 and passes `fw_devlink=permissive`: with strict links the USB glue
 can wait for ever for the ADSP's Type-C service, which never starts here.

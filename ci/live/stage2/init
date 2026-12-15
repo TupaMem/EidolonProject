@@ -178,6 +178,42 @@ guard_block_devices || stop_here "a block device appeared after the first-stage 
 
 [ "$PROBE" = modules ] && probe_restart "first-stage modules loaded"
 
+# --- Flashlight as a status light --------------------------------------------
+# The PMIC's flash LED (leds-qti-flash / leds-qcom-flash, both in the
+# first-stage list) needs no firmware, so it works where USB does not.
+# Downstream drivers have torch LEDs plus a "switch" LED that turns them on.
+# A low current and short flashes keep it cool.
+torch() {  # on|off
+    for l in /sys/class/leds/*torch*; do
+        [ -w "$l/brightness" ] || continue
+        if [ "$1" = on ]; then
+            m="$(cat "$l/max_brightness" 2>/dev/null)"; m=$(( ${m:-100} / 4 ))
+            [ "$m" -gt 0 ] || m=1
+            echo "$m" > "$l/brightness" 2>/dev/null
+        else
+            echo 0 > "$l/brightness" 2>/dev/null
+        fi
+    done
+    for l in /sys/class/leds/*switch*; do
+        [ -w "$l/brightness" ] || continue
+        if [ "$1" = on ]; then echo 1 > "$l/brightness"; else echo 0 > "$l/brightness"; fi 2>/dev/null
+    done
+}
+flash() {  # SECONDS_ON SECONDS_OFF
+    torch on; sleep "$1"; torch off; sleep "$2"
+}
+# CODE: (CODE + 1) short flashes, a 4 s pause, again until the restart.
+blink_code() {
+    while :; do
+        n=0
+        while [ $n -le "$1" ]; do flash 1 1; n=$((n + 1)); done
+        sleep 4
+    done
+}
+log "flash LEDs: $(ls /sys/class/leds 2>/dev/null | grep -iE 'torch|switch|flash' | tr '\n' ' ')"
+# One long flash: stage 2 runs and the first-stage modules are in.
+flash 2 1
+
 # --- USB link to the PC: NCM network + ACM serial shell ---------------------
 G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
@@ -251,6 +287,7 @@ else
             signal)
                 code="$(usb_code)"
                 log "USB code $code; restarting in $((15 * (1 + code))) s"
+                blink_code "$code" &
                 sleep $((15 * (1 + code)))
                 /bin/op13-reboot ;;
             restart)
