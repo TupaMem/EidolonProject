@@ -229,6 +229,8 @@ load_list /lib/modules modules.load.recovery
 LOAD_PASSES=0
 n=0
 for m in $SLOW_MODULES; do n=$((n + 1)); done
+# Not under QEMU (ci/live/qemu_smoke.sh): it has none of these modules.
+has_flag op13.qemu && SLOW_MODULES=""
 log "loading $n more modules one at a time, 5 s apart"
 for m in $SLOW_MODULES; do
     sleep 2
