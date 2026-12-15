@@ -89,6 +89,10 @@ is_blocked() {
     case "$1" in
         *ufs*|*rpmb*|*sdhci*|*mmc*) return 0 ;;
     esac
+    # Debug (build 19): build 18 reset the phone at place 40 of SLOW_MODULES,
+    # rpmh-regulator (place 39, pmic-pon-log, is the neighbour). Leave it out
+    # to see whether the reset goes away or moves.
+    for b in $DEBUG_BLOCK; do [ "$1" = "$b" ] && return 0; done
     [ -r /op13/modules.block ] && grep -qx "$1" /op13/modules.block && return 0
     return 1
 }
@@ -115,6 +119,7 @@ guard_block_devices() {
     return $found
 }
 
+DEBUG_BLOCK="rpmh-regulator rpmh_regulator"
 # Retry passes per list; 0 means until a pass loads nothing new.
 LOAD_PASSES=0
 # Debug (build 17): build 16 reset the phone about 41 s in, while loading the

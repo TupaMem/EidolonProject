@@ -137,6 +137,10 @@ class PatcherTests(unittest.TestCase):
         self.assertEqual(len(set(slow)), 132)
         self.assertEqual(slow[slow.index("secure_buffer") - 1], "qcom_ice")
         self.assertLess(slow.index("secure_buffer"), slow.index("dwc3-msm"))
+        blk = s2[s2.index("is_blocked() {"):s2.index("\n}\n", s2.index("is_blocked() {")) + 3]
+        for name, want in (("rpmh-regulator", 0), ("ufshcd-core", 0), ("pmic-pon-log", 1)):
+            rc = subprocess.run(["sh", "-c", 'DEBUG_BLOCK="rpmh-regulator rpmh_regulator"\n' + blk + f'is_blocked {name}'])
+            self.assertEqual(rc.returncode, want, name)
         self.assertIn('USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v"', s2)
         self.assertIn("USB_FAIL=signal\n", s2)
         self.assertIn("fw_devlink=permissive", s1)

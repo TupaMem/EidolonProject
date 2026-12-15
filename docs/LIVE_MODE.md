@@ -354,6 +354,17 @@ If none does, the run takes 660 s longer and the USB code reads as
 code = round((seconds − 762) / 15) − 1; watch with
 `op13-test.sh boot IMAGE 1800`.
 
+Ninth result (2026-12-15, build 49487424294): Android back at 255 s, place
+floor((255 − 57) / 5) + 1 = 40, `rpmh-regulator` (a reset during its probe
+predicts 254 s; place 39, `pmic-pon-log`, would give 250 to 252 s). It sends
+the first requests to the RPMh power controller in this boot, with the
+initial voltages and modes from the device tree. Build 19 leaves
+`rpmh-regulator` out (`DEBUG_BLOCK` in stage 2) and keeps the 5 s walk: a
+reset near 250 s points at `pmic-pon-log`, a later one at another module by
+the same formula, and none at all confirms `rpmh-regulator`; then the USB
+code reads from 762 s as before. Without it the USB PHY may lack its
+supplies, so code 0 (no controller) is likely in that case.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
