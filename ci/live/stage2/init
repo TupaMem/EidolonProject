@@ -156,6 +156,7 @@ load_list() {
 usb_report() {
     log "report: UDCs: $(ls /sys/class/udc 2>/dev/null | tr '\n' ' ')"
     log "report: usb_role: $(for r in /sys/class/usb_role/*; do [ -e "$r/role" ] && printf '%s=%s ' "${r##*/}" "$(cat "$r/role")"; done)"
+    log "report: dwc3-msm mode: $(for m in /sys/bus/platform/devices/*.ssusb/mode; do [ -e "$m" ] && printf '%s=%s ' "${m%/mode}" "$(cat "$m")"; done)"
     log "report: typec: $(ls /sys/class/typec 2>/dev/null | tr '\n' ' ')"
     log "report: usb drivers: $(ls /sys/bus/platform/drivers 2>/dev/null | grep -iE 'dwc|usb|phy|glink|ucsi|pmic|role' | tr '\n' ' ')"
     log "report: remoteprocs: $(for r in /sys/class/remoteproc/*; do [ -e "$r/state" ] && printf '%s:%s ' "$(cat "$r/name" 2>/dev/null)" "$(cat "$r/state")"; done)"
@@ -182,6 +183,14 @@ G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
 force_device_role() {
+    # Qualcomm's dwc3-msm glue: LineageOS's recovery (init.qcom.recovery.rc)
+    # writes "peripheral" to its "mode" file; without that, the role waits
+    # for the ADSP's Type-C report, and the ADSP has no firmware here.
+    for m in /sys/bus/platform/devices/*.ssusb/mode; do
+        [ -w "$m" ] || continue
+        [ "$(cat "$m" 2>/dev/null)" = peripheral ] && continue
+        echo peripheral > "$m" 2>/dev/null && log "dwc3-msm ${m%/mode}: mode set to peripheral"
+    done
     for r in /sys/class/usb_role/*/role; do
         [ -w "$r" ] || continue
         [ "$(cat "$r" 2>/dev/null)" = device ] && continue

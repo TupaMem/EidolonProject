@@ -238,6 +238,16 @@ boots, and with root (adb root, or su from Magisk or KernelSU, which
 `collect_logs.sh` now tries) it can read the live boot's report under
 `/sys/fs/pstore` until the next restart.
 
+The same day, with root on EvolutionX, `/sys/fs/pstore` was empty and the
+PMIC's reset log called every restart a hard reset, so nothing of the live
+boot survives a restart on this phone. Android's own log showed the cause
+instead: `msm-dwc3 a600000.ssusb` keeps its role at NONE until told
+otherwise, and LineageOS's recovery tells it by writing `peripheral` to
+`/sys/bus/platform/devices/a600000.ssusb/mode` (`init.qcom.recovery.rc`);
+in Android the ADSP's Type-C report does it, and the ADSP needs firmware
+that live mode does not have. Stage 2 now writes that file while it waits
+for the controller.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

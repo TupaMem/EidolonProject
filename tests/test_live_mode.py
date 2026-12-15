@@ -130,6 +130,10 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("/bin/op13-reboot recovery", tail)
         self.assertIn('USB_FAIL) case "$v" in poweroff|restart) USB_FAIL="$v"', s2)
         self.assertIn("USB_FAIL=poweroff\n", s2)
+        # dwc3-msm only starts its gadget once "peripheral" is written to its mode
+        # file, as LineageOS's recovery does (init.qcom.recovery.rc).
+        self.assertIn('for m in /sys/bus/platform/devices/*.ssusb/mode; do', s2)
+        self.assertIn('echo peripheral > "$m"', s2)
 
     def test_usb_fail_goes_into_meta(self) -> None:
         meta = patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True)
