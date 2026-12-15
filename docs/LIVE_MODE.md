@@ -387,6 +387,17 @@ is still open. Build 21 leaves `ldob5` unbound (`DEBUG_SKIP_RAIL`), with
 the same timing, to see whether anything else resets the phone and what the
 USB code is without it.
 
+Eleventh result (2026-12-15, build 49498919290): Android back at 1169 s, past
+the 1117 s mark, so with `ldob5` unbound nothing reset the phone: the other
+131 modules and 69 rails all load. The USB code reads as about 2
+(round((1169 − 1117) / 15) − 1), but the 132 extra `insmod`s add some
+seconds the 1117 s estimate leaves out, so 0 (`dwc3-msm` loaded, no
+controller, as expected with the repeater unpowered) is as likely. Build 22
+binds `ldob5` after everything else, 20 s before the USB wait: a reset then
+brings Android back about 63 s or more earlier than the USB code would
+(roughly 1100 to 1130 s against 1194 s or later), and if the repeater and
+the eUSB2 PHY come up, the USB serial port appears.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

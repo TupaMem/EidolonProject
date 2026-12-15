@@ -122,11 +122,12 @@ DEBUG_BLOCK=""
 # loaded with automatic binding off and then bound to one rail at a time,
 # 5 s apart, to find the rail whose first request resets the phone.
 DEBUG_BIND="rpmh-regulator"
-# Debug (build 21): build 20 reset the phone while binding rail 19 of 70,
-# ldob5 (pm_humu_l5, 3.1 V, the eUSB2 repeater's vdd3). Leave that one rail
-# unbound, same timing, to see whether anything else resets the phone and
-# how far USB gets without it.
+# Debug: build 20 reset the phone while binding rail 19 of 70, ldob5
+# (pm_humu_l5, 3.1 V, the eUSB2 repeater's vdd3); build 21 left it unbound
+# and nothing reset the phone. Build 22 binds it last, once every module is
+# loaded, 20 s before the wait for a USB controller (DEBUG_LATE_RAIL).
 DEBUG_SKIP_RAIL="ldob5"
+DEBUG_LATE_RAIL="ldob5"
 # Retry passes per list; 0 means until a pass loads nothing new.
 LOAD_PASSES=0
 # Debug (build 17): build 16 reset the phone about 41 s in, while loading the
@@ -338,6 +339,16 @@ force_device_role() {
         echo device > "$r" 2>/dev/null && log "usb role ${r%/role} set to device"
     done
 }
+if [ -n "$DEBUG_LATE_RAIL" ] && [ -d /sys/bus/platform/drivers/qcom,rpmh-regulator ]; then
+    log "binding rail $DEBUG_LATE_RAIL in 20 s"
+    sleep 20
+    for d in /sys/bus/platform/devices/*rpmh-regulator-"$DEBUG_LATE_RAIL"; do
+        [ -e "$d" ] || continue
+        echo "${d##*/}" > /sys/bus/platform/drivers/qcom,rpmh-regulator/bind 2>/dev/null \
+            && log "bound ${d##*/}" || log "could not bind ${d##*/}"
+    done
+    sleep 5
+fi
 UDC=""
 i=0
 while [ $i -lt 45 ]; do
