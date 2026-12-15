@@ -365,6 +365,17 @@ the same formula, and none at all confirms `rpmh-regulator`; then the USB
 code reads from 762 s as before. Without it the USB PHY may lack its
 supplies, so code 0 (no controller) is likely in that case.
 
+Build 19 was built but not run: build 20 answers more in the same run.
+`rpmh-regulator` drives one platform device per power rail, and both the USB
+PHYs (`pm_v8d_l2`, `pm_v8g_l3`) and UFS take their supplies from it, so live
+mode cannot simply leave it out, and a log on storage could not be written
+before it either. Build 20 loads it at its place with automatic binding off,
+then binds its devices one at a time, in name order, 5 s apart. A reset while
+binding the rail at place j brings Android back at about
+259 + 5 × (j − 1) + 2 to 5 s, so j = floor((seconds − 259) / 5) + 1; the
+device list comes from `ls /sys/bus/platform/drivers/qcom,rpmh-regulator`
+under Android, which binds the same devices.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

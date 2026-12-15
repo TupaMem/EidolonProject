@@ -89,9 +89,6 @@ is_blocked() {
     case "$1" in
         *ufs*|*rpmb*|*sdhci*|*mmc*) return 0 ;;
     esac
-    # Debug (build 19): build 18 reset the phone at place 40 of SLOW_MODULES,
-    # rpmh-regulator (place 39, pmic-pon-log, is the neighbour). Leave it out
-    # to see whether the reset goes away or moves.
     for b in $DEBUG_BLOCK; do [ "$1" = "$b" ] && return 0; done
     [ -r /op13/modules.block ] && grep -qx "$1" /op13/modules.block && return 0
     return 1
@@ -119,7 +116,12 @@ guard_block_devices() {
     return $found
 }
 
-DEBUG_BLOCK="rpmh-regulator rpmh_regulator"
+DEBUG_BLOCK=""
+# Debug (build 20): build 18 reset the phone at place 40 of SLOW_MODULES,
+# rpmh-regulator. It drives one platform device per power rail, so it is
+# loaded with automatic binding off and then bound to one rail at a time,
+# 5 s apart, to find the rail whose first request resets the phone.
+DEBUG_BIND="rpmh-regulator"
 # Retry passes per list; 0 means until a pass loads nothing new.
 LOAD_PASSES=0
 # Debug (build 17): build 16 reset the phone about 41 s in, while loading the
@@ -232,6 +234,28 @@ load_list /lib/modules
 : > /run/op13-modules.err
 load_list /lib/modules modules.load.recovery
 LOAD_PASSES=0
+# rpmh-regulator's devices, in name order (the order `ls` gives). Loading
+# the module with automatic binding off binds none of them; each is then
+# bound 2 s into its own 5 s slot. A reset while binding the rail at place j
+# brings Android back at about 259 + 5 x (j - 1) + 2..5 s after fastboot
+# boot (the module itself loads 5 s before the first one).
+bind_one_at_a_time() {
+    echo 0 > /sys/bus/platform/drivers_autoprobe
+    insmod "/lib/modules/$1.ko" 2>>/run/op13-modules.err || echo "failed: $1" >> /run/op13-modules.err
+    echo 1 > /sys/bus/platform/drivers_autoprobe
+    sleep 5
+    drv=/sys/bus/platform/drivers/qcom,rpmh-regulator
+    for d in /sys/bus/platform/devices/*; do
+        [ -r "$d/of_node/compatible" ] || continue
+        case "$(tr '\0' ' ' < "$d/of_node/compatible")" in
+            *qcom,rpmh-vrm-regulator*|*qcom,rpmh-arc-regulator*|*qcom,rpmh-xob-regulator*|*qcom,rpmh-pbs-regulator*) ;;
+            *) continue ;;
+        esac
+        sleep 2
+        echo "${d##*/}" > "$drv/bind" 2>/dev/null || echo "bind failed: ${d##*/}" >> /run/op13-modules.err
+        sleep 3
+    done
+}
 n=0
 for m in $SLOW_MODULES; do n=$((n + 1)); done
 # Not under QEMU (ci/live/qemu_smoke.sh): it has none of these modules.
@@ -239,7 +263,9 @@ has_flag op13.qemu && SLOW_MODULES=""
 log "loading $n more modules one at a time, 5 s apart"
 for m in $SLOW_MODULES; do
     sleep 2
-    if ! is_loaded "$m" && ! is_blocked "$m" && [ -f "/lib/modules/$m.ko" ]; then
+    if [ "$m" = "$DEBUG_BIND" ] && ! is_loaded "$m" && [ -f "/lib/modules/$m.ko" ]; then
+        bind_one_at_a_time "$m"
+    elif ! is_loaded "$m" && ! is_blocked "$m" && [ -f "/lib/modules/$m.ko" ]; then
         insmod "/lib/modules/$m.ko" 2>>/run/op13-modules.err || echo "failed: $m" >> /run/op13-modules.err
     fi
     sleep 3
