@@ -517,6 +517,21 @@ else
     log "apps-smmu held (SMMU=$SMMU); the camera CRM/RSC wait for op13-camera-on"
 fi
 
+# CPU frequency governor. Both kernels boot with "performance", which keeps
+# every core at its top clock (build 34: 3.53 and 4.32 GHz with the CPUs
+# idle, 66 C after a minute); on Android its own services pick the governor.
+# schedutil scales the clock with the load.
+set_governor() {
+    for p in /sys/devices/system/cpu/cpufreq/policy*; do
+        [ -w "$p/scaling_governor" ] || continue
+        grep -qw schedutil "$p/scaling_available_governors" 2>/dev/null || continue
+        [ "$(cat "$p/scaling_governor")" = schedutil ] && continue
+        echo schedutil > "$p/scaling_governor" 2>/dev/null &&
+            log "cpufreq ${p##*/}: schedutil"
+    done
+}
+set_governor
+
 
 # --- USB link to the PC: NCM network + ACM serial shell ---------------------
 G=/sys/kernel/config/usb_gadget/op13
@@ -802,6 +817,9 @@ if [ "$STAY" = 0 ]; then
     cp /run/op13-*.log /run/op13-*.err* /run/op13-live.id /newroot/run/op13-live/ 2>/dev/null
     guard_block_devices || stop_here "a block device appeared after the vendor modules"
 fi
+
+# The cpufreq driver may have come with the later modules.
+set_governor
 
 # --- Hand over to systemd (rebuilt kernel only) ------------------------------
 if [ "$STAY" = 0 ] && [ "$INIT" = systemd ]; then
