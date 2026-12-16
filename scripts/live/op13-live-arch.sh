@@ -185,7 +185,9 @@ case "$KERNEL_MODE" in
 esac
 
 # --- Arch root and boot image ---------------------------------------------------
-ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-${LINEAGE_FILE%.zip}$KTAG.erofs"
+# The root is built again when make_live_rootfs.sh changes (its hash is in the name).
+RS_SHA="$(sha256sum "$REPO/scripts/live/make_live_rootfs.sh" | cut -c1-8)"
+ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG.erofs"
 if [ ! -f "$ROOT" ]; then
     say "building the Arch root (fakeroot, no sudo)"
     rm -f -- "$ROOT.part"
