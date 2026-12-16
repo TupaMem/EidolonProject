@@ -369,6 +369,15 @@ share_internet() {
     case "$ans" in [yY]*) ;; *) say "no internet for the phone"; return 0 ;; esac
     OLD_FWD="$(cat /proc/sys/net/ipv4/ip_forward)"
     sudo sysctl -qw net.ipv4.ip_forward=1
+    # The way the phone's packets actually leave (asked once forwarding is on):
+    # with a VPN and policy routing that is the tunnel (tun0), not the main
+    # table's default route, and the rules below must name it.
+    local via
+    via="$(ip -4 route get 1.1.1.1 from "$PHONE_ADDR" iif "$iface" 2>/dev/null |
+        awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+    if [ -n "$via" ] && [ "$via" != "$up" ]; then
+        say "the phone's traffic leaves through $via (not $up)"; up="$via"
+    fi
     if command -v nft >/dev/null; then
         sudo nft add table ip op13live &&
         sudo nft add chain ip op13live post '{ type nat hook postrouting priority 100 ; }' &&

@@ -337,6 +337,10 @@ class InternetShareTests(unittest.TestCase):
         self.assertIn("[y/N]", share)
         self.assertLess(share.index("read -r ans < /dev/tty"), share.index("ip_forward=1"))
         self.assertIn('ip saddr "$PHONE_NET" oifname "$up" masquerade', share)
+        # A VPN with policy routing: the rules name the way out the phone's packets take.
+        route = share.index('ip -4 route get 1.1.1.1 from "$PHONE_ADDR" iif "$iface"')
+        self.assertLess(share.index("ip_forward=1"), route)
+        self.assertLess(route, share.index("nft add table"))
         clean = s[s.index("cleanup() {"):s.index("trap cleanup EXIT")]
         self.assertIn("nft delete table ip op13live", clean)
         self.assertIn("iptables -t nat -D POSTROUTING", clean)
