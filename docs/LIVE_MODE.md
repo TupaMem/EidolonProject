@@ -605,6 +605,29 @@ cause is still open. The same run with build 29 restarted the phone a few
 seconds after USB came up, so binding the camera CRM and RSC late resets
 the phone; it becomes a manual step next.
 
+Twenty-first result (2026-12-16, by hand in the build 28 root): kmod's
+`insmod` in the Arch root loads the same `system_dlkm` modules that stage 2
+could not, and with `depmod` and `modprobe --show-depends` the audio chain
+(`q6_notifier`, `gpr`, `spf_core`, `adsp_loader`) loads too. `msm_drm` is
+in, but `/sys/class/drm` is empty and only the SPSS remoteproc exists, as
+the interconnects predict.
+
+Build 30 changes three things:
+- **dlkm modules:** stage 2 runs `depmod` in the Arch root and loads every
+  module of `system_dlkm` and `vendor_dlkm` with its whole chain, in
+  dependency order, by kmod's `insmod`. A module whose chain holds a
+  blocked one (storage) is skipped with its chain. The logs are copied to
+  `/run/op13-live/` in the Arch root, so `cat /run/op13-live/*` over SSH
+  shows them.
+- **Camera block:** held from the start and bound only by hand: run
+  `op13-camera-on` over SSH, with `dmesg -w` open in a second SSH window to
+  see the last lines if the phone resets.
+- **Internet:** after SSH is up, `op13-live-arch.sh` asks whether to share
+  the PC's internet. On a yes it turns on forwarding and adds one masquerade
+  rule for 172.16.42.0/24 (and a UFW route rule if UFW is on), and sets the
+  phone's route, DNS (1.1.1.1) and clock; everything on the PC is put back
+  when the script ends.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

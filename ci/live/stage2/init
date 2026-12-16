@@ -41,6 +41,30 @@ for d in $HOLD_DEVICES; do
     f="/sys/bus/platform/devices/$d/driver_override"
     [ -w "$f" ] && echo op13-hold > "$f"
 done
+# op13-camera-on: what release_held does, as a command to run by hand (from
+# the serial shell, or from SSH in the Arch root), with dmesg -w open in
+# another window to see the last lines if the phone resets.
+write_camera_on() {
+    mkdir -p "${1%/*}"
+    cat > "$1" <<CAMEOF
+#!/bin/sh
+# Binds the camera block's CRM and RSC that stage 2 held back. Build 29 did
+# this at boot and the phone reset; watch dmesg -w in another window.
+for d in $HOLD_DEVICES; do
+    p=/sys/bus/platform/devices/\$d
+    [ -w "\$p/driver_override" ] || { echo "no device \$d"; continue; }
+    echo "op13-camera-on: binding \$d" > /dev/kmsg
+    echo > "\$p/driver_override"
+    [ -e "\$p/driver" ] || echo "\$d" > /sys/bus/platform/drivers_probe
+    if [ -e "\$p/driver" ]; then echo "bound: \$d"; else echo "still unbound: \$d"; fi
+    sleep 1
+done
+sleep 3
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+echo "devices still waiting: \$(grep -c . /sys/kernel/debug/devices_deferred 2>/dev/null)"
+CAMEOF
+    chmod 0755 "$1"
+}
 release_held() {
     for d in $HOLD_DEVICES; do
         p="/sys/bus/platform/devices/$d"
@@ -234,6 +258,53 @@ load_list() {
         bad=$((bad + 1)); echo "failed: $dir/$m" >> /run/op13-modules.err
     done < /run/op13-retry
     log "modules from $dir/$list: $ok loaded, $bad failed, $skipped blocked, $had already in"
+}
+
+# The dlkm modules of the Arch root. Build 28 loaded none of them with
+# busybox insmod, though kmod's insmod in the Arch root loads them by hand.
+# So kmod loads them here, in the order depmod gives, and a module whose
+# chain holds anything blocked is skipped with its whole chain.
+load_dlkm() {
+    kver="$(uname -r)"
+    [ -x /newroot/usr/bin/depmod ] && [ -x /newroot/usr/bin/modprobe ] || {
+        log "no kmod in the Arch root; busybox insmod instead"
+        load_list "$M/system_dlkm"; load_list "$M/vendor_dlkm"; return
+    }
+    mkdir -p "/newroot/usr/lib/modules/$kver"
+    ln -sfn /usr/lib/op13-live/modules "/newroot/usr/lib/modules/$kver/op13"
+    if ! chroot /newroot /usr/bin/depmod -a "$kver" 2>>/run/op13-dlkm.err; then
+        log "depmod failed; busybox insmod instead"
+        load_list "$M/system_dlkm"; load_list "$M/vendor_dlkm"; return
+    fi
+    for part in system_dlkm vendor_dlkm; do
+        [ -r "$M/$part/modules.load" ] || continue
+        ok=0; bad=0; skipped=0; had=0
+        while read -r m; do
+            m="${m##*/}"; name="${m%.ko}"
+            [ -n "$name" ] || continue
+            if is_loaded "$name"; then had=$((had + 1)); continue; fi
+            if ! chroot /newroot /usr/bin/modprobe --show-depends "$name" \
+                    > /run/op13-chain 2>>/run/op13-dlkm.err; then
+                bad=$((bad + 1)); echo "no chain: $name" >> /run/op13-dlkm.err; continue
+            fi
+            blocked=""
+            for f in $(awk '$1 == "insmod" {print $2}' /run/op13-chain); do
+                n="${f##*/}"; n="${n%.ko}"
+                is_blocked "$n" && blocked="$n"
+            done
+            if [ -n "$blocked" ]; then
+                skipped=$((skipped + 1)); echo "blocked: $name (needs $blocked)" >> /run/op13-dlkm.err; continue
+            fi
+            for f in $(awk '$1 == "insmod" {print $2}' /run/op13-chain); do
+                n="${f##*/}"; n="${n%.ko}"
+                is_loaded "$n" && continue
+                chroot /newroot /usr/bin/insmod "$f" 2>>/run/op13-dlkm.err ||
+                    echo "failed: $f" >> /run/op13-dlkm.err
+            done
+            if is_loaded "$name"; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
+        done < "$M/$part/modules.load"
+        log "modules from $part (kmod): $ok loaded, $bad failed, $skipped blocked, $had already in"
+    done
 }
 
 # Everything worth knowing when the USB link does not come up, written to the
@@ -471,11 +542,9 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
     sleep 2
     IFACE="$(cat "$G/functions/ncm.usb0/ifname" 2>/dev/null)"
     log "USB gadget on $UDC, network interface ${IFACE:-none}"
-    # With USB up, so that a reset here shows as USB going away.
-    release_held
-    sleep 3
-    mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
-    log "devices still waiting: $(grep -c . /sys/kernel/debug/devices_deferred 2>/dev/null)"
+    # Build 29 bound them here and the phone reset a few seconds later, so
+    # that is now a manual step: op13-camera-on (see write_camera_on).
+    write_camera_on /bin/op13-camera-on
 else
     log "no USB device controller came up"
     usb_report
@@ -576,6 +645,7 @@ fi
 
 if [ "$STAY" = 0 ]; then
     for d in dev proc sys run tmp; do mkdir -p "/newroot/$d"; done
+    write_camera_on /newroot/usr/local/bin/op13-camera-on
     mount --rbind /dev /newroot/dev
     mount --rbind /proc /newroot/proc
     mount --rbind /sys /newroot/sys
@@ -587,8 +657,10 @@ if [ "$STAY" = 0 ]; then
     # No Android ueventd here to answer firmware requests from user space.
     [ -w /sys/class/firmware/timeout ] && echo 1 > /sys/class/firmware/timeout
     M=/newroot/usr/lib/op13-live/modules
-    load_list "$M/system_dlkm"
-    load_list "$M/vendor_dlkm"
+    load_dlkm
+    # So that the logs can be read over SSH (the Arch root has its own /run).
+    mkdir -p /newroot/run/op13-live
+    cp /run/op13-*.log /run/op13-*.err* /newroot/run/op13-live/ 2>/dev/null
     guard_block_devices || stop_here "a block device appeared after the vendor modules"
 fi
 

@@ -23,6 +23,7 @@ SSH_PUBKEY="${SSH_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
 ALARM_KEY=68B3537F39A313B3E574D06777193F152BDBE6A6
 PC_ADDR=172.16.42.2
 PHONE_ADDR=172.16.42.1
+PHONE_NET=172.16.42.0/24
 WAIT_SSH="${OP13_WAIT_SSH:-900}"
 # Port for the root on this PC (packed into the boot image). Without
 # OP13_PORT the first free one of PORTS is taken.
@@ -257,10 +258,53 @@ open_firewall() {
         say "firewalld is on; if the phone never asks for the root: sudo firewall-cmd --zone=trusted --add-interface=$iface"
     fi
 }
+# This PC's internet for the phone (pacman), after a yes: forwarding on, one
+# masquerade rule for the phone's subnet, the phone's route, DNS and clock.
+# All of it on the PC is put back on exit.
+NAT_TOOL=""; NAT_UP=""; OLD_FWD=""; UFW_ROUTE=""
+SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+share_internet() {
+    local ans="" up
+    up="$(ip -4 route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+    [ -n "$up" ] || { say "this PC has no default route; the phone gets no internet"; return 0; }
+    echo "[?] Share this PC's internet ($up) with the phone until this script ends, so pacman works there? [y/N]" >&2
+    read -r ans < /dev/tty || ans=n
+    case "$ans" in [yY]*) ;; *) say "no internet for the phone"; return 0 ;; esac
+    OLD_FWD="$(cat /proc/sys/net/ipv4/ip_forward)"
+    sudo sysctl -qw net.ipv4.ip_forward=1
+    if command -v nft >/dev/null; then
+        sudo nft add table ip op13live &&
+        sudo nft add chain ip op13live post '{ type nat hook postrouting priority 100 ; }' &&
+        sudo nft add rule ip op13live post ip saddr "$PHONE_NET" oifname "$up" masquerade &&
+        NAT_TOOL=nft
+    elif command -v iptables >/dev/null; then
+        sudo iptables -t nat -A POSTROUTING -s "$PHONE_NET" -o "$up" -j MASQUERADE && NAT_TOOL=iptables
+    fi
+    [ -n "$NAT_TOOL" ] || { say "neither nft nor iptables worked; no internet for the phone"; return 0; }
+    NAT_UP="$up"
+    if command -v ufw >/dev/null && systemctl is-active --quiet ufw 2>/dev/null; then
+        UFW_ROUTE="route allow in on $iface out on $up"
+        # shellcheck disable=SC2086
+        sudo ufw $UFW_ROUTE >/dev/null
+    fi
+    # shellcheck disable=SC2086
+    ssh $SSH_OPTS "root@$PHONE_ADDR" "ip route replace default via $PC_ADDR &&
+        rm -f /etc/resolv.conf && echo 'nameserver 1.1.1.1' > /etc/resolv.conf &&
+        date -u -s @$(date -u +%s) >/dev/null" &&
+        say "the phone has this PC's internet (via $up); try: pacman -Sy" ||
+        say "the PC side is ready, but the phone's route was not set"
+}
 cleanup() {
     pkill -P "$SERVE" 2>/dev/null || true; kill "$SERVE" 2>/dev/null || true
     # shellcheck disable=SC2086
     [ -z "$UFW_RULE" ] || sudo ufw delete $UFW_RULE >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    [ -z "$UFW_ROUTE" ] || sudo ufw delete $UFW_ROUTE >/dev/null 2>&1 || true
+    case "$NAT_TOOL" in
+        nft) sudo nft delete table ip op13live 2>/dev/null || true ;;
+        iptables) sudo iptables -t nat -D POSTROUTING -s "$PHONE_NET" -o "$NAT_UP" -j MASQUERADE 2>/dev/null || true ;;
+    esac
+    [ -z "$OLD_FWD" ] || sudo sysctl -qw "net.ipv4.ip_forward=$OLD_FWD" 2>/dev/null || true
 }
 trap cleanup EXIT
 say "waiting for the phone's USB network (it comes up about a minute after the boot)"
@@ -283,4 +327,6 @@ while :; do
     sleep 2
 done
 say "the live system is up; everything you change stays in RAM"
-ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$PHONE_ADDR"
+share_internet
+# shellcheck disable=SC2086
+ssh $SSH_OPTS "root@$PHONE_ADDR"
