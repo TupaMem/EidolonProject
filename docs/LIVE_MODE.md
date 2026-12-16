@@ -674,6 +674,25 @@ Build 32 binds it the way Android does, before anything that does DMA:
   the order of build 30 (the camera block waits for `op13-camera-on`, which
   then cannot pull the SMMU in). The USB serial number ends in `-hold`.
 - **`op13-dmesg`:** `dmesg -w` without the charger driver's retry lines.
+Twenty-fourth result (2026-12-16, build 32): the apps SMMU bound 1 s after
+the camera CRM/RSC, USB and SSH came up, and `op13-load-dlkm vendor_dlkm`
+loaded 56 more modules with no reset. Nothing is left in
+`devices_deferred`; the GPU (`kgsl-3d0`) and video (`vidc`) bound with
+their SMMU banks; the five remoteprocs (spss, adsp, mss, cdsp, soccp) are
+there and offline (they need the modem and DSP firmware). No DRM device:
+the display's component list waits on `sde_cesta`, which probed at 3 s
+before the interconnects were up. Its probe then returns 0 although it
+failed (it returns the index of the path name), so it stays bound and
+empty, and its driver has no unbind file.
+
+Build 33:
+- **Display:** stage 2 holds `*.qcom,sde_cesta` from the start;
+  `op13-display-on` in the Arch root binds it once the interconnects are
+  up, then shows the display's component list and the DRM devices. The
+  display then takes the screen over from the bootloader, so the phone may
+  reset there.
+- **`op13-dmesg`** also leaves out the IPA firmware requests and the USB
+  audio switch's reset poll (`op13-dmesg -a` shows everything).
 - **Second SSH window:** `bash scripts/live/op13-ssh.sh`. Each live boot
   has a new host key, so plain `ssh` warns that it changed.
 

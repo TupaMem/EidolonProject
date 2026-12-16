@@ -76,7 +76,7 @@ class CameraHoldTests(unittest.TestCase):
     def test_camera_on_script_is_valid_shell(self):
         init = INIT.read_text()
         a = init.index("write_camera_on() {")
-        b = init.index("\n}\n", init.index('chmod 0755 "$1"')) + 3
+        b = init.index("\n}\n", init.index('chmod 0755 "$1"', a)) + 3
         with tempfile.TemporaryDirectory() as t:
             out = Path(t) / "bin/op13-camera-on"
             script = 'HOLD_DEVICES="adcb000.crm adc8000.rsc"\n' + init[a:b] + f"write_camera_on {out}\n"
@@ -112,6 +112,48 @@ class SecondWindowTests(unittest.TestCase):
         self.assertIn("-o UserKnownHostsFile=/dev/null", t)
         self.assertIn('"root@${OP13_PHONE_ADDR:-172.16.42.1}" "$@"', t)
         self.assertIn("scripts/live/op13-ssh.sh", SCRIPT.read_text())
+
+class DmesgFilterTests(unittest.TestCase):
+    def test_op13_dmesg_drops_the_repeating_lines(self) -> None:
+        init = INIT.read_text()
+        a = init.index("    printf '%s\\n' '#!/bin/sh' \\\n        '[ \"${1:-}\" = -a ]")
+        b = init.index("chmod 0755 /newroot/usr/local/bin/op13-dmesg", a)
+        block = init[a:b].replace("/newroot/usr/local/bin/op13-dmesg", "$OUT").rstrip(" &\n")
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "dmesg").write_text("#!/bin/sh\nprintf 'OPLUS_CHG x\\nipa_fws.mdt failed\\nkeep me\\n"
+                                     "wcd_usbss_is_in_reset_state\\n'\n")
+            (d / "dmesg").chmod(0o755)
+            env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "OUT": str(d / "f")}
+            subprocess.run(["sh", "-c", block], check=True, env=env)
+            out = subprocess.run(["sh", str(d / "f")], env=env, capture_output=True, text=True).stdout
+            self.assertEqual(out, "keep me\n")
+            out = subprocess.run(["sh", str(d / "f"), "-a"], env=env, capture_output=True, text=True).stdout
+            self.assertEqual(out.count("\n"), 4)
+
+class DisplayHoldTests(unittest.TestCase):
+    """Build 32: sde-cesta probed before the interconnects stays bound but empty."""
+
+    def test_held_before_the_modules_and_bound_by_hand(self) -> None:
+        init = INIT.read_text()
+        self.assertIn('CESTA_GLOB="*.qcom,sde_cesta"', init)
+        hold = init.index('for d in /sys/bus/platform/devices/$CESTA_GLOB; do')
+        self.assertLess(hold, init.index("load_list /lib/modules\n"))
+        self.assertIn("write_display_on /newroot/usr/local/bin/op13-display-on", init)
+
+    def test_display_on_script_is_valid_shell(self) -> None:
+        init = INIT.read_text()
+        a = init.index('CESTA_GLOB="')
+        b = init.index("# op13-camera-on: what release_held does")
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "op13-display-on"
+            script = init[a:b].replace("for d in /sys/bus", "for d in /nonexistent") + f"write_display_on {out}\n"
+            subprocess.run(["sh", "-c", script], check=True)
+            text = out.read_text()
+            subprocess.run(["sh", "-n", str(out)], check=True)
+            self.assertIn("for p in /sys/bus/platform/devices/*.qcom,sde_cesta; do", text)
+            self.assertIn('echo "$d" > /sys/bus/platform/drivers_probe', text)
+            self.assertIn("device_component/*mdss_mdp*", text)
 
 class SmmuOrderTests(unittest.TestCase):
     """Build 30: binding apps-smmu after USB had started reset the phone."""

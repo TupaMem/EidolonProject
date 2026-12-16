@@ -42,6 +42,39 @@ for d in $HOLD_DEVICES; do
     f="/sys/bus/platform/devices/$d/driver_override"
     [ -w "$f" ] && echo op13-hold > "$f"
 done
+# The display's sde-cesta (msm_drm registers its driver) gets its
+# interconnect paths in probe. Probed before the interconnects are up, it
+# fails there but returns 0 (ret still holds the index of the path name),
+# so it stays bound with nothing set up and never adds itself to the DRM
+# device, which then waits for it for ever (build 32). Its driver has no
+# unbind file, so it is held here and bound by hand once the interconnects
+# are up: op13-display-on (write_display_on).
+CESTA_GLOB="*.qcom,sde_cesta"
+for d in /sys/bus/platform/devices/$CESTA_GLOB; do
+    [ -w "$d/driver_override" ] && echo op13-hold > "$d/driver_override"
+done
+write_display_on() {
+    mkdir -p "${1%/*}"
+    cat > "$1" <<DISPEOF
+#!/bin/sh
+# Binds the display's sde-cesta that stage 2 held back; the DRM device
+# follows and takes the screen over from the bootloader. The phone may
+# reset here: watch op13-dmesg in another window.
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+for p in /sys/bus/platform/devices/$CESTA_GLOB; do
+    [ -w "\$p/driver_override" ] || { echo "no sde-cesta device"; exit 1; }
+    d="\${p##*/}"
+    echo "op13-display-on: binding \$d" > /dev/kmsg
+    echo > "\$p/driver_override"
+    [ -e "\$p/driver" ] || echo "\$d" > /sys/bus/platform/drivers_probe
+    if [ -e "\$p/driver" ]; then echo "bound: \$d"; else echo "still unbound: \$d"; fi
+done
+sleep 5
+for f in /sys/kernel/debug/device_component/*mdss_mdp*; do [ -r "\$f" ] && cat "\$f"; done
+echo "DRM: \$(ls /sys/class/drm | tr '\n' ' ')"
+DISPEOF
+    chmod 0755 "$1"
+}
 # op13-camera-on: what release_held does, as a command to run by hand (from
 # the serial shell, or from SSH in the Arch root), with dmesg -w open in
 # another window to see the last lines if the phone resets.
@@ -737,10 +770,15 @@ fi
 if [ "$STAY" = 0 ]; then
     for d in dev proc sys run tmp; do mkdir -p "/newroot/$d"; done
     write_camera_on /newroot/usr/local/bin/op13-camera-on
+    write_display_on /newroot/usr/local/bin/op13-display-on
     write_power_tools /newroot/usr/local/bin
-    # dmesg -w without the charger driver's retry lines (about 30 a second
-    # while its I2C bus waits for the interconnects).
-    printf '%s\n' '#!/bin/sh' 'exec dmesg -w "$@" | grep --line-buffered -v OPLUS_CHG' \
+    # dmesg -w without the lines that repeat for ever in live mode: the
+    # charger driver's retries (about 30 a second), the IPA asking for its
+    # firmware (ipa_fws, on the modem partition) twice a second, and the USB
+    # audio switch's reset poll every 15 s. op13-dmesg -a shows everything.
+    printf '%s\n' '#!/bin/sh' \
+        '[ "${1:-}" = -a ] && { shift; exec dmesg -w "$@"; }' \
+        'exec dmesg -w "$@" | grep --line-buffered -vE "OPLUS_CHG|ipa_fws|ipa_smmu_perph_cb_probe|wcd_usbss_is_in_reset"' \
         > /newroot/usr/local/bin/op13-dmesg && chmod 0755 /newroot/usr/local/bin/op13-dmesg
     mount --rbind /dev /newroot/dev
     mount --rbind /proc /newroot/proc
