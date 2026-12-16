@@ -27,6 +27,30 @@ log() {
     echo "op13-live: $*" >> /run/op13-live.log 2>/dev/null || true
 }
 
+# The camera block's power manager (adcb000.crm) and its RPMh controller
+# (adc8000.rsc) read camera registers when they probe. Those read as zero
+# until camcc-sun has switched on cam_cc_drv_ahb_clk, and camcc-sun loads
+# late here, so both failed for good with -EINVAL (build 28). The memory
+# interconnects (mc_virt, mmss_noc, gem_noc) then wait for their camera
+# votes for ever, and the modem, ADSP, display and GPU wait for those.
+# rpmh-rsc also leaves a device behind when it fails, so it cannot simply be
+# probed again. So both are held back here and bound once every module is in
+# (release_held).
+HOLD_DEVICES="adcb000.crm adc8000.rsc"
+for d in $HOLD_DEVICES; do
+    f="/sys/bus/platform/devices/$d/driver_override"
+    [ -w "$f" ] && echo op13-hold > "$f"
+done
+release_held() {
+    for d in $HOLD_DEVICES; do
+        p="/sys/bus/platform/devices/$d"
+        [ -w "$p/driver_override" ] || { log "no device $d"; continue; }
+        echo > "$p/driver_override"
+        [ -e "$p/driver" ] || echo "$d" > /sys/bus/platform/drivers_probe 2>/dev/null
+        if [ -e "$p/driver" ]; then log "bound late: $d"; else log "still unbound: $d"; fi
+    done
+}
+
 if grep -qw devtmpfs /proc/filesystems; then
     mount -t devtmpfs devtmpfs /dev
 else
@@ -447,6 +471,11 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
     sleep 2
     IFACE="$(cat "$G/functions/ncm.usb0/ifname" 2>/dev/null)"
     log "USB gadget on $UDC, network interface ${IFACE:-none}"
+    # With USB up, so that a reset here shows as USB going away.
+    release_held
+    sleep 3
+    mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+    log "devices still waiting: $(grep -c . /sys/kernel/debug/devices_deferred 2>/dev/null)"
 else
     log "no USB device controller came up"
     usb_report

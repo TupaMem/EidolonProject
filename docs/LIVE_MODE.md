@@ -158,6 +158,13 @@ extracting them for writing.
    python3 scripts/lineage/fetch_lineage.py ./lineage-zip --file <lineage_file from BUILD_INFO.txt>
    python3 scripts/lineage/lineage_extract.py ./lineage-zip/<that file> ./op13-lineage
    ```
+3. **Arch in RAM, in one command.** With `ArchLinuxARM-aarch64-latest.tar.gz`
+   and its `.sig` downloaded, `bash scripts/live/op13-live-arch.sh
+   ArchLinuxARM-aarch64-latest.tar.gz` does steps 2 and 3 below: it checks
+   the signature against the Arch Linux ARM build key, downloads the newest
+   live artifact and its LineageOS build, builds the root here with your SSH
+   key, boots the phone, sets 172.16.42.2 on its USB adapter (sudo) and opens
+   SSH. A second run reuses the downloads. By hand:
 3. **Arch in RAM.** Build the root and pack its checksum in, using the
    template from the same artifact:
    ```bash
@@ -576,6 +583,20 @@ the live gadget (1d6b:0104) at +55 s after `fastboot boot`, and
 loaded was the fix: the EUD's probe had failed for good because it ran
 before the PDC.
 
+Nineteenth result (2026-12-16, a dump from the build 28 shell): almost
+everything still waiting (the modem, ADSP, CDSP and SoCCP remoteprocs,
+`msm_drm`, the GPU and camera SMMU TBUs, PCIe, the GENI I2C and SPI
+controllers) waits for three interconnect providers: `mc_virt`,
+`mmss_noc` and `gem_noc`. Those are the only ones whose bcm voters include
+the camera block's `cam_ife_0` to `cam_ife_2`, which live under the camera
+RSC. At 1.46 s the camera power manager (`adcb000.crm`) and the camera RSC
+(`adc8000.rsc`) failed for good with -EINVAL: both read camera registers
+when they probe, and those read as zero until `camcc-sun` turns on
+`cam_cc_drv_ahb_clk`, which happens later here. From build 29 stage 2 holds
+both devices back (`driver_override`) from the start and binds them once
+USB is up, after every module; the log then says `bound late:` and how many
+devices are still waiting.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
@@ -608,3 +629,4 @@ before the PDC.
 | `scripts/live/op13_live_patch.py` | Puts the LineageOS kernel and first-stage modules into the template. |
 | `scripts/live/make_live_rootfs.sh` | Arch root as erofs, with modules, firmware and your SSH key. |
 | `scripts/live/serve_live.sh` | Serves the root over the USB link only. |
+| `scripts/live/op13-live-arch.sh` | The Arch live boot in one command (PC side). |

@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# The whole Arch live boot in one command, on your PC. UNTESTED ON A PHONE.
+#
+#   bash scripts/live/op13-live-arch.sh ArchLinuxARM-aarch64-latest.tar.gz [RUN_ID]
+#
+# It downloads the live image artifact of a live-lineage.yml run (the newest
+# successful one without RUN_ID) and the LineageOS build that run used,
+# checks both, builds the Arch root here with your SSH key (the key never
+# leaves this PC), packs the root's checksum into the boot image, serves the
+# root over the USB cable, `fastboot boot`s the phone and opens SSH. Nothing
+# is written to the phone: the image is booted, never flashed, and the root
+# lives in RAM.
+#
+# The Arch tarball needs its .sig next to it; the signature is checked
+# against the Arch Linux ARM build key. Work files go to ./op13-live-work
+# (OP13_WORK); a second run reuses the downloads and the root.
+set -Eeuo pipefail
+
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+GH_REPO="${OP13_GH_REPO:-TupaMem/oneplus13-headless-linux-sm8750}"
+WORK="${OP13_WORK:-./op13-live-work}"
+SSH_PUBKEY="${SSH_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
+ALARM_KEY=68B3537F39A313B3E574D06777193F152BDBE6A6
+PC_ADDR=172.16.42.2
+PHONE_ADDR=172.16.42.1
+WAIT_SSH="${OP13_WAIT_SSH:-900}"
+
+say() { echo "[*] $*" >&2; }
+die() { echo "[!] $*" >&2; exit 1; }
+
+TARBALL="${1:-}"
+RUN_ID="${2:-}"
+[ -n "$TARBALL" ] || die "Usage: op13-live-arch.sh ArchLinuxARM-aarch64-latest.tar.gz [RUN_ID]"
+[ -f "$TARBALL" ] || die "No tarball $TARBALL"
+[ -f "$TARBALL.sig" ] || die "No $TARBALL.sig next to the tarball (download it from the same place)."
+case "$RUN_ID" in *[!0-9]*) die "RUN_ID must be a number." ;; esac
+for t in gh gpg python3 fastboot sha256sum ip fakeroot mkfs.erofs ssh; do
+    command -v "$t" >/dev/null || die "Missing $t."
+done
+[ -f "$SSH_PUBKEY" ] || die "No SSH public key $SSH_PUBKEY (make one with ssh-keygen -t ed25519, or set SSH_PUBKEY)."
+
+# --- Arch Linux ARM signature -------------------------------------------------
+say "checking the Arch Linux ARM signature"
+gpg --list-keys "$ALARM_KEY" >/dev/null 2>&1 ||
+    gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys "$ALARM_KEY" >/dev/null 2>&1 ||
+    die "Could not get the Arch Linux ARM build key $ALARM_KEY."
+status="$(gpg --status-fd 1 --verify "$TARBALL.sig" "$TARBALL" 2>/dev/null || true)"
+echo "$status" | grep -q "^\[GNUPG:\] GOODSIG " &&
+    echo "$status" | grep -Eq "^\[GNUPG:\] VALIDSIG .*$ALARM_KEY" ||
+    die "$TARBALL is not signed by the Arch Linux ARM build key; not using it."
+ARCH_SHA="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
+
+mkdir -p "$WORK"
+WORK="$(cd "$WORK" && pwd)"
+TARBALL="$(readlink -f "$TARBALL")"
+
+# --- Live image artifact --------------------------------------------------------
+if [ -z "$RUN_ID" ]; then
+    RUN_ID="$(gh api "repos/$GH_REPO/actions/workflows/live-lineage.yml/runs?status=success&per_page=1" \
+        --jq '.workflow_runs[0].id')"
+    [ -n "$RUN_ID" ] && [ "$RUN_ID" != null ] || die "No successful live-lineage run found."
+fi
+ART="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts" \
+    --jq '[.artifacts[] | select(.name | startswith("op13-live-lineage-"))][0].name')"
+[ -n "$ART" ] && [ "$ART" != null ] || die "Run $RUN_ID has no op13-live-lineage artifact (they expire after 14 days)."
+LIVE="$WORK/$ART"
+if [ ! -f "$LIVE/SHA256SUMS" ]; then
+    say "downloading $ART (run $RUN_ID)"
+    gh run download "$RUN_ID" -R "$GH_REPO" -n "$ART" -D "$LIVE"
+fi
+(cd "$LIVE" && sha256sum --quiet -c SHA256SUMS) || die "$ART does not match its SHA256SUMS."
+LINEAGE_FILE="$(sed -n 's/^lineage_file=//p' "$LIVE/BUILD_INFO.txt")"
+case "$LINEAGE_FILE" in lineage-*-dodge-signed.zip) ;; *) die "No LineageOS file name in $LIVE/BUILD_INFO.txt" ;; esac
+
+# --- LineageOS parts ------------------------------------------------------------
+STOCK="$WORK/lineage-${LINEAGE_FILE%.zip}"
+if [ ! -f "$STOCK/MANIFEST.txt" ]; then
+    if [ ! -f "$WORK/lineage-zip/$LINEAGE_FILE" ]; then
+        say "downloading $LINEAGE_FILE (about 3 GB) from LineageOS"
+        python3 "$REPO/scripts/lineage/fetch_lineage.py" "$WORK/lineage-zip" --file "$LINEAGE_FILE" >/dev/null
+    fi
+    say "taking the kernel, modules and firmware out of it"
+    rm -rf -- "$STOCK.part"
+    python3 "$REPO/scripts/lineage/lineage_extract.py" "$WORK/lineage-zip/$LINEAGE_FILE" "$STOCK.part"
+    mv -- "$STOCK.part" "$STOCK"
+fi
+
+# --- Arch root and boot image ---------------------------------------------------
+ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-${LINEAGE_FILE%.zip}.erofs"
+if [ ! -f "$ROOT" ]; then
+    say "building the Arch root (fakeroot, no sudo)"
+    rm -f -- "$ROOT.part"
+    ARCH_TARBALL="$TARBALL" ARCH_TARBALL_SHA256="$ARCH_SHA" STOCK_DIR="$STOCK" \
+        SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
+    mv -- "$ROOT.part" "$ROOT"
+fi
+ROOT_SHA="$(sha256sum "$ROOT" | cut -d' ' -f1)"
+IMG="$WORK/op13-live-$RUN_ID.img"
+python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-live-template.img" \
+    --stock-boot "$STOCK/images/boot.img" --first-stage-modules "$STOCK/modules/vendor_boot" \
+    --root-sha256 "$ROOT_SHA" -o "$IMG"
+say "boot image $IMG (root $ROOT_SHA)"
+
+# --- Boot ---------------------------------------------------------------------
+LOG="$WORK/serve-$(date +%Y%m%d-%H%M%S).log"
+bash "$REPO/scripts/live/serve_live.sh" "$ROOT" > "$LOG" 2>&1 &
+SERVE=$!
+trap 'pkill -P "$SERVE" 2>/dev/null || true; kill "$SERVE" 2>/dev/null || true' EXIT
+
+if ! fastboot devices 2>/dev/null | grep -q fastboot; then
+    if command -v adb >/dev/null && adb get-state >/dev/null 2>&1; then
+        say "rebooting the phone into the bootloader"
+        adb reboot bootloader
+    else
+        say "put the phone into the bootloader: power off, then hold Power + Volume down"
+    fi
+    i=0
+    until fastboot devices 2>/dev/null | grep -q fastboot; do
+        i=$((i + 1)); [ "$i" -le 120 ] || die "No phone in fastboot after 120 s."
+        sleep 1
+    done
+fi
+say "fastboot boot (booted from RAM, never flashed)"
+fastboot boot "$IMG"
+
+# The phone's USB network adapter: the live gadget is 1d6b:0104.
+live_iface() {
+    local n d
+    for n in /sys/class/net/*; do
+        d="$(readlink -f "$n/device" 2>/dev/null)" || continue
+        while [ -n "$d" ] && [ "$d" != / ]; do
+            if [ -f "$d/idVendor" ]; then
+                [ "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = 1d6b:0104 ] && { echo "${n##*/}"; return 0; }
+                break
+            fi
+            d="${d%/*}"
+        done
+    done
+    return 1
+}
+say "waiting for the phone's USB network (it comes up about a minute after the boot)"
+start="$(date +%s)"; iface=""
+while :; do
+    [ $(( $(date +%s) - start )) -lt "$WAIT_SSH" ] || die "No SSH after $WAIT_SSH s. Serial shell: sudo picocom -b 115200 /dev/ttyACM0; server log: $LOG"
+    if [ -z "$iface" ] && iface="$(live_iface)"; then
+        say "phone's adapter: $iface"
+        ip -4 -o addr show dev "$iface" | grep -q " $PC_ADDR/" ||
+            sudo ip addr add "$PC_ADDR/24" dev "$iface"
+        sudo ip link set "$iface" up
+    fi
+    if [ -n "$iface" ] && (exec 3<>"/dev/tcp/$PHONE_ADDR/22") 2>/dev/null; then
+        break
+    fi
+    sleep 2
+done
+say "the live system is up; everything you change stays in RAM"
+ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$PHONE_ADDR"
