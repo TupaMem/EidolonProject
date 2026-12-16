@@ -324,6 +324,41 @@ usb_code() {
     echo "$c"
 }
 
+# --- Camera flash as a status light -------------------------------------------
+# The PMIC's flash LED (leds-qti-flash) loads once oplus_chg_v2 does, and
+# needs no firmware, so it can show the USB code where nothing else can.
+# Downstream drivers have torch LEDs plus a "switch" LED that turns them on.
+# A quarter of the torch current and short flashes keep it cool.
+torch() {  # on|off
+    for l in /sys/class/leds/*torch*; do
+        [ -w "$l/brightness" ] || continue
+        if [ "$1" = on ]; then
+            m="$(cat "$l/max_brightness" 2>/dev/null)"; m=$(( ${m:-100} / 4 ))
+            [ "$m" -gt 0 ] || m=1
+            echo "$m" > "$l/brightness" 2>/dev/null
+        else
+            echo 0 > "$l/brightness" 2>/dev/null
+        fi
+    done
+    for l in /sys/class/leds/*switch*; do
+        [ -w "$l/brightness" ] || continue
+        if [ "$1" = on ]; then echo 1 > "$l/brightness"; else echo 0 > "$l/brightness"; fi 2>/dev/null
+    done
+}
+flash() {  # SECONDS_ON SECONDS_OFF
+    torch on; sleep "$1"; torch off; sleep "$2"
+}
+# CODE as tens and units: one long flash (1.5 s) per ten, then one short
+# flash (0.4 s) per unit, a 4 s pause, and again until the restart.
+blink_code() {
+    while :; do
+        t=$(($1 / 10)); u=$(($1 % 10))
+        while [ "$t" -gt 0 ]; do flash 1.5 0.8; t=$((t - 1)); done
+        while [ "$u" -gt 0 ]; do flash 0.4 0.6; u=$((u - 1)); done
+        sleep 4
+    done
+}
+
 force_device_role() {
     # Qualcomm's dwc3-msm glue: LineageOS's recovery (init.qcom.recovery.rc)
     # writes "peripheral" to its "mode" file; without that, the role waits
@@ -392,6 +427,8 @@ else
                 left=$((T0 + USB_BASE + 30 * code - $(cut -d. -f1 /proc/uptime)))
                 [ "$left" -gt 0 ] || left=0
                 log "USB code $code; restarting in $left s"
+                log "flash LEDs: $(ls /sys/class/leds 2>/dev/null | grep -iE 'torch|switch|flash' | tr '\n' ' ')"
+                blink_code "$code" &
                 sleep "$left"
                 /bin/op13-reboot ;;
             restart)

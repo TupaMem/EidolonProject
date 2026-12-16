@@ -533,6 +533,11 @@ reset. Its code is 1 + X + 2Y + 4Z, or 9 if `ldob5` is bound at the end:
 
 Code = round((seconds − 298) / 30).
 
+From build 28 the USB code also goes out on the camera flash while stage 2
+waits to restart: one long flash (1.5 s) per ten, one short flash (0.4 s)
+per unit, a 4 s pause, and again. `leds-qti-flash` now loads, since
+`oplus_chg_v2` does. Code 12 is one long and two short flashes.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

@@ -336,6 +336,25 @@ class LiveScriptTests(unittest.TestCase):
                         self.assertEqual(code(bool(X), bool(Y), bool(Z)), str(1 + X + 2 * Y + 4 * Z))
             self.assertEqual(code(True, True, True, True), "9")
         self.assertIn("USB_BASE=270\n", init)
+        # The code also goes out on the camera flash, while stage 2 waits.
+        tail = init.split("no USB device controller came up")[1]
+        self.assertLess(tail.index('blink_code "$code" &'), tail.index('sleep "$left"'))
+        blink = init[init.index("torch() {"):init.index("\n}\n", init.index("blink_code() {")) + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            leds = Path(tmp)
+            (leds / "led:torch_0").mkdir()
+            (leds / "led:torch_0/max_brightness").write_text("500\n")
+            (leds / "led:torch_0/brightness").write_text("0\n")
+            (leds / "led:switch_0").mkdir()
+            (leds / "led:switch_0/brightness").write_text("0\n")
+            log = leds / "log"
+            script = blink.replace("/sys/class/leds", str(leds)).replace(
+                "torch on; sleep", f'torch on; echo on >> {log}; sleep').replace(
+                'sleep "$1"', "true").replace('sleep "$2"', "true").replace(
+                "sleep 4", "exit 0") + "\n( blink_code 12 )\n"
+            subprocess.run(["sh", "-c", script], check=True)
+            self.assertEqual(log.read_text().count("on"), 3)
+            self.assertEqual((leds / "led:torch_0/brightness").read_text().strip(), "0")
         self.assertIn(': > /run/op13-rails-seen-at-load', init)
 
     def test_modules_archive_needs_modules_load(self) -> None:
