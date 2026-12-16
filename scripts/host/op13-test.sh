@@ -62,7 +62,9 @@ watch_usb() {
     echo "== watch started $(date -u +%FT%TZ)" >> "$log"
     # ${readers:-}: the RETURN trap stays set after this function returns and
     # fires again on later returns, where the local is gone (set -u).
-    trap 'for p in ${readers:-}; do kill "$p" 2>/dev/null || true; done; trap - RETURN' RETURN
+    # Each reader is a subshell running (sudo) cat | sed; kill its children
+    # first, or the cat lives on and keeps taking the serial port's output.
+    trap 'for p in ${readers:-}; do pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done; trap - RETURN' RETURN
     while :; do
         now="$(date +%s)"
         cur="$(usb_state)"
