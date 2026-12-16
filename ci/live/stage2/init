@@ -698,6 +698,10 @@ if [ "$STAY" = 0 ]; then
     for d in dev proc sys run tmp; do mkdir -p "/newroot/$d"; done
     write_camera_on /newroot/usr/local/bin/op13-camera-on
     write_power_tools /newroot/usr/local/bin
+    # dmesg -w without the charger driver's retry lines (about 30 a second
+    # while its I2C bus waits for the interconnects).
+    printf '%s\n' '#!/bin/sh' 'exec dmesg -w "$@" | grep --line-buffered -v OPLUS_CHG' \
+        > /newroot/usr/local/bin/op13-dmesg && chmod 0755 /newroot/usr/local/bin/op13-dmesg
     mount --rbind /dev /newroot/dev
     mount --rbind /proc /newroot/proc
     mount --rbind /sys /newroot/sys
