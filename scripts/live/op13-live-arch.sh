@@ -24,6 +24,10 @@ ALARM_KEY=68B3537F39A313B3E574D06777193F152BDBE6A6
 PC_ADDR=172.16.42.2
 PHONE_ADDR=172.16.42.1
 WAIT_SSH="${OP13_WAIT_SSH:-900}"
+# Port for the root on this PC (packed into the boot image); OP13_PORT=8080 if
+# 8000 is taken.
+PORT="${OP13_PORT:-8000}"
+case "$PORT" in ''|*[!0-9]*) echo "[!] OP13_PORT must be a number." >&2; exit 1 ;; esac
 
 say() { echo "[*] $*" >&2; }
 die() { echo "[!] $*" >&2; exit 1; }
@@ -96,20 +100,22 @@ if [ ! -f "$ROOT" ]; then
 fi
 ROOT_SHA="$(sha256sum "$ROOT" | cut -d' ' -f1)"
 IMG="$WORK/op13-live-$RUN_ID.img"
+# Made here from the template each time (the root checksum may change).
+rm -f -- "$IMG"
 python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-live-template.img" \
     --stock-boot "$STOCK/images/boot.img" --first-stage-modules "$STOCK/modules/vendor_boot" \
-    --root-sha256 "$ROOT_SHA" -o "$IMG"
+    --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
 say "boot image $IMG (root $ROOT_SHA)"
 
 # --- Boot ---------------------------------------------------------------------
-# The boot image asks for the root on port 8000; check it is free before
+# The boot image asks for the root on $PORT; check it is free before
 # the phone boots, since nothing else may answer there.
-if command -v ss >/dev/null && ss -Hltn "sport = :8000" 2>/dev/null | grep -q .; then
-    ss -ltnp "sport = :8000" >&2 2>/dev/null || true
-    die "Port 8000 is already in use on this PC (an earlier serve_live.sh?). Stop it, then run this again."
+if command -v ss >/dev/null && ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; then
+    ss -ltnp "sport = :$PORT" >&2 2>/dev/null || true
+    die "Port $PORT is already in use on this PC. Stop that program, or run again with OP13_PORT=8080."
 fi
 LOG="$WORK/serve-$(date +%Y%m%d-%H%M%S).log"
-bash "$REPO/scripts/live/serve_live.sh" "$ROOT" > "$LOG" 2>&1 &
+HTTP_PORT="$PORT" bash "$REPO/scripts/live/serve_live.sh" "$ROOT" > "$LOG" 2>&1 &
 SERVE=$!
 trap 'pkill -P "$SERVE" 2>/dev/null || true; kill "$SERVE" 2>/dev/null || true' EXIT
 
