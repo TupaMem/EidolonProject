@@ -260,52 +260,22 @@ load_list() {
     log "modules from $dir/$list: $ok loaded, $bad failed, $skipped blocked, $had already in"
 }
 
-# The dlkm modules of the Arch root. Build 28 loaded none of them with
-# busybox insmod, though kmod's insmod in the Arch root loads them by hand.
-# So kmod loads them here, in the order depmod gives, and a module whose
-# chain holds anything blocked is skipped with its whole chain.
+# The dlkm modules of the Arch root, by op13-load-dlkm inside it (kmod's
+# insmod, each module with its chain in depmod's order; busybox insmod
+# loaded none of them in build 28). Only system_dlkm at boot: vendor_dlkm
+# is a manual step over SSH (op13-load-dlkm vendor_dlkm), so that a reset
+# there leaves the last module named on the screen.
 load_dlkm() {
-    kver="$(uname -r)"
-    [ -x /newroot/usr/bin/depmod ] && [ -x /newroot/usr/bin/modprobe ] || {
-        log "no kmod in the Arch root; busybox insmod instead"
-        load_list "$M/system_dlkm"; load_list "$M/vendor_dlkm"; return
-    }
-    mkdir -p "/newroot/usr/lib/modules/$kver"
-    ln -sfn /usr/lib/op13-live/modules "/newroot/usr/lib/modules/$kver/op13"
-    if ! chroot /newroot /usr/bin/depmod -a "$kver" 2>>/run/op13-dlkm.err; then
-        log "depmod failed; busybox insmod instead"
-        load_list "$M/system_dlkm"; load_list "$M/vendor_dlkm"; return
+    mkdir -p /newroot/usr/local/bin /newroot/run/op13-live
+    cp /bin/op13-load-dlkm /newroot/usr/local/bin/ || { log "no op13-load-dlkm"; return 0; }
+    [ -r /op13/modules.block ] && cp /op13/modules.block /newroot/usr/lib/op13-live/modules.block
+    if [ ! -x /newroot/usr/bin/modprobe ] || [ ! -x /newroot/usr/bin/depmod ]; then
+        log "no kmod in the Arch root; dlkm modules not loaded"; return 0
     fi
-    for part in system_dlkm vendor_dlkm; do
-        [ -r "$M/$part/modules.load" ] || continue
-        ok=0; bad=0; skipped=0; had=0
-        while read -r m; do
-            m="${m##*/}"; name="${m%.ko}"
-            [ -n "$name" ] || continue
-            if is_loaded "$name"; then had=$((had + 1)); continue; fi
-            if ! chroot /newroot /usr/bin/modprobe --show-depends "$name" \
-                    > /run/op13-chain 2>>/run/op13-dlkm.err; then
-                bad=$((bad + 1)); echo "no chain: $name" >> /run/op13-dlkm.err; continue
-            fi
-            blocked=""
-            for f in $(awk '$1 == "insmod" {print $2}' /run/op13-chain); do
-                n="${f##*/}"; n="${n%.ko}"
-                is_blocked "$n" && blocked="$n"
-            done
-            if [ -n "$blocked" ]; then
-                skipped=$((skipped + 1)); echo "blocked: $name (needs $blocked)" >> /run/op13-dlkm.err; continue
-            fi
-            for f in $(awk '$1 == "insmod" {print $2}' /run/op13-chain); do
-                n="${f##*/}"; n="${n%.ko}"
-                is_loaded "$n" && continue
-                chroot /newroot /usr/bin/insmod "$f" 2>>/run/op13-dlkm.err ||
-                    echo "failed: $f" >> /run/op13-dlkm.err
-            done
-            if is_loaded "$name"; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
-        done < "$M/$part/modules.load"
-        log "modules from $part (kmod): $ok loaded, $bad failed, $skipped blocked, $had already in"
-    done
+    chroot /newroot /usr/local/bin/op13-load-dlkm system_dlkm > /run/op13-dlkm.log 2>&1
+    grep -v '^op13-load-dlkm: + ' /run/op13-dlkm.log | while read -r l; do log "$l"; done
 }
+
 
 # Everything worth knowing when the USB link does not come up, written to the
 # kernel log so that it survives a warm restart in /sys/fs/pstore.

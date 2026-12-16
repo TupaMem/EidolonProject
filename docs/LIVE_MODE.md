@@ -613,12 +613,14 @@ in, but `/sys/class/drm` is empty and only the SPSS remoteproc exists, as
 the interconnects predict.
 
 Build 30 changes three things:
-- **dlkm modules:** stage 2 runs `depmod` in the Arch root and loads every
-  module of `system_dlkm` and `vendor_dlkm` with its whole chain, in
-  dependency order, by kmod's `insmod`. A module whose chain holds a
-  blocked one (storage) is skipped with its chain. The logs are copied to
-  `/run/op13-live/` in the Arch root, so `cat /run/op13-live/*` over SSH
-  shows them.
+- **dlkm modules:** a new `op13-load-dlkm` in the Arch root runs `depmod`
+  and loads each module with its whole chain, in dependency order, by
+  kmod's `insmod`. A module whose chain holds a blocked one (storage) is
+  skipped with its chain. Stage 2 runs it for `system_dlkm` only;
+  `vendor_dlkm` (audio, display, Wi-Fi, camera drivers) is loaded by hand
+  over SSH with `op13-load-dlkm vendor_dlkm`, which names every module
+  before it goes in, so the last line names the culprit if the phone
+  resets. Logs are in `/run/op13-live/` in the Arch root.
 - **Camera block:** held from the start and bound only by hand: run
   `op13-camera-on` over SSH, with `dmesg -w` open in a second SSH window to
   see the last lines if the phone resets.

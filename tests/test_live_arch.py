@@ -109,79 +109,73 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class DlkmLoaderTests(unittest.TestCase):
-    """load_dlkm with chroot, depmod and modprobe stubbed out."""
+LOADER = ROOT / "ci/live/stage2/op13-load-dlkm"
 
-    def run_loader(self, chains, loaded=()):
-        init = INIT.read_text()
-        a = init.index("load_dlkm() {")
-        b = init.index("\n}\n", a) + 3
+
+class DlkmLoaderTests(unittest.TestCase):
+    """op13-load-dlkm with depmod, modprobe, insmod and uname stubbed out."""
+
+    def run_loader(self, chains, loaded=(), parts=()):
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
-            nr, run, sysm = t / "newroot", t / "run", t / "sys"
-            for d in (nr / "usr/bin", run, sysm):
+            bin_, mods, sysm = t / "bin", t / "mods", t / "sys"
+            for d in (bin_, sysm, mods / "system_dlkm", mods / "vendor_dlkm"):
                 d.mkdir(parents=True)
-            for tool in ("depmod", "modprobe"):
-                (nr / "usr/bin" / tool).write_text("#!/bin/sh\n")
-                (nr / "usr/bin" / tool).chmod(0o755)
-            mods = nr / "usr/lib/op13-live/modules"
-            for part in ("system_dlkm", "vendor_dlkm"):
-                (mods / part).mkdir(parents=True)
             (mods / "system_dlkm/modules.load").write_text("8021q.ko\n")
-            (mods / "vendor_dlkm/modules.load").write_text("msm_drm.ko\nufs_extra.ko\n")
+            (mods / "vendor_dlkm/modules.load").write_text("msm_drm.ko\nufs_extra.ko\nwlan.ko\n")
+            (t / "block").write_text("wlan_dep\n")
             for m in loaded:
                 (sysm / m).mkdir()
-            chain_cases = "".join(f'            {k}) printf "{v}" ;;\n' for k, v in chains.items())
-            body = init[a:b].replace("/newroot", str(nr)).replace("/run/", f"{run}/")
-            script = f"""
-M={nr}/usr/lib/op13-live/modules
-log() {{ echo "LOG: $*"; }}
-load_list() {{ echo "LOAD_LIST $1"; }}
-is_loaded() {{ [ -d "{sysm}/$(echo "$1" | tr - _)" ]; }}
-is_blocked() {{ case "$1" in *ufs*|*mmc*) return 0;; esac; return 1; }}
-uname() {{ echo 6.6.164-test; }}
-chroot() {{
-    shift
-    case "$1" in
-        */depmod) return 0 ;;
-        */modprobe)
-            case "$3" in
-{chain_cases}            *) return 1 ;;
-            esac ;;
-        */insmod) n="${{2##*/}}"; n="${{n%.ko}}"; echo "INSMOD $n"; mkdir -p "{sysm}/$n" ;;
-    esac
-}}
-{body}
-load_dlkm
-cat {run}/op13-dlkm.err 2>/dev/null
-"""
-            return subprocess.run(["sh", "-uc", script], capture_output=True, text=True, check=True).stdout
+            cases = "".join(f'    {k}) printf "{v}" ;;\n' for k, v in chains.items())
+            stubs = {
+                "uname": "echo 6.6.164-test",
+                "depmod": "exit 0",
+                "modprobe": f'case "$2" in\n{cases}    *) exit 1 ;;\nesac',
+                "insmod": f'n="${{1##*/}}"; n="${{n%.ko}}"; echo "INSMOD $n"; mkdir -p "{sysm}/$n"',
+            }
+            for k, v in stubs.items():
+                (bin_ / k).write_text("#!/bin/sh\n" + v + "\n")
+                (bin_ / k).chmod(0o755)
+            env = dict(os.environ, PATH=f"{bin_}:/usr/bin:/bin", OP13_DLKM=str(mods),
+                       OP13_BLOCK=str(t / "block"), OP13_RUN=str(t / "run"),
+                       OP13_SYSMOD=str(sysm), OP13_KMOD=str(t / "kmod"))
+            r = subprocess.run(["sh", str(LOADER), *parts], env=env, capture_output=True,
+                               text=True, check=True)
+            self.assertTrue((t / "kmod/6.6.164-test/op13").is_symlink())
+            err = t / "run/dlkm.err"
+            return r.stdout + (err.read_text() if err.exists() else "")
 
-    def test_loads_each_chain_in_order_and_skips_blocked_chains(self):
-        out = self.run_loader({
-            "8021q": "insmod /x/8021q.ko \\n",
-            "msm_drm": "insmod /x/synx.ko \\ninsmod /x/msm_drm.ko \\n",
-            "ufs_extra": "insmod /x/ufs_core.ko \\ninsmod /x/ufs_extra.ko \\n",
-        })
+    CHAINS = {
+        "8021q": "insmod /x/8021q.ko \\n",
+        "msm_drm": "insmod /x/synx.ko \\ninsmod /x/msm_drm.ko \\n",
+        "ufs_extra": "insmod /x/ufs_core.ko \\ninsmod /x/ufs_extra.ko \\n",
+        "wlan": "insmod /x/wlan_dep.ko \\ninsmod /x/wlan.ko \\n",
+    }
+
+    def test_each_chain_in_order_and_blocked_chains_skipped(self):
+        out = self.run_loader(self.CHAINS)
         lines = [l for l in out.splitlines() if l.startswith("INSMOD")]
         self.assertEqual(lines, ["INSMOD 8021q", "INSMOD synx", "INSMOD msm_drm"])
-        self.assertIn("system_dlkm (kmod): 1 loaded, 0 failed, 0 blocked", out)
-        self.assertIn("vendor_dlkm (kmod): 1 loaded, 0 failed, 1 blocked", out)
-        self.assertIn("blocked: ufs_extra", out)
+        self.assertIn("op13-load-dlkm: + synx", out)
+        self.assertIn("system_dlkm: 1 loaded, 0 failed, 0 blocked", out)
+        self.assertIn("vendor_dlkm: 1 loaded, 0 failed, 2 blocked", out)
+        self.assertIn("blocked: ufs_extra (needs ufs_", out)
+        self.assertIn("blocked: wlan (needs wlan_dep)", out)
 
-    def test_already_loaded_dependencies_are_not_inserted_again(self):
-        out = self.run_loader({"8021q": "insmod /x/8021q.ko \\n",
-                               "msm_drm": "insmod /x/synx.ko \\ninsmod /x/msm_drm.ko \\n"},
-                              loaded=("synx",))
+    def test_loaded_ones_are_left_and_one_part_can_be_named(self):
+        out = self.run_loader(self.CHAINS, loaded=("synx",), parts=("vendor_dlkm",))
         self.assertNotIn("INSMOD synx", out)
+        self.assertNotIn("INSMOD 8021q", out)
         self.assertIn("INSMOD msm_drm", out)
-        self.assertIn("no chain: ufs_extra", out)
 
-    def test_used_after_the_root_and_logs_are_copied_for_ssh(self):
+    def test_stage2_loads_only_system_dlkm_and_copies_logs(self):
         init = INIT.read_text()
-        self.assertNotIn('load_list "$M/system_dlkm"\n    load_list "$M/vendor_dlkm"\n    guard', init)
+        self.assertIn("chroot /newroot /usr/local/bin/op13-load-dlkm system_dlkm", init)
+        self.assertNotIn('load_list "$M/vendor_dlkm"', init)
         self.assertLess(init.index("\n    load_dlkm\n"), init.index("cp /run/op13-*.log"))
-        self.assertIn("/newroot/run/op13-live/", init)
+        tmpl = (ROOT / "ci/live/build_live_template.sh").read_text()
+        self.assertIn("file /op13/stage2/bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755", tmpl)
+        subprocess.run(["sh", "-n", str(LOADER)], check=True)
 
 
 class InternetShareTests(unittest.TestCase):

@@ -143,6 +143,7 @@ dir /op13/stage2/op13 0755 0 0
 file /op13/stage2/init $HERE/stage2/init 0755 0 0
 file /op13/stage2/bin/busybox $TOOLS/busybox/busybox 0755 0 0
 file /op13/stage2/bin/op13-reboot $TOOLS/op13-reboot 0755 0 0
+file /op13/stage2/bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755 0 0
 file /op13/stage2/op13/modules.block $STAGE1/modules.block 0644 0 0
 LIST
 
