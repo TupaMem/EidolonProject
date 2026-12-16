@@ -145,9 +145,17 @@ class DisplayHoldTests(unittest.TestCase):
         init = INIT.read_text()
         self.assertIn("ExecStart=/usr/local/bin/op13-display-on", init)
         self.assertIn("multi-user.target.wants/op13-display.service", init)
-        self.assertIn('echo "::once:/bin/busybox chroot /newroot /usr/local/bin/op13-display-on"', init)
+        self.assertIn("/usr/local/bin/op13-display-on; exec /usr/local/bin/op13-drm-test hold", init)
         self.assertLess(init.index("write_display_on /newroot/usr/local/bin/op13-display-on"),
                         init.index("# --- Hand over to systemd"))
+
+    def test_panel_stays_on_for_touch(self) -> None:
+        init = INIT.read_text()
+        self.assertIn("ExecStart=/usr/local/bin/op13-drm-test hold", init)
+        self.assertIn("After=op13-display.service", init)
+        self.assertIn("multi-user.target.wants/op13-screen.service", init)
+        src = (ROOT / "ci/live/tools/op13-drm-test.c").read_text()
+        self.assertIn('strcmp(argv[1], "hold") == 0', src)
 
     def test_display_on_script_is_valid_shell(self) -> None:
         init = INIT.read_text()

@@ -141,7 +141,9 @@ Nothing here is written to the phone. Reboot returns to Android.
 On the stock LineageOS kernel busybox runs this root (no FHANDLE or DEVTMPFS
 for systemd; reboot and poweroff are live-mode wrappers). On the rebuilt
 kernel systemd does. The display comes on by itself once SSH is up
-(op13-display-on); op13-drm-test shows colour bars. Manual step: op13-load-dlkm
+(op13-display-on) and stays on with a black frame so touch works
+(op13-screen; evtest /dev/input/event7). For colour bars: systemctl stop
+op13-screen, then op13-drm-test. Manual step: op13-load-dlkm
 vendor_dlkm (Wi-Fi, sound, GPU). op13-dmesg: dmesg -w without the lines that
 repeat for ever. With OP13_SMMU=hold: op13-camera-on.
 MOTD

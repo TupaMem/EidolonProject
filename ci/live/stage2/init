@@ -75,7 +75,7 @@ echo "DRM: \$(ls /sys/class/drm | tr '\n' ' ')"
 for b in /sys/class/backlight/*; do
     [ -r "\$b/brightness" ] && echo "backlight \${b##*/}: \$(cat "\$b/brightness") of \$(cat "\$b/max_brightness")"
 done
-echo "colour bars for 15 s: op13-drm-test"
+echo "the panel stays on (black) for touch: op13-screen; colour bars: op13-drm-test once it is stopped"
 DISPEOF
     chmod 0755 "$1"
 }
@@ -434,6 +434,25 @@ ExecStart=/usr/local/bin/op13-display-on
 WantedBy=multi-user.target
 UNIT
     ln -sf ../op13-display.service "$u/multi-user.target.wants/op13-display.service"
+    # The touch controller reports only while the panel is on (build 37:
+    # evtest silent, then swipes with op13-drm-test 0 running), so a black
+    # frame keeps it on. Stop it before op13-drm-test or a compositor.
+    cat > "$u/op13-screen.service" <<'UNIT'
+[Unit]
+Description=Panel on with a black frame so touch reports (op13 live boot)
+After=op13-display.service
+StartLimitIntervalSec=120
+StartLimitBurst=6
+
+[Service]
+ExecStart=/usr/local/bin/op13-drm-test hold
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../op13-screen.service "$u/multi-user.target.wants/op13-screen.service"
     cat > "$u/serial-getty@ttyGS0.service.d/op13-live.conf" <<'UNIT'
 [Service]
 ExecStart=
@@ -896,7 +915,7 @@ fi
         [ -x /newroot/usr/lib/op13-live/governor ] &&
             echo "::once:/bin/busybox chroot /newroot /usr/lib/op13-live/governor"
         [ -x /newroot/usr/local/bin/op13-display-on ] &&
-            echo "::once:/bin/busybox chroot /newroot /usr/local/bin/op13-display-on"
+            echo "::once:/bin/busybox chroot /newroot /bin/sh -c \"/usr/local/bin/op13-display-on; exec /usr/local/bin/op13-drm-test hold\""
     fi
     echo "::shutdown:/bin/sync"
 } > /etc/inittab

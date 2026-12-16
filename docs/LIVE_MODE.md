@@ -712,7 +712,11 @@ passed every module its options and the USB 3 PHY never came up (flash code
 10); build 37 passes them to `msm_drm` and `oplus_bsp_tp_custom` only. On
 build 37 the AA569 command-mode panel showed `op13-drm-test`'s colour bars
 (1440x3168 at 60 Hz) and the Synaptics touch panel registered as an input
-device.
+device. Touch stayed silent in `evtest` until the panel was held on
+(`op13-drm-test 0`); then swipes came through at about 125 reports a second.
+Build 38 keeps the panel on with a black frame after `op13-display-on`
+(`op13-screen.service`, `op13-drm-test hold`); stop it before
+`op13-drm-test` or a compositor takes the screen.
 Build 34 adds `op13-drm-test [SECONDS]`, a static tool with no library:
 it sets the DSI panel's 60 Hz mode on a dumb buffer with colour bars for
 15 s. `op13-display-on` also shows the backlight level.

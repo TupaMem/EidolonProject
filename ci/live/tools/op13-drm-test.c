@@ -2,8 +2,11 @@
 // DRM interface (dumb buffer + legacy mode set), with no library, so that the
 // live system can check its display without modetest or Mesa.
 //
-//   op13-drm-test [SECONDS] [DEVICE]
+//   op13-drm-test [SECONDS|hold] [DEVICE]
 //
+// hold keeps the panel on with a black frame until stopped: the touch
+// controller only reports while the panel is on (build 37), and black keeps
+// an AMOLED panel's pixels off. op13-screen.service runs it at boot.
 // SECONDS (default 15; 0 = until Ctrl-C) is how long the bars stay; the
 // kernel turns the output off again when the program exits. DEVICE defaults
 // to /dev/dri/card0. The first connected DSI connector is used (else any
@@ -55,7 +58,8 @@ static void on_signal(int sig)
 
 int main(int argc, char **argv)
 {
-    int seconds = argc > 1 ? atoi(argv[1]) : 15;
+    int hold = argc > 1 && strcmp(argv[1], "hold") == 0;
+    int seconds = hold ? 0 : argc > 1 ? atoi(argv[1]) : 15;
     const char *dev = argc > 2 ? argv[2] : "/dev/dri/card0";
 
     fd = open(dev, O_RDWR | O_CLOEXEC);
@@ -187,7 +191,9 @@ int main(int argc, char **argv)
     for (uint32_t y = 0; y < dumb.height; y++) {
         uint32_t *row = (uint32_t *)(px + (size_t)y * dumb.pitch);
         for (uint32_t x = 0; x < dumb.width; x++) {
-            if (y < dumb.height * 3 / 4) {
+            if (hold) {
+                row[x] = 0;
+            } else if (y < dumb.height * 3 / 4) {
                 row[x] = bars[x * 8 / dumb.width];
             } else {
                 uint32_t v = 255 - x * 255 / (dumb.width ? dumb.width : 1);
@@ -206,7 +212,8 @@ int main(int argc, char **argv)
     set.mode_valid = 1;
     if (xioctl(DRM_IOCTL_MODE_SETCRTC, &set))
         die("SETCRTC");
-    printf("colour bars on the screen%s\n", seconds > 0 ? "" : "; Ctrl-C to stop");
+    printf("%s on the screen%s\n", hold ? "black frame (touch on)" : "colour bars",
+           seconds > 0 ? "" : "; Ctrl-C to stop");
     fflush(stdout);
 
     signal(SIGINT, on_signal);
