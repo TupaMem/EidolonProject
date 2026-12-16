@@ -25,7 +25,10 @@ command -v ip >/dev/null || die "Missing ip (iproute2)."
 
 # The phone asks for this port (it is packed into the boot image), so it has
 # to be free here; something else listening on it would answer instead.
-port_busy() { ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; }
+port_busy() {
+    ss -Hltn "sport = :$PORT" 2>/dev/null | awk '{print $4}' |
+        grep -Eq "^(0\.0\.0\.0|\*|\[::\]|$PC_ADDR):$PORT\$"
+}
 if command -v ss >/dev/null && port_busy; then
     echo "[!] Port $PORT is already in use on this PC:" >&2
     ss -ltnp "sport = :$PORT" >&2 2>/dev/null || true

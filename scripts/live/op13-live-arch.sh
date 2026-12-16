@@ -24,10 +24,11 @@ ALARM_KEY=68B3537F39A313B3E574D06777193F152BDBE6A6
 PC_ADDR=172.16.42.2
 PHONE_ADDR=172.16.42.1
 WAIT_SSH="${OP13_WAIT_SSH:-900}"
-# Port for the root on this PC (packed into the boot image); OP13_PORT=8080 if
-# 8000 is taken.
-PORT="${OP13_PORT:-8000}"
-case "$PORT" in ''|*[!0-9]*) echo "[!] OP13_PORT must be a number." >&2; exit 1 ;; esac
+# Port for the root on this PC (packed into the boot image). Without
+# OP13_PORT the first free one of PORTS is taken.
+PORT="${OP13_PORT:-}"
+PORTS="8000 8765 18000 28000 38000"
+case "$PORT" in *[!0-9]*) echo "[!] OP13_PORT must be a number." >&2; exit 1 ;; esac
 
 say() { echo "[*] $*" >&2; }
 die() { echo "[!] $*" >&2; exit 1; }
@@ -133,6 +134,22 @@ if [ ! -f "$ROOT" ]; then
     mv -- "$ROOT.part" "$ROOT"
 fi
 ROOT_SHA="$(sha256sum "$ROOT" | cut -d' ' -f1)"
+# Only a listener on all addresses or on the USB link's address gets in the
+# way (one on 127.0.0.1 does not).
+port_taken() {
+    command -v ss >/dev/null || return 1
+    ss -Hltn "sport = :$1" 2>/dev/null | awk '{print $4}' |
+        grep -Eq "^(0\.0\.0\.0|\*|\[::\]|$PC_ADDR):$1\$"
+}
+if [ -z "$PORT" ]; then
+    for p in $PORTS; do port_taken "$p" || { PORT="$p"; break; }; done
+    [ -n "$PORT" ] || die "Ports $PORTS are all in use; pick one with OP13_PORT=..."
+elif port_taken "$PORT"; then
+    ss -ltnp "sport = :$PORT" >&2 2>/dev/null || true
+    free=""; for p in $PORTS; do port_taken "$p" || { free="$p"; break; }; done
+    die "Port $PORT is already in use on this PC.${free:+ Port $free is free: run again with OP13_PORT=$free, or without OP13_PORT.}"
+fi
+say "serving the root on port $PORT"
 IMG="$WORK/op13-live-$RUN_ID.img"
 # Made here from the template each time (the root checksum may change).
 rm -f -- "$IMG"
@@ -142,12 +159,6 @@ python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-liv
 say "boot image $IMG (root $ROOT_SHA)"
 
 # --- Boot ---------------------------------------------------------------------
-# The boot image asks for the root on $PORT; check it is free before
-# the phone boots, since nothing else may answer there.
-if command -v ss >/dev/null && ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; then
-    ss -ltnp "sport = :$PORT" >&2 2>/dev/null || true
-    die "Port $PORT is already in use on this PC. Stop that program, or run again with OP13_PORT=8080."
-fi
 LOG="$WORK/serve-$(date +%Y%m%d-%H%M%S).log"
 HTTP_PORT="$PORT" bash "$REPO/scripts/live/serve_live.sh" "$ROOT" > "$LOG" 2>&1 &
 SERVE=$!
