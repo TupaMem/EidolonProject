@@ -253,6 +253,7 @@ bind_one_at_a_time() {
     echo 1 > /sys/bus/platform/drivers_autoprobe
     sleep 1
     has_device "*rpmh-regulator-$DEBUG_SKIP_RAIL" && : > /run/op13-rail-seen-at-load
+    has_device "*rpmh-regulator-*" && : > /run/op13-rails-seen-at-load
     drv=/sys/bus/platform/drivers/qcom,rpmh-regulator
     for d in /sys/bus/platform/devices/*; do
         [ -r "$d/of_node/compatible" ] || continue
@@ -295,68 +296,31 @@ guard_block_devices || stop_here "a block device appeared after the first-stage 
 G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
-# Where the USB chain stops, as a number sent out as timing when no USB
-# device controller comes up. Builds 24 and 25 stopped at rail ldob5 (the
-# eUSB2 repeater's vdd3): at the end its device no longer exists, although
-# builds 20 and 21 show it there when the rails are bound. This build says
-# when it went: whether it was there once rpmh-regulator loaded (L), once
-# the other rails were bound (B), and whether rail ldob15 is still bound at
-# the end (R), as code 3 + L + 2B + 4R. dwc3-msm (a600000.ssusb) waits for
-# the EUD (its extcon), the eUSB2 PHY (88e3000.hsphy, which waits for the
-# PMIC's repeater, which needs rails ldob5 and ldob15) and the QMP PHY
-# (88e8000.ssphy); once bound it makes the dwc3 core (a600000.dwc3), and
-# with it the controller, only when it is told a role. The code is the
-# first step that is missing:
-#   1 dwc3-msm module not loaded     14 no repeater device
-#   2 EUD not bound                  15 no eusb2-repeater driver
-#   3-10 no ldob5 device (L, B, R)   16 repeater waiting (deferred)
-#   11 ldob5 waiting (deferred)      17 repeater probe failed
-#   12 ldob5 there but unbound       18 eUSB2 PHY not bound
-#   13 rail ldob15 not bound         19 QMP PHY not bound
-#                                    20 dwc3-msm not bound
-#                                    21 dwc3 core missing or not bound
-#                                    22 all bound, still no controller
+# What the power rails look like, as a number sent out as timing when no
+# USB device controller comes up. Builds 23 to 26 all brought Android back
+# at 296 to 298 s, code 3 of four different tables; build 26's code 3 says
+# that no ldob5 device was ever seen and that rail ldob15 is not bound at the
+# end, as if no rail device of rpmh-regulator existed at all. This build
+# checks that, and moves the base from 180 s to 270 s: if Android still
+# comes back at about 297 s, something restarts the phone at a fixed time
+# and the timing codes say nothing. The code is 1 + X + 2Y + 4Z, or 9 when
+# rail ldob5 is bound at the end:
+#   X  some rpmh-regulator rail device existed once the module loaded
+#   Y  the RPMh controller (16500000.rsc) is bound at the end
+#   Z  some rpmh-regulator rail device is bound at the end
+USB_BASE=270
 is_bound() {
     for d in /sys/bus/platform/devices/$1; do
         [ -e "$d/driver" ] && return 0
     done
     return 1
 }
-is_deferred() {
-    [ -r /sys/kernel/debug/devices_deferred ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
-    grep -q "$1" /sys/kernel/debug/devices_deferred 2>/dev/null
-}
 usb_code() {
-    [ -d /sys/module/dwc3_msm ] || { echo 1; return; }
-    is_bound "*.qcom,msm-eud" || { echo 2; return; }
-    if ! is_bound "*rpmh-regulator-ldob5"; then
-        if ! has_device "*rpmh-regulator-ldob5"; then
-            c=3
-            [ -e /run/op13-rail-seen-at-load ] && c=$((c + 1))
-            [ -e /run/op13-rail-seen-after-bind ] && c=$((c + 2))
-            is_bound "*rpmh-regulator-ldob15" && c=$((c + 4))
-            echo "$c"
-            return
-        fi
-        if is_deferred "rpmh-regulator-ldob5"; then echo 11; else echo 12; fi
-        return
-    fi
-    is_bound "*rpmh-regulator-ldob15" || { echo 13; return; }
-    r=""
-    for d in /sys/bus/platform/devices/*eusb2-repeater@fd00; do
-        [ -e "$d" ] && r="$d"
-    done
-    [ -n "$r" ] || { echo 14; return; }
-    [ -d /sys/bus/platform/drivers/eusb2-repeater ] || { echo 15; return; }
-    if [ ! -e "$r/driver" ]; then
-        if is_deferred "eusb2-repeater@fd00"; then echo 16; else echo 17; fi
-        return
-    fi
-    c=18
-    for p in 88e3000.hsphy 88e8000.ssphy a600000.ssusb a600000.dwc3; do
-        is_bound "$p" || { echo "$c"; return; }
-        c=$((c + 1))
-    done
+    is_bound "*rpmh-regulator-ldob5" && { echo 9; return; }
+    c=1
+    [ -e /run/op13-rails-seen-at-load ] && c=$((c + 1))
+    is_bound "16500000.rsc" && c=$((c + 2))
+    is_bound "*rpmh-regulator-*" && c=$((c + 4))
     echo "$c"
 }
 
@@ -418,14 +382,14 @@ else
     # Nobody can reach a phone without USB, and nothing in RAM survives a
     # restart on this phone (the PMIC makes every restart a hard reset), so
     # the report goes out as timing. USB_FAIL=signal (the default) restarts
-    # 180 + 30 x code s after stage 2 began; the PC sees Android come back
+    # USB_BASE + 30 x code s after stage 2 began; the PC sees Android come back
     # that much later (docs/LIVE_MODE.md has the table). A power-off with
     # the cable in turns the phone straight back on, so it tells nothing.
     if ! has_flag op13.qemu; then
         case "$USB_FAIL" in
             signal)
                 code="$(usb_code)"
-                left=$((T0 + 180 + 30 * code - $(cut -d. -f1 /proc/uptime)))
+                left=$((T0 + USB_BASE + 30 * code - $(cut -d. -f1 /proc/uptime)))
                 [ "$left" -gt 0 ] || left=0
                 log "USB code $code; restarting in $left s"
                 sleep "$left"

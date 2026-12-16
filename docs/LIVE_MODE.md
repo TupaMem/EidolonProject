@@ -509,6 +509,30 @@ is still bound at the end (R). Same timing, code = round((seconds − 208) / 30)
 | 748 to 838 | 18 to 21 | eUSB2 PHY, QMP PHY, `dwc3-msm`, dwc3 core not bound |
 | 868 | 22 | everything bound, still no controller |
 
+Sixteenth result (2026-12-16, build 49531532949): Android back at 296 s,
+code 3: no `ldob5` device was seen at any point and `ldob15` is not bound at
+the end. Builds 23 to 26 all came back at 296 to 298 s, code 3 of four
+different tables. Each reading fits the others (if no rail device of
+`rpmh-regulator` exists at all, every one of them gives code 3), but a reset
+at a fixed time would look the same. Build 27 tells the two apart: it waits
+270 s instead of 180 s before the code, so Android comes back at about
+298 + 30 × code s, never before 328 s; about 297 s again means a fixed-time
+reset. Its code is 1 + X + 2Y + 4Z, or 9 if `ldob5` is bound at the end:
+
+| Seconds (about) | Code | X: rail devices once the module loaded | Y: `16500000.rsc` bound | Z: any rail bound |
+| --- | --- | --- | --- | --- |
+| 328 | 1 | no | no | no |
+| 358 | 2 | yes | no | no |
+| 388 | 3 | no | yes | no |
+| 418 | 4 | yes | yes | no |
+| 448 | 5 | no | no | yes |
+| 478 | 6 | yes | no | yes |
+| 508 | 7 | no | yes | yes |
+| 538 | 8 | yes | yes | yes |
+| 568 | 9 | `ldob5` bound | | |
+
+Code = round((seconds − 298) / 30).
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

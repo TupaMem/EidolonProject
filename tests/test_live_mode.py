@@ -128,7 +128,7 @@ class PatcherTests(unittest.TestCase):
         tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
         self.assertIn("/bin/op13-reboot poweroff", tail)
         self.assertIn("/bin/op13-reboot recovery", tail)
-        self.assertIn('left=$((T0 + 180 + 30 * code - $(cut -d. -f1 /proc/uptime)))', tail)
+        self.assertIn('left=$((T0 + USB_BASE + 30 * code - $(cut -d. -f1 /proc/uptime)))', tail)
         self.assertLess(s2.index('T0="$(cut -d. -f1 /proc/uptime)"'), s2.index("load_list /lib/modules\n"))
         slow = s2.split('SLOW_MODULES="')[1].split('"')[0].split()
         self.assertEqual(len(slow), 132)
@@ -309,68 +309,34 @@ class LiveScriptTests(unittest.TestCase):
             self.assertIn("broken: Unknown symbol", err)
             self.assertNotIn("secure_buffer", err)
 
-    def test_usb_code_names_the_first_missing_step(self) -> None:
+    def test_usb_code_reports_the_rails(self) -> None:
         init = (LIVE / "stage2/init").read_text()
-        fns = init[init.index("has_device() {"):init.index("\n}\n", init.index("has_device() {")) + 3]
-        fns += init[init.index("is_bound() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
-        rep = "c42d000.qcom,spmi:qcom,pmih010x@7:eusb2-repeater@fd00"
+        fns = init[init.index("is_bound() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
         l5, l15 = "16500000.rsc:drv@2:rpmh-regulator-ldob5", "16500000.rsc:drv@2:rpmh-regulator-ldob15"
-        after = ["88e3000.hsphy", "88e8000.ssphy", "a600000.ssusb", "a600000.dwc3"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            def code(module=True, eud=True, l5dev=True, l5_bound=True, seen_load=False,
-                     seen_bind=False, deferred="", l15_bound=True, device=True, driver=True,
-                     rep_bound=False, bound_after=0) -> str:
+            def code(seen=False, rsc=False, rail=False, l5_bound=False) -> str:
                 for d in list(root.iterdir()):
                     shutil.rmtree(d)
-                mods, devs, drvs, dbg, run = (root / n for n in ("module", "devices", "drivers", "debug", "run"))
-                for d in (mods, devs, drvs, dbg, run):
-                    d.mkdir()
-                if module:
-                    (mods / "dwc3_msm").mkdir()
-                def dev(name, bound):
+                devs, run = root / "devices", root / "run"
+                devs.mkdir()
+                run.mkdir()
+                for name, bound in (("16500000.rsc", rsc), (l15, rail), (l5, l5_bound)):
                     (devs / name).mkdir()
                     if bound:
                         (devs / name / "driver").mkdir()
-                dev("88e0000.qcom,msm-eud", eud)
-                if l5dev:
-                    dev(l5, l5_bound)
-                dev(l15, l15_bound)
-                for i, n in enumerate(after):
-                    dev(n, i < bound_after)
-                if device:
-                    dev(rep, rep_bound)
-                if driver:
-                    (drvs / "eusb2-repeater").mkdir()
-                if seen_load:
-                    (run / "op13-rail-seen-at-load").write_text("")
-                if seen_bind:
-                    (run / "op13-rail-seen-after-bind").write_text("")
-                (dbg / "devices_deferred").write_text(deferred)
-                script = fns.replace("/sys/module", str(mods)).replace(
-                    "/sys/bus/platform/devices", str(devs)).replace(
-                    "/sys/bus/platform/drivers", str(drvs)).replace(
-                    "/sys/kernel/debug", str(dbg)).replace("/run", str(run)) + "\nusb_code\n"
+                if seen:
+                    (run / "op13-rails-seen-at-load").write_text("")
+                script = fns.replace("/sys/bus/platform/devices", str(devs)).replace(
+                    "/run", str(run)) + "\nusb_code\n"
                 return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.strip()
-            self.assertEqual(code(module=False), "1")
-            self.assertEqual(code(eud=False), "2")
-            for L in (0, 1):
-                for B in (0, 1):
-                    for R in (0, 1):
-                        self.assertEqual(code(l5dev=False, seen_load=bool(L), seen_bind=bool(B),
-                                              l15_bound=bool(R)), str(3 + L + 2 * B + 4 * R))
-            self.assertEqual(code(l5_bound=False, deferred=l5 + "\n"), "11")
-            self.assertEqual(code(l5_bound=False), "12")
-            self.assertEqual(code(l15_bound=False), "13")
-            self.assertEqual(code(device=False), "14")
-            self.assertEqual(code(driver=False), "15")
-            self.assertEqual(code(deferred=rep + "\tvdd3\n"), "16")
-            self.assertEqual(code(), "17")
-            for n in range(5):
-                self.assertEqual(code(rep_bound=True, bound_after=n), str(n + 18))
-        # Where the rail's device was seen, for usb_code.
-        self.assertIn(': > /run/op13-rail-seen-at-load', init)
-        self.assertIn(': > /run/op13-rail-seen-after-bind', init)
+            for X in (0, 1):
+                for Y in (0, 1):
+                    for Z in (0, 1):
+                        self.assertEqual(code(bool(X), bool(Y), bool(Z)), str(1 + X + 2 * Y + 4 * Z))
+            self.assertEqual(code(True, True, True, True), "9")
+        self.assertIn("USB_BASE=270\n", init)
+        self.assertIn(': > /run/op13-rails-seen-at-load', init)
 
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
