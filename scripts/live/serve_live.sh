@@ -23,6 +23,15 @@ die() {
 command -v python3 >/dev/null || die "Missing python3."
 command -v ip >/dev/null || die "Missing ip (iproute2)."
 
+# The phone asks for this port (it is packed into the boot image), so it has
+# to be free here; something else listening on it would answer instead.
+port_busy() { ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; }
+if command -v ss >/dev/null && port_busy; then
+    echo "[!] Port $PORT is already in use on this PC:" >&2
+    ss -ltnp "sport = :$PORT" >&2 2>/dev/null || true
+    die "Stop that program first (an earlier serve_live.sh?), then start again."
+fi
+
 DIR="$(mktemp -d)"
 trap 'rm -rf -- "$DIR"' EXIT
 ln -s "$(readlink -f "$IMG")" "$DIR/op13-live-root.erofs"

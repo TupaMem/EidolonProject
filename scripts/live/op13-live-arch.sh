@@ -102,6 +102,12 @@ python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-liv
 say "boot image $IMG (root $ROOT_SHA)"
 
 # --- Boot ---------------------------------------------------------------------
+# The boot image asks for the root on port 8000; check it is free before
+# the phone boots, since nothing else may answer there.
+if command -v ss >/dev/null && ss -Hltn "sport = :8000" 2>/dev/null | grep -q .; then
+    ss -ltnp "sport = :8000" >&2 2>/dev/null || true
+    die "Port 8000 is already in use on this PC (an earlier serve_live.sh?). Stop it, then run this again."
+fi
 LOG="$WORK/serve-$(date +%Y%m%d-%H%M%S).log"
 bash "$REPO/scripts/live/serve_live.sh" "$ROOT" > "$LOG" 2>&1 &
 SERVE=$!
@@ -148,6 +154,7 @@ while :; do
             sudo ip addr add "$PC_ADDR/24" dev "$iface"
         sudo ip link set "$iface" up
     fi
+    kill -0 "$SERVE" 2>/dev/null || die "The root server stopped; see $LOG"
     if [ -n "$iface" ] && (exec 3<>"/dev/tcp/$PHONE_ADDR/22") 2>/dev/null; then
         break
     fi
