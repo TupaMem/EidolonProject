@@ -213,8 +213,12 @@ say "serving the root on port $PORT"
 IMG="$WORK/op13-live-$RUN_ID.img"
 # Made here from the template each time (the root checksum may change).
 rm -f -- "$IMG"
+# OP13_SMMU=hold: leave the apps SMMU unbound, the order of build 30, in case
+# binding it first (the default) stops the phone before USB comes up.
+SMMU_MODE="${OP13_SMMU:-early}"
+case "$SMMU_MODE" in early|hold) ;; *) die "OP13_SMMU must be early or hold." ;; esac
 python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-live-template.img" \
-    "${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT" \
+    "${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT" --smmu "$SMMU_MODE" \
     --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
 say "boot image $IMG (root $ROOT_SHA)"
 
@@ -251,6 +255,7 @@ live_iface() {
 # root (op13-live-RUNID-ROOTSHA12). If the phone already runs this very
 # image and its SSH answers, there is nothing to boot.
 WANT_TAG="op13-live-$RUN_ID-${ROOT_SHA:0:12}"
+[ "$SMMU_MODE" = hold ] && WANT_TAG="$WANT_TAG-hold"
 live_serial() {
     local d
     for d in /sys/bus/usb/devices/*; do

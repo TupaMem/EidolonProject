@@ -135,7 +135,8 @@ OnePlus 13 live system: Arch Linux ARM on the LineageOS kernel, all in RAM.
 Nothing here is written to the phone. Reboot returns to Android.
 On the stock LineageOS kernel busybox runs this root (no FHANDLE or DEVTMPFS
 for systemd; reboot and poweroff are live-mode wrappers). On the rebuilt
-kernel systemd does. Manual steps: op13-load-dlkm vendor_dlkm, op13-camera-on.
+kernel systemd does. Manual step: op13-load-dlkm vendor_dlkm. op13-dmesg: dmesg -w
+without the charger driver's retry lines. With OP13_SMMU=hold: op13-camera-on.
 MOTD
     mkfs.erofs --quiet -zlz4hc "$OUT" "$root"
 '

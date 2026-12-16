@@ -63,8 +63,10 @@ class CameraHoldTests(unittest.TestCase):
         self.assertIn('HOLD_DEVICES="adcb000.crm adc8000.rsc"', init)
         hold = init.index("echo op13-hold > \"$f\"")
         self.assertLess(hold, init.index("load_list /lib/modules\n"))
-        # Build 29 reset the phone when they were bound at boot: by hand now.
-        self.assertNotIn("\n    release_held\n", init)
+        # Build 29 bound them once USB was up and the phone reset (the apps
+        # SMMU followed them): now only before USB, in smmu_first.
+        self.assertEqual(init.count("\n    release_held\n"), 1)
+        self.assertLess(init.index("\n    release_held\n"), init.index('echo "$UDC" > "$G/UDC"'))
         self.assertLess(init.index('log "USB gadget on $UDC'),
                         init.index("write_camera_on /bin/op13-camera-on"))
         self.assertIn("write_camera_on /newroot/usr/local/bin/op13-camera-on", init)
@@ -103,6 +105,38 @@ class CameraHoldTests(unittest.TestCase):
             self.assertEqual((dev / "adcb000.crm/driver_override").read_text(), "\n")
             self.assertEqual(probe.read_text(), "adc8000.rsc\n")  # the last write
             self.assertIn("still unbound: adcb000.crm", out)
+
+class SmmuOrderTests(unittest.TestCase):
+    """Build 30: binding apps-smmu after USB had started reset the phone."""
+
+    def test_stage1_waits_longer_for_suppliers(self) -> None:
+        s1 = (ROOT / "ci/live/stage1/init").read_text()
+        self.assertIn("fw_devlink=permissive deferred_probe_timeout=30", s1)
+        self.assertIn("|deferred_probe_timeout=*) ;;", s1)  # the bootloader's is dropped
+
+    def test_smmu_before_usb(self) -> None:
+        init = INIT.read_text()
+        call = init.index("\n    smmu_first\n")
+        self.assertLess(init.index("\nis_bound() {"), call)
+        self.assertLess(init.index('probe_restart "first-stage modules loaded"'), call)
+        self.assertLess(call, init.index("\nreprobe_usb_chain\n"))
+        self.assertLess(call, init.index('echo "$UDC" > "$G/UDC"'))
+        body = init[init.index("smmu_first() {"):call]
+        self.assertIn("release_held", body)
+        self.assertIn('echo op13-hold > "$f"', body)  # held if it never binds
+
+    def test_hold_mode(self) -> None:
+        init = INIT.read_text()
+        self.assertIn('SMMU) case "$v" in hold) SMMU=hold ;; esac ;;', init)
+        hold = init.index('if [ "$SMMU" = hold ]; then')
+        self.assertLess(hold, init.index("load_list /lib/modules\n"))  # before arm_smmu loads
+        # op13-camera-on must not release the SMMU in hold mode
+        self.assertEqual(init.count('HOLD_DEVICES="'), 1)
+        self.assertIn('LIVE_TAG="$LIVE_TAG-hold"', init)
+        s = SCRIPT.read_text()
+        self.assertIn('--smmu "$SMMU_MODE"', s)
+        self.assertIn('WANT_TAG="$WANT_TAG-hold"', s)
+        self.assertLess(s.index('SMMU_MODE="${OP13_SMMU:-early}"'), s.index('WANT_TAG="$WANT_TAG-hold"'))
 
 
 if __name__ == "__main__":

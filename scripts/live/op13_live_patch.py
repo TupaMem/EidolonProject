@@ -121,10 +121,13 @@ USB_FAIL = ("signal", "poweroff", "restart")
 
 
 INITS = ("busybox", "systemd")
+# early: stage 2 binds the apps SMMU before USB; hold: it stays unbound.
+SMMUS = ("early", "hold")
 
 
 def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = False,
-              probe: str | None = None, usb_fail: str = "signal", init: str = "busybox") -> bytes:
+              probe: str | None = None, usb_fail: str = "signal", init: str = "busybox",
+              smmu: str = "early") -> bytes:
     if not re.fullmatch(r"[0-9a-f]{64}", root_sha256):
         raise PatchError("--root-sha256 must be 64 lowercase hex digits")
     if not ROOT_URL_RE.fullmatch(root_url):
@@ -145,6 +148,10 @@ def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = 
         raise PatchError(f"--init must be one of {', '.join(INITS)}")
     if init != "busybox":
         meta += f"INIT={init}\n"
+    if smmu not in SMMUS:
+        raise PatchError(f"--smmu must be one of {', '.join(SMMUS)}")
+    if smmu != "early":
+        meta += f"SMMU={smmu}\n"
     return meta.encode()
 
 
@@ -180,7 +187,8 @@ def build_payload(image: bytes, meta: bytes, slot_size: int, modules: bytes | No
 def patch(template: bytes, stock_boot: bytes | None, root_sha256: str, root_url: str,
           shell_only: bool = False, modules: bytes | None = None,
           probe: str | None = None, usb_fail: str = "signal",
-          kernel: bytes | None = None, init: str = "busybox") -> tuple[bytes, str]:
+          kernel: bytes | None = None, init: str = "busybox",
+          smmu: str = "early") -> tuple[bytes, str]:
     """stock_boot: a boot.img to take the kernel from; or kernel: an arm64
     Image (plain, gzip or lz4), such as the rebuilt one from linux-kernel-build."""
     boot_kernel(template)  # the template must itself be a sane boot.img
@@ -189,7 +197,7 @@ def patch(template: bytes, stock_boot: bytes | None, root_sha256: str, root_url:
     image = decompress_kernel(kernel if kernel is not None else boot_kernel(stock_boot))
     release = kernel_release(image)
     offset, size = find_slot(template)
-    meta = make_meta(root_sha256, root_url, release, shell_only, probe, usb_fail, init)
+    meta = make_meta(root_sha256, root_url, release, shell_only, probe, usb_fail, init, smmu)
     payload = build_payload(image, meta, size, modules)
     out = bytearray(template)
     out[offset:offset + size] = payload + b"\0" * (size - len(payload))
@@ -212,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--init", choices=INITS, default="busybox",
                    help="what runs the Arch root: busybox (default) or systemd (needs a kernel "
                         "with FHANDLE and DEVTMPFS, such as the rebuilt one)")
+    p.add_argument("--smmu", choices=SMMUS, default="early",
+                   help="early (default): bind the apps SMMU before USB; hold: leave it unbound "
+                        "(the order of build 30)")
     p.add_argument("--root-sha256", help="SHA-256 of op13-live-root.erofs (not needed with --shell-only)")
     p.add_argument("--root-url", default=DEFAULT_ROOT_URL)
     p.add_argument("--shell-only", action="store_true",
@@ -252,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
                                  args.stock_boot.read_bytes() if args.stock_boot else None,
                                  args.root_sha256, args.root_url, args.shell_only, modules, args.probe,
                                  args.usb_fail, args.kernel.read_bytes() if args.kernel else None,
-                                 args.init)
+                                 args.init, args.smmu)
             tmp = args.output.with_name(args.output.name + ".tmp")
             tmp.write_bytes(out)
             os.replace(tmp, args.output)

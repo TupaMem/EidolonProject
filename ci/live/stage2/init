@@ -37,6 +37,7 @@ log() {
 # probed again. So both are held back here and bound once every module is in
 # (release_held).
 HOLD_DEVICES="adcb000.crm adc8000.rsc"
+APPS_SMMU=15000000.apps-smmu
 for d in $HOLD_DEVICES; do
     f="/sys/bus/platform/devices/$d/driver_override"
     [ -w "$f" ] && echo op13-hold > "$f"
@@ -107,6 +108,9 @@ USB_FAIL=signal
 # busybox (stock LineageOS kernel) or systemd (the rebuilt kernel, which has
 # FHANDLE and DEVTMPFS): what runs the Arch root.
 INIT=busybox
+# early: bind the apps SMMU before USB (smmu_first); hold: keep it unbound,
+# the order of build 30, where it was never bound and nothing reset.
+SMMU=early
 if [ -r /op13/meta.env ]; then
     while IFS='=' read -r k v; do
         case "$k" in
@@ -116,13 +120,19 @@ if [ -r /op13/meta.env ]; then
             PROBE) case "$v" in kexec|modules) PROBE="$v" ;; esac ;;
             USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v" ;; esac ;;
             INIT) case "$v" in systemd) INIT=systemd ;; esac ;;
+            SMMU) case "$v" in hold) SMMU=hold ;; esac ;;
         esac
     done < /op13/meta.env
+fi
+if [ "$SMMU" = hold ]; then
+    f="/sys/bus/platform/devices/$APPS_SMMU/driver_override"
+    [ -w "$f" ] && echo op13-hold > "$f"
 fi
 # The USB serial number names the build and the root it expects, so that
 # the PC script can tell whether the phone already runs what it would boot.
 BUILD_ID="$(tr -cd '0-9a-z' < /op13/build.id 2>/dev/null)"
 LIVE_TAG="op13-live-${BUILD_ID:-unknown}-$(echo "${ROOT_SHA256:-none}" | cut -c1-12)"
+[ "$SMMU" = hold ] && LIVE_TAG="$LIVE_TAG-hold"
 echo "$LIVE_TAG" > /run/op13-live.id
 
 stop_here() {
@@ -434,6 +444,42 @@ guard_block_devices || stop_here "a block device appeared after the first-stage 
 
 [ "$PROBE" = modules ] && probe_restart "first-stage modules loaded"
 
+is_bound() {
+    for d in /sys/bus/platform/devices/$1; do
+        [ -e "$d/driver" ] && return 0
+    done
+    return 1
+}
+# --- Apps SMMU before anything that does DMA ---------------------------------
+# Build 30, by hand: binding 15000000.apps-smmu reset the phone. Its probe
+# waits for the interconnects, and those for the camera CRM/RSC held above,
+# so the kernel's deferred-probe timeout ran out first and USB (dwc3), the
+# QUP serial engines, GPI DMA and the display's SMMU banks started without
+# it ("deferred probe timeout, ignoring dependency" at 13 s). When the SMMU
+# bound later and took over their stream IDs under running drivers, the
+# phone reset. Android binds it early, so this does too: CRM/RSC now
+# (camcc-sun is in by now), the interconnects and the SMMU follow, and only
+# then USB. Stage 1 sets deferred_probe_timeout=30 so nothing gives up on it
+# first. If the SMMU does not bind in time it is held, so that it cannot
+# bind under running drivers later.
+smmu_first() {
+    release_held
+    i=0
+    while [ $i -lt 15 ]; do
+        if is_bound "$APPS_SMMU"; then log "apps-smmu bound ${i} s after the camera CRM/RSC"; return 0; fi
+        sleep 1; i=$((i + 1))
+    done
+    f="/sys/bus/platform/devices/$APPS_SMMU/driver_override"
+    [ -w "$f" ] && echo op13-hold > "$f"
+    log "apps-smmu still unbound after 15 s; held, so devices start without it"
+    return 1
+}
+if [ "$SMMU" = early ] && ! has_flag op13.qemu; then
+    smmu_first
+else
+    log "apps-smmu held (SMMU=$SMMU); the camera CRM/RSC wait for op13-camera-on"
+fi
+
 
 # --- USB link to the PC: NCM network + ACM serial shell ---------------------
 G=/sys/kernel/config/usb_gadget/op13
@@ -457,12 +503,6 @@ G=/sys/kernel/config/usb_gadget/op13
 #   7 repeater waiting (deferred)
 USB_BASE=180
 USB_CHAIN="*.qcom,msm-eud *eusb2-repeater@fd00 88e3000.hsphy 88e8000.ssphy a600000.ssusb"
-is_bound() {
-    for d in /sys/bus/platform/devices/$1; do
-        [ -e "$d/driver" ] && return 0
-    done
-    return 1
-}
 is_deferred() {
     [ -r /sys/kernel/debug/devices_deferred ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
     grep -q "$1" /sys/kernel/debug/devices_deferred 2>/dev/null

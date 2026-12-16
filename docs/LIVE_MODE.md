@@ -654,6 +654,27 @@ Build 31 adds:
   (`serial-getty@ttyGS0`, autologin), no coldplug (`systemd-udev-trigger`
   masked) and refuses every storage module (`/etc/modprobe.d`).
 
+Twenty-third result (2026-12-16, build 30, by hand): with every waiting
+device held, the camera CRM and RSC, all three interconnect providers, the
+QUP engines, the GPU's SMMU and every QTB bound with no reset. The phone
+reset the moment `15000000.apps-smmu` was bound. The boot log shows why:
+the apps SMMU waits for the interconnects, which wait for the camera block,
+so the kernel's 10 s deferred-probe timeout ran out first and USB (`dwc3`,
+behind stream ID 0x40), the QUP engines, GPI DMA and the display's SMMU
+banks started without it ("deferred probe timeout, ignoring dependency").
+An SMMU that binds later takes over those streams under running drivers.
+
+Build 32 binds it the way Android does, before anything that does DMA:
+- **Order:** stage 1 adds `deferred_probe_timeout=30`; stage 2 binds the
+  camera CRM and RSC right after the first-stage modules (`camcc-sun` is in
+  by then), waits up to 15 s for `15000000.apps-smmu`, and only then brings
+  up USB. If the SMMU does not bind in time it is held, so that it cannot
+  bind later under running drivers. `op13-camera-on` has nothing left to do.
+- **Way back:** `OP13_SMMU=hold` on the PC script leaves the SMMU unbound,
+  the order of build 30 (the camera block waits for `op13-camera-on`, which
+  then cannot pull the SMMU in). The USB serial number ends in `-hold`.
+- **`op13-dmesg`:** `dmesg -w` without the charger driver's retry lines.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

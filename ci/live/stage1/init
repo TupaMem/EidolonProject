@@ -123,7 +123,7 @@ fi
 CMD=""
 for w in $BOOTARGS; do
     case "$w" in
-        rdinit=*|init=*|root=*|op13.live=*|fw_devlink=*|fw_devlink.strict=*) ;;
+        rdinit=*|init=*|root=*|op13.live=*|fw_devlink=*|fw_devlink.strict=*|deferred_probe_timeout=*) ;;
         *) CMD="$CMD $w" ;;
     esac
 done
@@ -131,7 +131,12 @@ done
 # supplier in the device tree; in live mode the ADSP and its Type-C service
 # never start, so the USB glue could wait for ever. Permissive waits only
 # for the suppliers a driver really needs.
-CMD="${CMD# } rdinit=/init op13.live=1 fw_devlink=permissive"
+# deferred_probe_timeout: after 10 s without a new driver the kernel lets
+# devices start without a supplier that has not come up. Build 30 showed USB,
+# the QUP engines and the display's SMMU banks starting without the apps
+# SMMU that way, and binding the SMMU later reset the phone. Stage 2 brings
+# the SMMU up first (smmu_first), which takes longer than 10 s.
+CMD="${CMD# } rdinit=/init op13.live=1 fw_devlink=permissive deferred_probe_timeout=30"
 # The stock kernel reads the bootconfig trailer only when told to.
 if [ -s /tmp/bootconfig.txt ]; then
     case " $CMD " in *" bootconfig "*) ;; *) CMD="bootconfig $CMD" ;; esac

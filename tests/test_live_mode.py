@@ -153,7 +153,7 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v"', s2)
         self.assertIn("USB_FAIL=signal\n", s2)
         self.assertIn("fw_devlink=permissive", s1)
-        self.assertIn("fw_devlink.strict=*) ;;", s1)
+        self.assertIn("fw_devlink.strict=*|", s1)
         # dwc3-msm only starts its gadget once "peripheral" is written to its mode
         # file, as LineageOS's recovery does (init.qcom.recovery.rc).
         self.assertIn('for m in /sys/bus/platform/devices/*.ssusb/mode; do', s2)
@@ -416,3 +416,12 @@ class RebuiltKernelPatchTests(unittest.TestCase):
                           kernel=fake_image())
         with self.assertRaises(patcher.PatchError):
             patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", init="openrc")
+
+    def test_smmu_hold(self) -> None:
+        out, _ = patcher.patch(template(), boot_img(fake_image()), SHA, patcher.DEFAULT_ROOT_URL,
+                               smmu="hold")
+        self.assertIn("SMMU=hold\n", self.payload_meta(out))
+        out, _ = patcher.patch(template(), boot_img(fake_image()), SHA, patcher.DEFAULT_ROOT_URL)
+        self.assertNotIn("SMMU=", self.payload_meta(out))
+        with self.assertRaises(patcher.PatchError):
+            patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", smmu="off")
