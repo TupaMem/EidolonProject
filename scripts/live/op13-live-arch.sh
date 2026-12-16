@@ -233,19 +233,47 @@ show_progress() {
             state="sending the root: $((tx / 1048576)) of $((ROOT_SIZE / 1048576)) MiB (${got}%)"
         else
             state="USB network up on $iface; waiting for the phone to ask for the root"
+            [ $((now - ${iface_at:-now})) -lt 40 ] ||
+                state="$state (nothing yet: a firewall on this PC may block port $PORT)"
         fi
     fi
     say "+${el}s: $state"
 }
+# A firewall on this PC drops the phone's request for the root. UFW gets
+# one narrow rule (this adapter, this port) after a yes, taken away again
+# on exit; for firewalld the command is printed.
+UFW_RULE=""
+open_firewall() {
+    if command -v ufw >/dev/null && systemctl is-active --quiet ufw 2>/dev/null; then
+        local ans=""
+        echo "[?] UFW is on and blocks the phone. Allow TCP port $PORT in on $iface only, until this script ends? [Y/n]" >&2
+        read -r ans < /dev/tty || ans=n
+        case "$ans" in [nN]*) say "not changed; the phone cannot fetch the root until port $PORT is allowed on $iface" ;; *)
+            UFW_RULE="allow in on $iface to $PC_ADDR port $PORT proto tcp"
+            # shellcheck disable=SC2086
+            sudo ufw $UFW_RULE >/dev/null && say "UFW: $UFW_RULE" ;;
+        esac
+    elif command -v firewall-cmd >/dev/null && systemctl is-active --quiet firewalld 2>/dev/null; then
+        say "firewalld is on; if the phone never asks for the root: sudo firewall-cmd --zone=trusted --add-interface=$iface"
+    fi
+}
+cleanup() {
+    pkill -P "$SERVE" 2>/dev/null || true; kill "$SERVE" 2>/dev/null || true
+    # shellcheck disable=SC2086
+    [ -z "$UFW_RULE" ] || sudo ufw delete $UFW_RULE >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 say "waiting for the phone's USB network (it comes up about a minute after the boot)"
 start="$(date +%s)"; iface=""
 while :; do
     [ $(( $(date +%s) - start )) -lt "$WAIT_SSH" ] || die "No SSH after $WAIT_SSH s. Serial shell: sudo picocom -b 115200 /dev/ttyACM0; server log: $LOG"
     if [ -z "$iface" ] && iface="$(live_iface)"; then
         say "phone's adapter: $iface"
+        iface_at="$(date +%s)"
         ip -4 -o addr show dev "$iface" | grep -q " $PC_ADDR/" ||
             sudo ip addr add "$PC_ADDR/24" dev "$iface"
         sudo ip link set "$iface" up
+        open_firewall
     fi
     kill -0 "$SERVE" 2>/dev/null || die "The root server stopped; see $LOG"
     show_progress
