@@ -693,6 +693,15 @@ Build 33:
   reset there.
 - **`op13-dmesg`** also leaves out the IPA firmware requests and the USB
   audio switch's reset poll (`op13-dmesg -a` shows everything).
+Twenty-fifth result (2026-12-16, build 33): `op13-display-on` bound
+`sde_cesta`, the display's DRM device bound with all eight components and
+`card0` came up with `card0-DSI-1` (connected, 1080x2400 at 60, 90 and
+144 Hz), `card0-DP-1` and `renderD128`, with no reset. The panel stayed
+black (no mode set; there is no fbdev).
+
+Build 34 adds `op13-drm-test [SECONDS]`, a static tool with no library:
+it sets the DSI panel's 60 Hz mode on a dumb buffer with colour bars for
+15 s. `op13-display-on` also shows the backlight level.
 - **Second SSH window:** `bash scripts/live/op13-ssh.sh`. Each live boot
   has a new host key, so plain `ssh` warns that it changed.
 

@@ -98,7 +98,9 @@ echo "[*] Static aarch64 tools"
 cc -O2 -Wall -Wextra -o "$TOOLS/op13-bootconfig-host" "$HERE/tools/op13-bootconfig.c"
 "${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/op13-reboot" "$HERE/tools/op13-reboot.c"
 "${CROSS_COMPILE}strip" "$TOOLS/op13-reboot"
-for bin in "$TOOLS/busybox/busybox" "$TOOLS/kexec-tools/build/sbin/kexec" "$TOOLS/op13-bootconfig" "$TOOLS/op13-reboot"; do
+"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/op13-drm-test" "$HERE/tools/op13-drm-test.c"
+"${CROSS_COMPILE}strip" "$TOOLS/op13-drm-test"
+for bin in "$TOOLS/busybox/busybox" "$TOOLS/kexec-tools/build/sbin/kexec" "$TOOLS/op13-bootconfig" "$TOOLS/op13-reboot" "$TOOLS/op13-drm-test"; do
     case "$(file -b "$bin")" in
         *"ARM aarch64"*"statically linked"*) ;;
         *) echo "[!] not a static aarch64 binary: $bin" >&2; exit 1 ;;
@@ -146,6 +148,7 @@ dir /op13/stage2/op13 0755 0 0
 file /op13/stage2/init $HERE/stage2/init 0755 0 0
 file /op13/stage2/bin/busybox $TOOLS/busybox/busybox 0755 0 0
 file /op13/stage2/bin/op13-reboot $TOOLS/op13-reboot 0755 0 0
+file /op13/stage2/bin/op13-drm-test $TOOLS/op13-drm-test 0755 0 0
 file /op13/stage2/bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755 0 0
 file /op13/stage2/op13/modules.block $STAGE1/modules.block 0644 0 0
 file /op13/stage2/op13/build.id $STAGE1/build.id 0644 0 0

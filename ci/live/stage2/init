@@ -72,6 +72,10 @@ done
 sleep 5
 for f in /sys/kernel/debug/device_component/*mdss_mdp*; do [ -r "\$f" ] && cat "\$f"; done
 echo "DRM: \$(ls /sys/class/drm | tr '\n' ' ')"
+for b in /sys/class/backlight/*; do
+    [ -r "\$b/brightness" ] && echo "backlight \${b##*/}: \$(cat "\$b/brightness") of \$(cat "\$b/max_brightness")"
+done
+echo "colour bars for 15 s: op13-drm-test"
 DISPEOF
     chmod 0755 "$1"
 }
@@ -771,6 +775,7 @@ if [ "$STAY" = 0 ]; then
     for d in dev proc sys run tmp; do mkdir -p "/newroot/$d"; done
     write_camera_on /newroot/usr/local/bin/op13-camera-on
     write_display_on /newroot/usr/local/bin/op13-display-on
+    cp /bin/op13-drm-test /newroot/usr/local/bin/ 2>/dev/null || log "no op13-drm-test"
     write_power_tools /newroot/usr/local/bin
     # dmesg -w without the lines that repeat for ever in live mode: the
     # charger driver's retries (about 30 a second), the IPA asking for its
