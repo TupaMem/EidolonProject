@@ -269,7 +269,12 @@ is_loaded() { [ -d "/sys/module/$(echo "$1" | tr - _)" ]; }
 # as Android's modprobe passes them: insmod alone passes none, so build 34
 # bound the default panel (vtdr6130, video mode) and not the one the
 # bootloader named (AA569, command mode), and the screen stayed black.
+# Only for the modules named in MOD_OPTS_ONLY: build 36, which passed every
+# module its options (pci-msm-drv.pcie_sm_regs, phx_rus_conf.* and more),
+# never brought USB up.
+MOD_OPTS_ONLY="msm_drm oplus_bsp_tp_custom"
 mod_opts() {
+    case " $MOD_OPTS_ONLY " in *" ${1%.ko} "*) ;; *) return 0 ;; esac
     want="$(echo "${1%.ko}" | tr - _)"
     for w in $(cat "${OP13_CMDLINE:-/proc/cmdline}"); do
         case "$w" in *.*=*) ;; *) continue ;; esac

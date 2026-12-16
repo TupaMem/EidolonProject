@@ -24,7 +24,11 @@ blocked() {
 loaded() { [ -d "$SYSMOD/$(echo "$1" | tr - _)" ]; }
 # Options from the kernel command line (name.param=value), as Android's
 # modprobe passes them; insmod alone passes none.
+# Only for these (build 36 passed every module its options and never
+# brought USB up).
+OPTS_ONLY="${OP13_OPTS_ONLY:-msm_drm oplus_bsp_tp_custom}"
 opts() {
+    case " $OPTS_ONLY " in *" $1 "*) ;; *) return 0 ;; esac
     want="$(echo "$1" | tr - _)"
     for w in $(cat "${OP13_CMDLINE:-/proc/cmdline}"); do
         case "$w" in *.*=*) ;; *) continue ;; esac

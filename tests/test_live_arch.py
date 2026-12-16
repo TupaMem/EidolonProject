@@ -297,7 +297,7 @@ class DlkmLoaderTests(unittest.TestCase):
     def test_command_line_options_reach_insmod(self):
         out = self.run_loader(self.CHAINS)
         self.assertIn("OPTS msm_drm dsi_display0=qcom,panel_A:PanelID-0x1:", out)
-        self.assertIn("OPTS synx x=1", out)
+        self.assertNotIn("OPTS synx", out)
         self.assertNotIn("OPTS 8021q", out)
 
     def test_stage2_passes_command_line_options(self):
@@ -305,12 +305,12 @@ class DlkmLoaderTests(unittest.TestCase):
         for line in init.splitlines():
             if line.strip().startswith(("insmod ", "if insmod ")):
                 self.assertIn("$(mod_opts ", line)
-        a = init.index("mod_opts() {")
+        a = init.index("MOD_OPTS_ONLY=")
         b = init.index("\n}\n", a) + 3
         with tempfile.TemporaryDirectory() as t:
             cl = Path(t) / "cmdline"
-            cl.write_text("msm_drm.dsi_display0=qcom,p:ID: oplus-bsp.x=2 androidboot.a=b\n")
-            r = subprocess.run(["sh", "-c", init[a:b] + "mod_opts msm_drm.ko; mod_opts oplus_bsp; mod_opts none"],
+            cl.write_text("msm_drm.dsi_display0=qcom,p:ID: oplus_bsp_tp_custom.x=2 pci-msm-drv.pcie_sm_regs=0x1 androidboot.a=b\n")
+            r = subprocess.run(["sh", "-c", init[a:b] + "mod_opts msm_drm.ko; mod_opts oplus_bsp_tp_custom; mod_opts pci-msm-drv; mod_opts none"],
                                env=dict(os.environ, OP13_CMDLINE=str(cl)), capture_output=True, text=True, check=True)
             self.assertEqual(r.stdout.split(), ["dsi_display0=qcom,p:ID:", "x=2"])
 
