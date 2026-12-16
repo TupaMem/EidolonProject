@@ -22,6 +22,16 @@ blocked() {
     [ -r "$BLOCK" ] && grep -qx "$1" "$BLOCK"
 }
 loaded() { [ -d "$SYSMOD/$(echo "$1" | tr - _)" ]; }
+# Options from the kernel command line (name.param=value), as Android's
+# modprobe passes them; insmod alone passes none.
+opts() {
+    want="$(echo "$1" | tr - _)"
+    for w in $(cat "${OP13_CMDLINE:-/proc/cmdline}"); do
+        case "$w" in *.*=*) ;; *) continue ;; esac
+        [ "$(echo "${w%%.*}" | tr - _)" = "$want" ] && echo "${w#*.}"
+    done
+    return 0
+}
 chain() { modprobe --show-depends "$1" 2>>"$ERR" | awk '$1 == "insmod" {print $2}'; }
 
 [ $# -gt 0 ] || set -- system_dlkm vendor_dlkm
@@ -45,7 +55,7 @@ for part in "$@"; do
             n="${f##*/}"; n="${n%.ko}"
             loaded "$n" && continue
             say "+ $n"
-            insmod "$f" 2>>"$ERR" || echo "failed: $f" >> "$ERR"
+            insmod "$f" $(opts "$n") 2>>"$ERR" || echo "failed: $f" >> "$ERR"
         done
         if loaded "$name"; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
     done < "$M/$part/modules.load"

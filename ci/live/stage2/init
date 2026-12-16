@@ -265,6 +265,18 @@ SLOW_MODULES="pinctrl-msm pinctrl-tuna pinctrl-kera pinctrl-sun mdt_loader qcom_
     qcom-hv-haptics coresight-tmc qrtr-mhi"
 
 is_loaded() { [ -d "/sys/module/$(echo "$1" | tr - _)" ]; }
+# A module's options from the kernel command line (msm_drm.dsi_display0=...),
+# as Android's modprobe passes them: insmod alone passes none, so build 34
+# bound the default panel (vtdr6130, video mode) and not the one the
+# bootloader named (AA569, command mode), and the screen stayed black.
+mod_opts() {
+    want="$(echo "${1%.ko}" | tr - _)"
+    for w in $(cat "${OP13_CMDLINE:-/proc/cmdline}"); do
+        case "$w" in *.*=*) ;; *) continue ;; esac
+        [ "$(echo "${w%%.*}" | tr - _)" = "$want" ] && echo "${w#*.}"
+    done
+    return 0
+}
 
 load_list() {
     # $1: directory with .ko files, $2: list file in it (default modules.load)
@@ -283,7 +295,7 @@ load_list() {
             had=$((had + 1)); continue
         fi
         [ -f "$dir/$m" ] || { bad=$((bad + 1)); continue; }
-        if insmod "$dir/$m" 2>/dev/null; then
+        if insmod "$dir/$m" $(mod_opts "$name") 2>/dev/null; then
             ok=$((ok + 1))
         else
             echo "$m" >> /run/op13-retry
@@ -301,7 +313,7 @@ load_list() {
         mv /run/op13-retry /run/op13-retry.prev
         : > /run/op13-retry; : > /run/op13-pass.err; progress=0
         while read -r m; do
-            if insmod "$dir/$m" 2>>/run/op13-pass.err; then
+            if insmod "$dir/$m" $(mod_opts "$m") 2>>/run/op13-pass.err; then
                 ok=$((ok + 1)); progress=1
             else
                 echo "$m" >> /run/op13-retry
@@ -479,7 +491,7 @@ has_device() {
 # then each rail but DEBUG_SKIP_RAIL is bound, one after another.
 bind_one_at_a_time() {
     echo 0 > /sys/bus/platform/drivers_autoprobe
-    insmod "/lib/modules/$1.ko" 2>>/run/op13-modules.err || echo "failed: $1" >> /run/op13-modules.err
+    insmod "/lib/modules/$1.ko" $(mod_opts "$1") 2>>/run/op13-modules.err || echo "failed: $1" >> /run/op13-modules.err
     echo 1 > /sys/bus/platform/drivers_autoprobe
     sleep 1
     drv=/sys/bus/platform/drivers/qcom,rpmh-regulator
@@ -504,7 +516,7 @@ for m in $SLOW_MODULES; do
     if [ "$m" = "$DEBUG_BIND" ] && ! is_loaded "$m" && [ -f "/lib/modules/$m.ko" ]; then
         bind_one_at_a_time "$m"
     elif ! is_loaded "$m" && ! is_blocked "$m" && [ -f "/lib/modules/$m.ko" ]; then
-        insmod "/lib/modules/$m.ko" 2>>/run/op13-modules.err || echo "failed: $m" >> /run/op13-modules.err
+        insmod "/lib/modules/$m.ko" $(mod_opts "$m") 2>>/run/op13-modules.err || echo "failed: $m" >> /run/op13-modules.err
     fi
 done
 # Anything else either list still has.

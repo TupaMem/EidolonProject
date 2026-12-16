@@ -247,12 +247,16 @@ class DlkmLoaderTests(unittest.TestCase):
                 "uname": "echo 6.6.164-test",
                 "depmod": "exit 0",
                 "modprobe": f'case "$2" in\n{cases}    *) exit 1 ;;\nesac',
-                "insmod": f'n="${{1##*/}}"; n="${{n%.ko}}"; echo "INSMOD $n"; mkdir -p "{sysm}/$n"',
+                "insmod": f'n="${{1##*/}}"; n="${{n%.ko}}"; echo "INSMOD $n"; shift; '
+                          f'[ $# -gt 0 ] && echo "OPTS $n $*"; mkdir -p "{sysm}/$n"',
             }
             for k, v in stubs.items():
                 (bin_ / k).write_text("#!/bin/sh\n" + v + "\n")
                 (bin_ / k).chmod(0o755)
+            (t / "cmdline").write_text("console=ttyMSM0 msm_drm.dsi_display0=qcom,panel_A:PanelID-0x1: "
+                                       "androidboot.mode=normal synx.x=1\n")
             env = dict(os.environ, PATH=f"{bin_}:/usr/bin:/bin", OP13_DLKM=str(mods),
+                       OP13_CMDLINE=str(t / "cmdline"),
                        OP13_BLOCK=str(t / "block"), OP13_RUN=str(t / "run"),
                        OP13_SYSMOD=str(sysm), OP13_KMOD=str(t / "kmod"))
             r = subprocess.run(["sh", str(LOADER), *parts], env=env, capture_output=True,
@@ -277,6 +281,26 @@ class DlkmLoaderTests(unittest.TestCase):
         self.assertIn("vendor_dlkm: 1 loaded, 0 failed, 2 blocked", out)
         self.assertIn("blocked: ufs_extra (needs ufs_", out)
         self.assertIn("blocked: wlan (needs wlan_dep)", out)
+
+    def test_command_line_options_reach_insmod(self):
+        out = self.run_loader(self.CHAINS)
+        self.assertIn("OPTS msm_drm dsi_display0=qcom,panel_A:PanelID-0x1:", out)
+        self.assertIn("OPTS synx x=1", out)
+        self.assertNotIn("OPTS 8021q", out)
+
+    def test_stage2_passes_command_line_options(self):
+        init = INIT.read_text()
+        for line in init.splitlines():
+            if line.strip().startswith(("insmod ", "if insmod ")):
+                self.assertIn("$(mod_opts ", line)
+        a = init.index("mod_opts() {")
+        b = init.index("\n}\n", a) + 3
+        with tempfile.TemporaryDirectory() as t:
+            cl = Path(t) / "cmdline"
+            cl.write_text("msm_drm.dsi_display0=qcom,p:ID: oplus-bsp.x=2 androidboot.a=b\n")
+            r = subprocess.run(["sh", "-c", init[a:b] + "mod_opts msm_drm.ko; mod_opts oplus_bsp; mod_opts none"],
+                               env=dict(os.environ, OP13_CMDLINE=str(cl)), capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout.split(), ["dsi_display0=qcom,p:ID:", "x=2"])
 
     def test_loaded_ones_are_left_and_one_part_can_be_named(self):
         out = self.run_loader(self.CHAINS, loaded=("synx",), parts=("vendor_dlkm",))
