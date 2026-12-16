@@ -129,7 +129,7 @@ MARK
     cat > "$root/etc/motd" <<MOTD
 OnePlus 13 live system: Arch Linux ARM on the LineageOS kernel, all in RAM.
 Nothing here is written to the phone. Reboot returns to Android.
-No systemd here (the LineageOS kernel cannot run it); use the shell directly.
+No systemd in live mode: the stock LineageOS kernel lacks FHANDLE and DEVTMPFS. The full install uses the rebuilt kernel, with systemd. reboot and poweroff here are live-mode wrappers.
 MOTD
     mkfs.erofs --quiet -zlz4hc "$OUT" "$root"
 '

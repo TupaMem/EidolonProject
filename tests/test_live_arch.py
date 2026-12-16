@@ -191,3 +191,32 @@ class InternetShareTests(unittest.TestCase):
         self.assertIn('net.ipv4.ip_forward=$OLD_FWD', clean)
         self.assertIn("ufw delete $UFW_ROUTE", clean)
         self.assertLess(s.index("\nshare_internet\n"), s.rindex('ssh $SSH_OPTS "root@$PHONE_ADDR"'))
+
+
+class LiveIdentityTests(unittest.TestCase):
+    def test_power_tools_call_the_kernel_directly(self):
+        init = INIT.read_text()
+        a = init.index("write_power_tools() {")
+        b = init.index("\n}\n", a) + 3
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            (t / "op13-reboot").write_text("#!/bin/sh\necho \"REBOOT $*\"\n")
+            body = init[a:b].replace("cp /bin/op13-reboot", f"cp {t / 'op13-reboot'}")
+            out = t / "bin"
+            subprocess.run(["sh", "-c", body + f"write_power_tools {out}\n"], check=True)
+            for tool in ("reboot", "poweroff", "halt"):
+                text = (out / tool).read_text()
+                subprocess.run(["sh", "-n", str(out / tool)], check=True)
+                self.assertIn("/usr/local/bin/op13-reboot", text)
+            self.assertIn('"$a"', (out / "reboot").read_text())
+            self.assertIn("op13-reboot poweroff", (out / "poweroff").read_text())
+        self.assertIn("write_power_tools /newroot/usr/local/bin", init)
+
+    def test_serial_number_names_build_and_root(self):
+        init = INIT.read_text()
+        self.assertIn('echo "$LIVE_TAG" > "$G/strings/0x409/serialnumber"', init)
+        self.assertLess(init.index("LIVE_TAG="), init.index('echo "$LIVE_TAG" > "$G'))
+        tmpl = (ROOT / "ci/live/build_live_template.sh").read_text()
+        self.assertIn("file /op13/stage2/op13/build.id $STAGE1/build.id", tmpl)
+        s = SCRIPT.read_text()
+        self.assertIn('WANT_TAG="op13-live-$RUN_ID-${ROOT_SHA:0:12}"', s)

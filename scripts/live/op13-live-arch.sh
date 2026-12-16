@@ -173,7 +173,51 @@ live_running() {
     done
     return 1
 }
-if ! fastboot devices 2>/dev/null | grep -q fastboot; then
+# The phone's USB network adapter: the live gadget is 1d6b:0104.
+live_iface() {
+    local n d
+    for n in /sys/class/net/*; do
+        d="$(readlink -f "$n/device" 2>/dev/null)" || continue
+        while [ -n "$d" ] && [ "$d" != / ]; do
+            if [ -f "$d/idVendor" ]; then
+                [ "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = 1d6b:0104 ] && { echo "${n##*/}"; return 0; }
+                break
+            fi
+            d="${d%/*}"
+        done
+    done
+    return 1
+}
+# Since build 31 the live gadget's serial number names the build and the
+# root (op13-live-RUNID-ROOTSHA12). If the phone already runs this very
+# image and its SSH answers, there is nothing to boot.
+WANT_TAG="op13-live-$RUN_ID-${ROOT_SHA:0:12}"
+live_serial() {
+    local d
+    for d in /sys/bus/usb/devices/*; do
+        [ -f "$d/idVendor" ] || continue
+        [ "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = 1d6b:0104 ] || continue
+        cat "$d/serial" 2>/dev/null; return 0
+    done
+    return 1
+}
+SKIP_BOOT=0
+if live_running; then
+    have="$(live_serial)"
+    say "the phone is in a live boot: ${have:-no serial number}"
+    if [ "$have" = "$WANT_TAG" ] && iface="$(live_iface)"; then
+        ip -4 -o addr show dev "$iface" | grep -q " $PC_ADDR/" || sudo ip addr add "$PC_ADDR/24" dev "$iface"
+        sudo ip link set "$iface" up
+        for _ in 1 2 3 4 5; do
+            (exec 3<>"/dev/tcp/$PHONE_ADDR/22") 2>/dev/null && { SKIP_BOOT=1; break; }
+            sleep 2
+        done
+        iface=""
+    fi
+fi
+if [ "$SKIP_BOOT" = 1 ]; then
+    say "it already runs this build and root ($WANT_TAG); no restart"
+elif ! fastboot devices 2>/dev/null | grep -q fastboot; then
     if live_running; then
         # Still in a live boot: ask its shell on the USB serial port to
         # restart. This phone's PMIC may drop the "bootloader" reason and
@@ -198,24 +242,11 @@ if ! fastboot devices 2>/dev/null | grep -q fastboot; then
         sleep 1
     done
 fi
-say "fastboot boot (booted from RAM, never flashed)"
-fastboot boot "$IMG"
+if [ "$SKIP_BOOT" = 0 ]; then
+    say "fastboot boot (booted from RAM, never flashed)"
+    fastboot boot "$IMG"
+fi
 
-# The phone's USB network adapter: the live gadget is 1d6b:0104.
-live_iface() {
-    local n d
-    for n in /sys/class/net/*; do
-        d="$(readlink -f "$n/device" 2>/dev/null)" || continue
-        while [ -n "$d" ] && [ "$d" != / ]; do
-            if [ -f "$d/idVendor" ]; then
-                [ "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = 1d6b:0104 ] && { echo "${n##*/}"; return 0; }
-                break
-            fi
-            d="${d%/*}"
-        done
-    done
-    return 1
-}
 # One status line, every 5 s: time since the boot, what the PC sees, and how
 # much of the root has gone out over the cable.
 ROOT_SIZE="$(stat -c %s "$ROOT")"
@@ -317,7 +348,7 @@ while :; do
         ip -4 -o addr show dev "$iface" | grep -q " $PC_ADDR/" ||
             sudo ip addr add "$PC_ADDR/24" dev "$iface"
         sudo ip link set "$iface" up
-        open_firewall
+        [ "$SKIP_BOOT" = 1 ] || open_firewall
     fi
     kill -0 "$SERVE" 2>/dev/null || die "The root server stopped; see $LOG"
     show_progress

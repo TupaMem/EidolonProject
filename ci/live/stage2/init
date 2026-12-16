@@ -115,6 +115,11 @@ if [ -r /op13/meta.env ]; then
         esac
     done < /op13/meta.env
 fi
+# The USB serial number names the build and the root it expects, so that
+# the PC script can tell whether the phone already runs what it would boot.
+BUILD_ID="$(tr -cd '0-9a-z' < /op13/build.id 2>/dev/null)"
+LIVE_TAG="op13-live-${BUILD_ID:-unknown}-$(echo "${ROOT_SHA256:-none}" | cut -c1-12)"
+echo "$LIVE_TAG" > /run/op13-live.id
 
 stop_here() {
     log "STOP: $*"
@@ -258,6 +263,28 @@ load_list() {
         bad=$((bad + 1)); echo "failed: $dir/$m" >> /run/op13-modules.err
     done < /run/op13-retry
     log "modules from $dir/$list: $ok loaded, $bad failed, $skipped blocked, $had already in"
+}
+
+# reboot and poweroff for the Arch root. Its own are systemd's, and systemd
+# is not PID 1 in live mode ("Running in chroot, ignoring request"), so
+# these come first in PATH and call the kernel directly: reboot, reboot
+# bootloader, reboot recovery, poweroff. Options like -f are ignored.
+write_power_tools() {
+    mkdir -p "$1"
+    cp /bin/op13-reboot "$1/op13-reboot" || return 0
+    for t in reboot poweroff halt; do
+        {
+            echo '#!/bin/sh'
+            echo '# Live mode (written by stage 2): no systemd as PID 1.'
+            echo 'sync'
+            case "$t" in
+                reboot) echo 'for a; do case "$a" in bootloader|recovery) exec /usr/local/bin/op13-reboot "$a" ;; esac; done'
+                        echo 'exec /usr/local/bin/op13-reboot' ;;
+                *) echo 'exec /usr/local/bin/op13-reboot poweroff' ;;
+            esac
+        } > "$1/$t"
+        chmod 0755 "$1/$t"
+    done
 }
 
 # The dlkm modules of the Arch root, by op13-load-dlkm inside it (kmod's
@@ -502,7 +529,7 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
     mkdir -p "$G" "$G/strings/0x409" "$G/configs/c.1/strings/0x409"
     echo 0x1d6b > "$G/idVendor"
     echo 0x0104 > "$G/idProduct"
-    echo "op13-live" > "$G/strings/0x409/serialnumber"
+    echo "$LIVE_TAG" > "$G/strings/0x409/serialnumber"
     echo "OnePlus 13 live" > "$G/strings/0x409/product"
     echo "op13" > "$G/configs/c.1/strings/0x409/configuration"
     mkdir -p "$G/functions/ncm.usb0" "$G/functions/acm.GS0"
@@ -616,6 +643,7 @@ fi
 if [ "$STAY" = 0 ]; then
     for d in dev proc sys run tmp; do mkdir -p "/newroot/$d"; done
     write_camera_on /newroot/usr/local/bin/op13-camera-on
+    write_power_tools /newroot/usr/local/bin
     mount --rbind /dev /newroot/dev
     mount --rbind /proc /newroot/proc
     mount --rbind /sys /newroot/sys
@@ -630,7 +658,7 @@ if [ "$STAY" = 0 ]; then
     load_dlkm
     # So that the logs can be read over SSH (the Arch root has its own /run).
     mkdir -p /newroot/run/op13-live
-    cp /run/op13-*.log /run/op13-*.err* /newroot/run/op13-live/ 2>/dev/null
+    cp /run/op13-*.log /run/op13-*.err* /run/op13-live.id /newroot/run/op13-live/ 2>/dev/null
     guard_block_devices || stop_here "a block device appeared after the vendor modules"
 fi
 

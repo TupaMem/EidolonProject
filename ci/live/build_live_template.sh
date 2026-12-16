@@ -124,6 +124,9 @@ PY
 
 echo "[*] Stage 1 initramfs"
 : > "$STAGE1/modules.block"
+# Which build this is, for the USB serial number that the PC script reads
+# (the Actions run id; "local" for a build on a PC).
+printf '%s\n' "${GITHUB_RUN_ID:-local}" | tr -cd '0-9a-z\n' > "$STAGE1/build.id"
 cat > "$STAGE1/initramfs.list" <<LIST
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
@@ -145,6 +148,7 @@ file /op13/stage2/bin/busybox $TOOLS/busybox/busybox 0755 0 0
 file /op13/stage2/bin/op13-reboot $TOOLS/op13-reboot 0755 0 0
 file /op13/stage2/bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755 0 0
 file /op13/stage2/op13/modules.block $STAGE1/modules.block 0644 0 0
+file /op13/stage2/op13/build.id $STAGE1/build.id 0644 0 0
 LIST
 
 echo "[*] Stage 1 kernel"
