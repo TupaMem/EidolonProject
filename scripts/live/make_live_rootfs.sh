@@ -132,8 +132,9 @@ MARK
     echo op13-live > "$root/etc/hostname"
     # pacman 7 drops to the alpm user under Landlock to download; neither
     # kernel has Landlock, so the download fails. Live root only.
-    grep -q '^DisableSandbox' "$root/etc/pacman.conf" 2>/dev/null ||
-        sed -i '/^\[options\]/a DisableSandbox' "$root/etc/pacman.conf"
+    # (No single quotes in this block: it runs inside fakeroot bash -c.)
+    grep -q "^DisableSandbox" "$root/etc/pacman.conf" 2>/dev/null ||
+        sed -i "/^\\[options\\]/a DisableSandbox" "$root/etc/pacman.conf"
     cat > "$root/etc/motd" <<MOTD
 OnePlus 13 live system: Arch Linux ARM on the LineageOS kernel, all in RAM.
 Nothing here is written to the phone. Reboot returns to Android.

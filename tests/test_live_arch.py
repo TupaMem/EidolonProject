@@ -221,6 +221,18 @@ class SmmuOrderTests(unittest.TestCase):
         self.assertLess(s.index('SMMU_MODE="${OP13_SMMU:-early}"'), s.index('WANT_TAG="$WANT_TAG-hold"'))
 
 
+class RootfsQuotingTests(unittest.TestCase):
+    """make_live_rootfs.sh runs its root setup inside fakeroot bash -c '...'."""
+
+    def test_no_single_quote_inside_the_fakeroot_block(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        start = "fakeroot -- bash -Eeuo pipefail -c '"
+        a = s.index(start) + len(start)
+        b = s.index("\n'", a)
+        self.assertNotIn("'", s[a:b])
+        self.assertIn("DisableSandbox", s[a:b])
+
+
 if __name__ == "__main__":
     unittest.main()
 
