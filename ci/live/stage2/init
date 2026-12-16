@@ -340,6 +340,30 @@ write_power_tools() {
     done
 }
 
+# CPU frequency governor. Both kernels boot with "performance", which keeps
+# every core at its top clock (build 34: 3.53 and 4.32 GHz with the CPUs
+# idle, 66 C after a minute); on Android its own services pick the governor.
+# Build 35 switched to schedutil before USB and hung there; on build 34 the
+# same switch by hand over SSH worked on both policies. So it runs once SSH
+# is up (a systemd unit after sshd, or busybox init's "once"), 20 s later,
+# each write under a 10 s timeout, and never holds up the boot.
+write_governor() {
+    mkdir -p "${1%/*}"
+    cat > "$1" <<'GOV'
+#!/bin/sh
+sleep 20
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+    grep -qw schedutil "$p/scaling_available_governors" 2>/dev/null || continue
+    if timeout 10 sh -c "echo schedutil > $p/scaling_governor"; then
+        echo "op13-governor: ${p##*/} schedutil" > /dev/kmsg
+    else
+        echo "op13-governor: ${p##*/} could not switch" > /dev/kmsg
+    fi
+done
+GOV
+    chmod 0755 "$1"
+}
+
 # systemd as PID 1 of the Arch root (INIT=systemd, rebuilt kernel only).
 # Written into the RAM overlay at boot, so the same root image serves both
 # modes. sshd as before (USB address only, keys only), a root shell on the
@@ -365,6 +389,19 @@ RestartSec=2
 WantedBy=multi-user.target
 UNIT
     ln -sf ../op13-live-sshd.service "$u/multi-user.target.wants/op13-live-sshd.service"
+    cat > "$u/op13-governor.service" <<'UNIT'
+[Unit]
+Description=schedutil CPU governor once SSH is up (op13 live boot)
+After=op13-live-sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/op13-live/governor
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../op13-governor.service "$u/multi-user.target.wants/op13-governor.service"
     cat > "$u/serial-getty@ttyGS0.service.d/op13-live.conf" <<'UNIT'
 [Service]
 ExecStart=
@@ -775,6 +812,7 @@ if [ "$STAY" = 0 ]; then
     for d in dev proc sys run tmp; do mkdir -p "/newroot/$d"; done
     write_camera_on /newroot/usr/local/bin/op13-camera-on
     write_display_on /newroot/usr/local/bin/op13-display-on
+    write_governor /newroot/usr/lib/op13-live/governor
     cp /bin/op13-drm-test /newroot/usr/local/bin/ 2>/dev/null || log "no op13-drm-test"
     write_power_tools /newroot/usr/local/bin
     # dmesg -w without the lines that repeat for ever in live mode: the
@@ -823,6 +861,8 @@ fi
     [ -c /dev/ttyGS0 ] && echo "ttyGS0::respawn:-/bin/sh"
     if [ "$STAY" = 0 ]; then
         echo "::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/sshd-run"
+        [ -x /newroot/usr/lib/op13-live/governor ] &&
+            echo "::once:/bin/busybox chroot /newroot /usr/lib/op13-live/governor"
     fi
     echo "::shutdown:/bin/sync"
 } > /etc/inittab

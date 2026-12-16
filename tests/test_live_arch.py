@@ -155,6 +155,39 @@ class DisplayHoldTests(unittest.TestCase):
             self.assertIn('echo "$d" > /sys/bus/platform/drivers_probe', text)
             self.assertIn("device_component/*mdss_mdp*", text)
 
+class GovernorTests(unittest.TestCase):
+    """Build 34 kept every core at its top clock; build 35 hung switching before USB."""
+
+    def test_script_switches_after_a_delay_by_a_fake_sysfs(self) -> None:
+        init = INIT.read_text()
+        a = init.index("write_governor() {")
+        b = init.index("\n}\n", a) + 3
+        with tempfile.TemporaryDirectory() as t:
+            for n, govs in (("policy0", "performance schedutil"), ("policy6", "performance")):
+                d = Path(t) / n
+                d.mkdir()
+                (d / "scaling_governor").write_text("performance\n")
+                (d / "scaling_available_governors").write_text(govs + "\n")
+            out = Path(t) / "lib/governor"
+            subprocess.run(["sh", "-c", init[a:b] + f"write_governor {out}\n"], check=True)
+            text = out.read_text()
+            self.assertIn("sleep 20", text)
+            self.assertIn("timeout 10", text)
+            text = text.replace("sleep 20", ":").replace("/sys/devices/system/cpu/cpufreq", t)
+            text = text.replace("/dev/kmsg", "/dev/null")
+            subprocess.run(["sh", "-c", text], check=True)
+            self.assertEqual((Path(t) / "policy0/scaling_governor").read_text().strip(), "schedutil")
+            self.assertEqual((Path(t) / "policy6/scaling_governor").read_text().strip(), "performance")
+
+    def test_runs_only_once_ssh_is_up(self) -> None:
+        init = INIT.read_text()
+        self.assertNotIn("\nset_governor\n", init)
+        self.assertIn("write_governor /newroot/usr/lib/op13-live/governor", init)
+        self.assertIn("After=op13-live-sshd.service", init)
+        self.assertIn("multi-user.target.wants/op13-governor.service", init)
+        self.assertIn('echo "::once:/bin/busybox chroot /newroot /usr/lib/op13-live/governor"', init)
+
+
 class SmmuOrderTests(unittest.TestCase):
     """Build 30: binding apps-smmu after USB had started reset the phone."""
 
