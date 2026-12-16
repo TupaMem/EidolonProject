@@ -164,16 +164,36 @@ HTTP_PORT="$PORT" bash "$REPO/scripts/live/serve_live.sh" "$ROOT" > "$LOG" 2>&1 
 SERVE=$!
 trap 'pkill -P "$SERVE" 2>/dev/null || true; kill "$SERVE" 2>/dev/null || true' EXIT
 
+live_running() {
+    local d
+    for d in /sys/bus/usb/devices/*; do
+        [ -f "$d/idVendor" ] || continue
+        [ "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = 1d6b:0104 ] && return 0
+    done
+    return 1
+}
 if ! fastboot devices 2>/dev/null | grep -q fastboot; then
-    if command -v adb >/dev/null && adb get-state >/dev/null 2>&1; then
+    if live_running; then
+        # Still in a live boot: ask its shell on the USB serial port to
+        # restart. This phone's PMIC may drop the "bootloader" reason and
+        # start Android instead; adb then takes it to the bootloader.
+        say "the phone is still in a live boot; restarting it from its serial shell"
+        tty="$(ls /dev/ttyACM* 2>/dev/null | head -n 1)"
+        [ -n "$tty" ] || die "No /dev/ttyACM* for the live shell; hold Power + Volume down instead."
+        sudo sh -c "stty -F '$tty' raw -echo 115200; printf '\n/bin/op13-reboot bootloader\n' > '$tty'"
+    elif command -v adb >/dev/null && adb get-state >/dev/null 2>&1; then
         say "rebooting the phone into the bootloader"
         adb reboot bootloader
     else
         say "put the phone into the bootloader: power off, then hold Power + Volume down"
     fi
-    i=0
+    i=0; asked=0
     until fastboot devices 2>/dev/null | grep -q fastboot; do
-        i=$((i + 1)); [ "$i" -le 120 ] || die "No phone in fastboot after 120 s."
+        i=$((i + 1)); [ "$i" -le 240 ] || die "No phone in fastboot after 240 s."
+        if [ "$asked" = 0 ] && command -v adb >/dev/null && adb get-state >/dev/null 2>&1; then
+            say "the phone started Android; sending it to the bootloader"
+            adb reboot bootloader; asked=1
+        fi
         sleep 1
     done
 fi
