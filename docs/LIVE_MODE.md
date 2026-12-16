@@ -570,6 +570,12 @@ code = round((seconds − 237) / 30):
 If USB comes up, `/dev/ttyACM0` and the `usb0` network appear on the PC and
 the phone stays in the live system.
 
+Eighteenth result (2026-12-16, build 49700927717): USB came up. The PC saw
+the live gadget (1d6b:0104) at +55 s after `fastboot boot`, and
+`/dev/ttyACM0` appeared. Probing the USB chain again once everything is
+loaded was the fix: the EUD's probe had failed for good because it ran
+before the PDC.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
