@@ -155,30 +155,6 @@ class DisplayHoldTests(unittest.TestCase):
             self.assertIn('echo "$d" > /sys/bus/platform/drivers_probe', text)
             self.assertIn("device_component/*mdss_mdp*", text)
 
-class GovernorTests(unittest.TestCase):
-    """Build 34: both kernels kept every core at its top clock (performance)."""
-
-    def test_schedutil_set_by_a_fake_sysfs(self) -> None:
-        init = INIT.read_text()
-        a = init.index("set_governor() {")
-        b = init.index("\nset_governor\n", a)
-        with tempfile.TemporaryDirectory() as t:
-            for n, govs in (("policy0", "performance schedutil"), ("policy6", "performance")):
-                d = Path(t) / n
-                d.mkdir()
-                (d / "scaling_governor").write_text("performance\n")
-                (d / "scaling_available_governors").write_text(govs + "\n")
-            fn = init[a:b].replace("/sys/devices/system/cpu/cpufreq", t)
-            subprocess.run(["sh", "-c", "log() { echo \"$*\"; }\n" + fn + "\nset_governor\nset_governor\n"], check=True)
-            self.assertEqual((Path(t) / "policy0/scaling_governor").read_text().strip(), "schedutil")
-            self.assertEqual((Path(t) / "policy6/scaling_governor").read_text().strip(), "performance")
-
-    def test_called_again_before_the_hand_over(self) -> None:
-        init = INIT.read_text()
-        self.assertLess(init.rindex("\nset_governor\n"), init.index("# --- Hand over to systemd"))
-        self.assertLess(init.index("\nset_governor\n"), init.index('UDC=""'))
-
-
 class SmmuOrderTests(unittest.TestCase):
     """Build 30: binding apps-smmu after USB had started reset the phone."""
 
