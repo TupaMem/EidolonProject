@@ -104,6 +104,9 @@ ROOT_URL="http://172.16.42.2:8000/op13-live-root.erofs"
 SHELL_ONLY=0
 PROBE=""
 USB_FAIL=signal
+# busybox (stock LineageOS kernel) or systemd (the rebuilt kernel, which has
+# FHANDLE and DEVTMPFS): what runs the Arch root.
+INIT=busybox
 if [ -r /op13/meta.env ]; then
     while IFS='=' read -r k v; do
         case "$k" in
@@ -112,6 +115,7 @@ if [ -r /op13/meta.env ]; then
             SHELL_ONLY) [ "$v" = 1 ] && SHELL_ONLY=1 ;;
             PROBE) case "$v" in kexec|modules) PROBE="$v" ;; esac ;;
             USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v" ;; esac ;;
+            INIT) case "$v" in systemd) INIT=systemd ;; esac ;;
         esac
     done < /op13/meta.env
 fi
@@ -272,6 +276,8 @@ load_list() {
 write_power_tools() {
     mkdir -p "$1"
     cp /bin/op13-reboot "$1/op13-reboot" || return 0
+    # Under systemd its own reboot and poweroff work.
+    [ "$INIT" = systemd ] && return 0
     for t in reboot poweroff halt; do
         {
             echo '#!/bin/sh'
@@ -285,6 +291,54 @@ write_power_tools() {
         } > "$1/$t"
         chmod 0755 "$1/$t"
     done
+}
+
+# systemd as PID 1 of the Arch root (INIT=systemd, rebuilt kernel only).
+# Written into the RAM overlay at boot, so the same root image serves both
+# modes. sshd as before (USB address only, keys only), a root shell on the
+# USB serial port (serial-getty, autologin: whoever holds the cable is in,
+# as with the busybox shell), no coldplug (systemd-udev-trigger masked: the
+# vendor modules and the camera block stay manual steps) and the storage
+# modules refused to modprobe and udev alike.
+prepare_systemd() {
+    u=/newroot/etc/systemd/system
+    mkdir -p "$u/multi-user.target.wants" "$u/getty.target.wants" \
+        "$u/serial-getty@ttyGS0.service.d" /newroot/etc/modprobe.d
+    cat > "$u/op13-live-sshd.service" <<'UNIT'
+[Unit]
+Description=SSH on the USB link of the op13 live boot
+After=network.target
+
+[Service]
+ExecStart=/usr/lib/op13-live/sshd-run
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../op13-live-sshd.service "$u/multi-user.target.wants/op13-live-sshd.service"
+    cat > "$u/serial-getty@ttyGS0.service.d/op13-live.conf" <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin root --noclear --keep-baud 115200 - $TERM
+UNIT
+    ln -sf /usr/lib/systemd/system/serial-getty@.service "$u/getty.target.wants/serial-getty@ttyGS0.service"
+    for unit in systemd-udev-trigger.service systemd-firstboot.service systemd-networkd.service \
+            systemd-networkd.socket NetworkManager.service; do
+        ln -sf /dev/null "$u/$unit"
+    done
+    ln -sf /usr/lib/systemd/system/multi-user.target "$u/default.target"
+    {
+        echo "# Live mode (written by stage 2): storage drivers never load."
+        find /lib/modules /newroot/usr/lib/op13-live/modules -name '*.ko' 2>/dev/null |
+        while read -r f; do
+            n="${f##*/}"; n="${n%.ko}"
+            is_blocked "$n" || continue
+            n="$(echo "$n" | tr - _)"
+            echo "blacklist $n"; echo "install $n /bin/false"
+        done | sort -u
+    } > /newroot/etc/modprobe.d/op13-live-storage.conf
 }
 
 # The dlkm modules of the Arch root, by op13-load-dlkm inside it (kmod's
@@ -660,6 +714,20 @@ if [ "$STAY" = 0 ]; then
     mkdir -p /newroot/run/op13-live
     cp /run/op13-*.log /run/op13-*.err* /run/op13-live.id /newroot/run/op13-live/ 2>/dev/null
     guard_block_devices || stop_here "a block device appeared after the vendor modules"
+fi
+
+# --- Hand over to systemd (rebuilt kernel only) ------------------------------
+if [ "$STAY" = 0 ] && [ "$INIT" = systemd ]; then
+    if [ -x /newroot/usr/lib/systemd/systemd ] && [ -f /init ]; then
+        prepare_systemd
+        # Firmware from the new root's own path once it is /.
+        [ -w /sys/module/firmware_class/parameters/path ] &&
+            printf '%s' /usr/lib/firmware > /sys/module/firmware_class/parameters/path
+        log "handing over to systemd; ssh root@172.16.42.1 once it is up (all changes stay in RAM)"
+        cp /run/op13-*.log /newroot/run/op13-live/ 2>/dev/null
+        exec /bin/busybox switch_root /newroot /usr/lib/systemd/systemd
+    fi
+    log "no systemd in the Arch root; busybox init instead"
 fi
 
 # --- Hand over to busybox init (stays PID 1) --------------------------------

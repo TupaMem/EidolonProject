@@ -391,3 +391,28 @@ class LiveScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RebuiltKernelPatchTests(unittest.TestCase):
+    def payload_meta(self, out: bytes) -> str:
+        i = out.index(b"ROOT_SHA256=")
+        return out[i:out.index(b"\0", i)].decode()
+
+    def test_kernel_image_and_systemd_init(self) -> None:
+        out, release = patcher.patch(template(), None, SHA, patcher.DEFAULT_ROOT_URL,
+                                     kernel=gzip.compress(fake_image(b"rebuilt")), init="systemd")
+        meta = self.payload_meta(out)
+        self.assertIn("INIT=systemd\n", meta)
+
+    def test_default_init_writes_nothing(self) -> None:
+        out, _ = patcher.patch(template(), boot_img(fake_image()), SHA, patcher.DEFAULT_ROOT_URL)
+        self.assertNotIn("INIT=", self.payload_meta(out))
+
+    def test_exactly_one_kernel_source(self) -> None:
+        with self.assertRaises(patcher.PatchError):
+            patcher.patch(template(), None, SHA, patcher.DEFAULT_ROOT_URL)
+        with self.assertRaises(patcher.PatchError):
+            patcher.patch(template(), boot_img(fake_image()), SHA, patcher.DEFAULT_ROOT_URL,
+                          kernel=fake_image())
+        with self.assertRaises(patcher.PatchError):
+            patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", init="openrc")

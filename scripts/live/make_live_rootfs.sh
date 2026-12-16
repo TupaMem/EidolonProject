@@ -61,7 +61,11 @@ out_dir="$(cd "$(dirname "$OUT")" && pwd)"
 STAGING="$(mktemp -d "$out_dir/op13-live-staging.XXXXXX")"
 trap 'rm -rf -- "$STAGING"' EXIT
 STOCK_DIR="$(cd "$STOCK_DIR" && pwd)"
-export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP
+# MODULES_DIR: the same layout as STOCK_DIR/modules (system_dlkm,
+# vendor_dlkm), with the rebuilt kernel's modules in place of LineageOS's.
+MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
+MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
+export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR
 
 fakeroot -- bash -Eeuo pipefail -c '
     root="$STAGING/root"
@@ -72,7 +76,7 @@ fakeroot -- bash -Eeuo pipefail -c '
     # Kernel modules, flattened: stage 2 loads DIR/modules.load in order with
     # insmod, by file name.
     for part in system_dlkm vendor_dlkm; do
-        src="$STOCK_DIR/modules/$part"
+        src="$MODULES_DIR/$part"
         [ -f "$src/modules.load" ] || continue
         dst="$root/usr/lib/op13-live/modules/$part"
         mkdir -p "$dst"
@@ -129,7 +133,9 @@ MARK
     cat > "$root/etc/motd" <<MOTD
 OnePlus 13 live system: Arch Linux ARM on the LineageOS kernel, all in RAM.
 Nothing here is written to the phone. Reboot returns to Android.
-No systemd in live mode: the stock LineageOS kernel lacks FHANDLE and DEVTMPFS. The full install uses the rebuilt kernel, with systemd. reboot and poweroff here are live-mode wrappers.
+On the stock LineageOS kernel busybox runs this root (no FHANDLE or DEVTMPFS
+for systemd; reboot and poweroff are live-mode wrappers). On the rebuilt
+kernel systemd does. Manual steps: op13-load-dlkm vendor_dlkm, op13-camera-on.
 MOTD
     mkfs.erofs --quiet -zlz4hc "$OUT" "$root"
 '

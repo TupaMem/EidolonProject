@@ -220,3 +220,46 @@ class LiveIdentityTests(unittest.TestCase):
         self.assertIn("file /op13/stage2/op13/build.id $STAGE1/build.id", tmpl)
         s = SCRIPT.read_text()
         self.assertIn('WANT_TAG="op13-live-$RUN_ID-${ROOT_SHA:0:12}"', s)
+
+
+class SystemdHandOverTests(unittest.TestCase):
+    def test_prepare_systemd_writes_units_masks_and_storage_block(self):
+        init = INIT.read_text()
+        a = init.index("prepare_systemd() {")
+        b = init.index("\n}\n", a) + 3
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            nr, lib = t / "newroot", t / "lib"
+            mods = nr / "usr/lib/op13-live/modules/vendor_dlkm"
+            mods.mkdir(parents=True); lib.mkdir()
+            for n in ("ufs_qcom.ko", "msm_drm.ko", "sdhci-msm.ko"):
+                (mods / n).write_bytes(b"")
+            body = init[a:b].replace("/newroot", str(nr)).replace("find /lib/modules", f"find {lib}")
+            script = 'is_blocked() { case "$1" in *ufs*|*rpmb*|*sdhci*|*mmc*) return 0;; esac; return 1; }\n'
+            subprocess.run(["sh", "-uc", script + body + "prepare_systemd\n"], check=True)
+            u = nr / "etc/systemd/system"
+            self.assertIn("ExecStart=/usr/lib/op13-live/sshd-run", (u / "op13-live-sshd.service").read_text())
+            self.assertTrue((u / "multi-user.target.wants/op13-live-sshd.service").is_symlink())
+            self.assertIn("--autologin root", (u / "serial-getty@ttyGS0.service.d/op13-live.conf").read_text())
+            self.assertEqual(os.readlink(u / "systemd-udev-trigger.service"), "/dev/null")
+            self.assertEqual(os.readlink(u / "systemd-firstboot.service"), "/dev/null")
+            block = (nr / "etc/modprobe.d/op13-live-storage.conf").read_text()
+            self.assertIn("install ufs_qcom /bin/false", block)
+            self.assertIn("blacklist sdhci_msm", block)
+            self.assertNotIn("msm_drm", block)
+
+    def test_switch_root_only_for_systemd_and_after_the_guard(self):
+        init = INIT.read_text()
+        sw = init.index("exec /bin/busybox switch_root /newroot /usr/lib/systemd/systemd")
+        self.assertLess(init.index("guard_block_devices || stop_here"), sw)
+        self.assertLess(init.index('[ "$INIT" = systemd ]; then\n    if [ -x /newroot/usr/lib/systemd/systemd'), sw)
+        self.assertLess(sw, init.index("exec /bin/busybox init"))
+        self.assertIn("INIT) case \"$v\" in systemd) INIT=systemd ;; esac ;;", init)
+
+    def test_host_script_rebuilt_kernel_mode(self):
+        s = SCRIPT.read_text()
+        self.assertIn('KERNEL_ARGS=(--kernel "$KDIR/Image"); INIT=systemd', s)
+        self.assertIn('"${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT"', s)
+        self.assertIn('(cd "$KDIR" && sha256sum --quiet -c SHA256SUMS)', s)
+        self.assertIn("op13-reboot bootloader", s)
+        self.assertNotIn("fastboot flash", s)

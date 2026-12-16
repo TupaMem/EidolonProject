@@ -120,8 +120,11 @@ PROBES = ("stage1", "kexec", "modules")
 USB_FAIL = ("signal", "poweroff", "restart")
 
 
+INITS = ("busybox", "systemd")
+
+
 def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = False,
-              probe: str | None = None, usb_fail: str = "signal") -> bytes:
+              probe: str | None = None, usb_fail: str = "signal", init: str = "busybox") -> bytes:
     if not re.fullmatch(r"[0-9a-f]{64}", root_sha256):
         raise PatchError("--root-sha256 must be 64 lowercase hex digits")
     if not ROOT_URL_RE.fullmatch(root_url):
@@ -138,6 +141,10 @@ def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = 
     if usb_fail not in USB_FAIL:
         raise PatchError(f"--usb-fail must be one of {', '.join(USB_FAIL)}")
     meta += f"USB_FAIL={usb_fail}\n"
+    if init not in INITS:
+        raise PatchError(f"--init must be one of {', '.join(INITS)}")
+    if init != "busybox":
+        meta += f"INIT={init}\n"
     return meta.encode()
 
 
@@ -170,14 +177,20 @@ def build_payload(image: bytes, meta: bytes, slot_size: int, modules: bytes | No
     return head + cpio
 
 
-def patch(template: bytes, stock_boot: bytes, root_sha256: str, root_url: str,
+def patch(template: bytes, stock_boot: bytes | None, root_sha256: str, root_url: str,
           shell_only: bool = False, modules: bytes | None = None,
-          probe: str | None = None, usb_fail: str = "signal") -> tuple[bytes, str]:
+          probe: str | None = None, usb_fail: str = "signal",
+          kernel: bytes | None = None, init: str = "busybox") -> tuple[bytes, str]:
+    """stock_boot: a boot.img to take the kernel from; or kernel: an arm64
+    Image (plain, gzip or lz4), such as the rebuilt one from linux-kernel-build."""
     boot_kernel(template)  # the template must itself be a sane boot.img
-    image = decompress_kernel(boot_kernel(stock_boot))
+    if (stock_boot is None) == (kernel is None):
+        raise PatchError("give exactly one of --stock-boot and --kernel")
+    image = decompress_kernel(kernel if kernel is not None else boot_kernel(stock_boot))
     release = kernel_release(image)
     offset, size = find_slot(template)
-    payload = build_payload(image, make_meta(root_sha256, root_url, release, shell_only, probe, usb_fail), size, modules)
+    meta = make_meta(root_sha256, root_url, release, shell_only, probe, usb_fail, init)
+    payload = build_payload(image, meta, size, modules)
     out = bytearray(template)
     out[offset:offset + size] = payload + b"\0" * (size - len(payload))
     return bytes(out), release
@@ -193,7 +206,12 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("-o", "--output", type=Path, required=True)
     p = sub.add_parser("patch")
     p.add_argument("--template", type=Path, required=True)
-    p.add_argument("--stock-boot", type=Path, required=True)
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--stock-boot", type=Path, help="boot.img to take the kernel from")
+    src.add_argument("--kernel", type=Path, help="an arm64 Image instead (plain, gzip or lz4)")
+    p.add_argument("--init", choices=INITS, default="busybox",
+                   help="what runs the Arch root: busybox (default) or systemd (needs a kernel "
+                        "with FHANDLE and DEVTMPFS, such as the rebuilt one)")
     p.add_argument("--root-sha256", help="SHA-256 of op13-live-root.erofs (not needed with --shell-only)")
     p.add_argument("--root-url", default=DEFAULT_ROOT_URL)
     p.add_argument("--shell-only", action="store_true",
@@ -230,9 +248,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.output.exists():
                 raise PatchError(f"{args.output} exists; refusing to overwrite")
             modules = modules_archive(args.first_stage_modules) if args.first_stage_modules else None
-            out, release = patch(args.template.read_bytes(), args.stock_boot.read_bytes(),
+            out, release = patch(args.template.read_bytes(),
+                                 args.stock_boot.read_bytes() if args.stock_boot else None,
                                  args.root_sha256, args.root_url, args.shell_only, modules, args.probe,
-                                 args.usb_fail)
+                                 args.usb_fail, args.kernel.read_bytes() if args.kernel else None,
+                                 args.init)
             tmp = args.output.with_name(args.output.name + ".tmp")
             tmp.write_bytes(out)
             os.replace(tmp, args.output)

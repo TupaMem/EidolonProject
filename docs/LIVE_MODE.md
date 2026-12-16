@@ -630,6 +630,30 @@ Build 30 changes three things:
   phone's route, DNS (1.1.1.1) and clock; everything on the PC is put back
   when the script ends.
 
+Twenty-second result (2026-12-16, build 30): `op13-load-dlkm vendor_dlkm`
+loaded 55 more modules (Wi-Fi `cnss2` and `qca_cld3`, audio, `msm_video`,
+`msm_kgsl`) with 4 failures and no reset. `op13-camera-on` bound the camera
+CRM and RSC, and the phone reset right after, most likely in the deferred
+probes that the bind sets off (interconnects, PCIe, remoteprocs, display).
+Next by hand: hold every waiting device with `driver_override`, then bind
+the CRM, the RSC, the three interconnect providers and the rest one at a
+time.
+
+Build 31 adds:
+- **Build tag:** the USB serial number is `op13-live-RUNID-ROOTSHA12`; when
+  the phone already runs the image the script would boot and SSH answers,
+  the script connects without a restart.
+- **reboot and poweroff** in the Arch root under busybox (`reboot`,
+  `reboot bootloader`, `reboot recovery`, `poweroff`).
+- **The rebuilt kernel with systemd:** `OP13_KERNEL=rebuilt` (or a
+  `linux-kernel-build` run id) makes the PC script take that run's `Image`
+  and modules, put them in LineageOS's module lists (names with no rebuilt
+  twin are listed and left out) and patch the image with `--kernel` and
+  `--init systemd`. Stage 2 then hands over with `switch_root` to systemd,
+  which runs sshd on the USB address, a root shell on the USB serial port
+  (`serial-getty@ttyGS0`, autologin), no coldplug (`systemd-udev-trigger`
+  masked) and refuses every storage module (`/etc/modprobe.d`).
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
@@ -662,4 +686,5 @@ Build 30 changes three things:
 | `scripts/live/op13_live_patch.py` | Puts the LineageOS kernel and first-stage modules into the template. |
 | `scripts/live/make_live_rootfs.sh` | Arch root as erofs, with modules, firmware and your SSH key. |
 | `scripts/live/serve_live.sh` | Serves the root over the USB link only. |
-| `scripts/live/op13-live-arch.sh` | The Arch live boot in one command (PC side). |
+| `scripts/live/op13-live-arch.sh` | The Arch live boot in one command (PC side); `OP13_KERNEL=rebuilt` for the rebuilt kernel with systemd. |
+| `ci/live/stage2/op13-load-dlkm` | Loads the dlkm modules with kmod, in dependency order, storage chains skipped. |

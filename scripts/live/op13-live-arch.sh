@@ -125,12 +125,71 @@ if [ ! -f "$STOCK/MANIFEST.txt" ]; then
     mv -- "$STOCK.part" "$STOCK"
 fi
 
+# --- Kernel: LineageOS's own, or the rebuilt one -------------------------------
+# OP13_KERNEL=lineage (default): the official kernel and modules; busybox runs
+# the Arch root, since that kernel has no FHANDLE or DEVTMPFS.
+# OP13_KERNEL=rebuilt (newest successful linux-kernel-build run) or a run id:
+# the same LineageOS kernel rebuilt with those options and its modules built
+# from source; systemd runs the Arch root. The module lists stay LineageOS's.
+KERNEL_MODE="${OP13_KERNEL:-lineage}"
+KERNEL_ARGS=(--stock-boot "$STOCK/images/boot.img"); MODS="$STOCK/modules"; INIT=busybox; KTAG=""
+case "$KERNEL_MODE" in
+    lineage) ;;
+    rebuilt|[1-9]*)
+        case "$KERNEL_MODE" in rebuilt) ;; *[!0-9]*) die "OP13_KERNEL must be lineage, rebuilt or a run id." ;; esac
+        KRUN="$KERNEL_MODE"
+        if [ "$KRUN" = rebuilt ]; then
+            KRUN="$(gh api "repos/$GH_REPO/actions/workflows/linux-kernel-build.yml/runs?status=success&per_page=1" \
+                --jq '.workflow_runs[0].id')"
+            case "$KRUN" in ''|null|*[!0-9]*) die "No successful linux-kernel-build run found." ;; esac
+        fi
+        KDIR="$WORK/kernel-$KRUN"
+        if [ ! -f "$KDIR/SHA256SUMS" ]; then
+            KART="$(gh api "repos/$GH_REPO/actions/runs/$KRUN/artifacts" \
+                --jq '[.artifacts[] | select(.name | startswith("op13-linux-kernel-")) | select(.expired | not)][0].name')"
+            [ -n "$KART" ] && [ "$KART" != null ] || die "Kernel run $KRUN has no op13-linux-kernel artifact (they expire after 14 days)."
+            say "downloading the rebuilt kernel $KART (run $KRUN)"
+            rm -rf -- "$KDIR.part"
+            gh run download "$KRUN" -R "$GH_REPO" -n "$KART" -D "$KDIR.part"
+            mv -- "$KDIR.part" "$KDIR"
+        fi
+        (cd "$KDIR" && sha256sum --quiet -c SHA256SUMS) || die "The kernel artifact in $KDIR does not match its SHA256SUMS."
+        KREL="$(cat "$KDIR/kernel-release")"
+        case "$KREL" in ''|*[!A-Za-z0-9._+-]*) die "Odd kernel release in $KDIR." ;; esac
+        MODS="$WORK/modules-$KRUN-${LINEAGE_FILE%.zip}"
+        if [ ! -d "$MODS" ]; then
+            say "putting the rebuilt modules ($KREL) in LineageOS's lists"
+            rm -rf -- "$MODS.part"; mkdir -p "$MODS.part/tree"
+            tar -xzf "$KDIR/modules.tar.gz" -C "$MODS.part/tree"
+            declare -A OURS=()
+            while IFS= read -r f; do OURS["${f##*/}"]="$f"; done < <(find "$MODS.part/tree" -name '*.ko')
+            : > "$MODS.part/missing.txt"
+            for part in vendor_boot system_dlkm vendor_dlkm; do
+                [ -d "$STOCK/modules/$part" ] || continue
+                mkdir -p "$MODS.part/$part"
+                for f in "$STOCK/modules/$part"/modules.*; do [ -f "$f" ] && cp -- "$f" "$MODS.part/$part/"; done
+                while IFS= read -r f; do
+                    n="${f##*/}"
+                    if [ -n "${OURS[$n]:-}" ]; then cp -- "${OURS[$n]}" "$MODS.part/$part/$n"
+                    else echo "$part/$n" >> "$MODS.part/missing.txt"; fi
+                done < <(find "$STOCK/modules/$part" -name '*.ko')
+            done
+            rm -rf -- "$MODS.part/tree"
+            mv -- "$MODS.part" "$MODS"
+        fi
+        nmiss="$(grep -c . "$MODS/missing.txt" || true)"
+        [ "$nmiss" = 0 ] || say "$nmiss LineageOS modules have no rebuilt twin and are left out (list: $MODS/missing.txt)"
+        KERNEL_ARGS=(--kernel "$KDIR/Image"); INIT=systemd; KTAG="-k$KRUN"
+        say "kernel: rebuilt $KREL (run $KRUN), systemd runs the Arch root" ;;
+    *) die "OP13_KERNEL must be lineage, rebuilt or a run id." ;;
+esac
+
 # --- Arch root and boot image ---------------------------------------------------
-ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-${LINEAGE_FILE%.zip}.erofs"
+ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-${LINEAGE_FILE%.zip}$KTAG.erofs"
 if [ ! -f "$ROOT" ]; then
     say "building the Arch root (fakeroot, no sudo)"
     rm -f -- "$ROOT.part"
-    ARCH_TARBALL="$TARBALL" ARCH_TARBALL_SHA256="$ARCH_SHA" STOCK_DIR="$STOCK" \
+    ARCH_TARBALL="$TARBALL" ARCH_TARBALL_SHA256="$ARCH_SHA" STOCK_DIR="$STOCK" MODULES_DIR="$MODS" \
         SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
     mv -- "$ROOT.part" "$ROOT"
 fi
@@ -155,7 +214,7 @@ IMG="$WORK/op13-live-$RUN_ID.img"
 # Made here from the template each time (the root checksum may change).
 rm -f -- "$IMG"
 python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-live-template.img" \
-    --stock-boot "$STOCK/images/boot.img" --first-stage-modules "$STOCK/modules/vendor_boot" \
+    "${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT" \
     --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
 say "boot image $IMG (root $ROOT_SHA)"
 
@@ -225,7 +284,7 @@ elif ! fastboot devices 2>/dev/null | grep -q fastboot; then
         say "the phone is still in a live boot; restarting it from its serial shell"
         tty="$(ls /dev/ttyACM* 2>/dev/null | head -n 1)"
         [ -n "$tty" ] || die "No /dev/ttyACM* for the live shell; hold Power + Volume down instead."
-        sudo sh -c "stty -F '$tty' raw -echo 115200; printf '\n/bin/op13-reboot bootloader\n' > '$tty'"
+        sudo sh -c "stty -F '$tty' raw -echo 115200; printf '\nop13-reboot bootloader\n' > '$tty'"
     elif command -v adb >/dev/null && adb get-state >/dev/null 2>&1; then
         say "rebooting the phone into the bootloader"
         adb reboot bootloader
