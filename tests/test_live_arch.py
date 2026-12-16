@@ -141,6 +141,14 @@ class DisplayHoldTests(unittest.TestCase):
         self.assertLess(hold, init.index("load_list /lib/modules\n"))
         self.assertIn("write_display_on /newroot/usr/local/bin/op13-display-on", init)
 
+    def test_display_comes_on_once_ssh_is_up(self) -> None:
+        init = INIT.read_text()
+        self.assertIn("ExecStart=/usr/local/bin/op13-display-on", init)
+        self.assertIn("multi-user.target.wants/op13-display.service", init)
+        self.assertIn('echo "::once:/bin/busybox chroot /newroot /usr/local/bin/op13-display-on"', init)
+        self.assertLess(init.index("write_display_on /newroot/usr/local/bin/op13-display-on"),
+                        init.index("# --- Hand over to systemd"))
+
     def test_display_on_script_is_valid_shell(self) -> None:
         init = INIT.read_text()
         a = init.index('CESTA_GLOB="')

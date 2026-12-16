@@ -699,6 +699,20 @@ Twenty-fifth result (2026-12-16, build 33): `op13-display-on` bound
 144 Hz), `card0-DP-1` and `renderD128`, with no reset. The panel stayed
 black (no mode set; there is no fbdev).
 
+
+Twenty-sixth result (2026-12-16, builds 34 to 37, rebuilt kernel with
+systemd): systemd ran the Arch root and SSH came up. Both kernels started on
+the `performance` governor (Android puts `cpufreq.default_governor=performance`
+on the command line), every core at its top clock and 66 C after a minute;
+`schedutil` by hand brought that to 55 C, and since build 36 it is set 20 s
+after SSH (build 35 set it before USB and hung). The panel stayed black on
+build 34 because `insmod` passes no command-line options, so `msm_drm` never
+saw `msm_drm.dsi_display0` and bound the default video-mode panel. Build 36
+passed every module its options and the USB 3 PHY never came up (flash code
+10); build 37 passes them to `msm_drm` and `oplus_bsp_tp_custom` only. On
+build 37 the AA569 command-mode panel showed `op13-drm-test`'s colour bars
+(1440x3168 at 60 Hz) and the Synaptics touch panel registered as an input
+device.
 Build 34 adds `op13-drm-test [SECONDS]`, a static tool with no library:
 it sets the DSI panel's 60 Hz mode on a dumb buffer with colour bars for
 15 s. `op13-display-on` also shows the backlight level.

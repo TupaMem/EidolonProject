@@ -419,6 +419,21 @@ ExecStart=/usr/lib/op13-live/governor
 WantedBy=multi-user.target
 UNIT
     ln -sf ../op13-governor.service "$u/multi-user.target.wants/op13-governor.service"
+    # The panel comes on by itself once SSH is up (build 37: the bootloader's
+    # panel from the command line, colour bars by op13-drm-test).
+    cat > "$u/op13-display.service" <<'UNIT'
+[Unit]
+Description=Display on once SSH is up (op13 live boot)
+After=op13-live-sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/op13-display-on
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../op13-display.service "$u/multi-user.target.wants/op13-display.service"
     cat > "$u/serial-getty@ttyGS0.service.d/op13-live.conf" <<'UNIT'
 [Service]
 ExecStart=
@@ -880,6 +895,8 @@ fi
         echo "::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/sshd-run"
         [ -x /newroot/usr/lib/op13-live/governor ] &&
             echo "::once:/bin/busybox chroot /newroot /usr/lib/op13-live/governor"
+        [ -x /newroot/usr/local/bin/op13-display-on ] &&
+            echo "::once:/bin/busybox chroot /newroot /usr/local/bin/op13-display-on"
     fi
     echo "::shutdown:/bin/sync"
 } > /etc/inittab
