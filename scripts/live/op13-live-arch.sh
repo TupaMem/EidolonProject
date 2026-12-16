@@ -422,6 +422,7 @@ while :; do
     sleep 2
 done
 say "the live system is up; everything you change stays in RAM"
+say "another window: bash scripts/live/op13-ssh.sh (plain ssh warns that the host key changed)"
 share_internet
 # shellcheck disable=SC2086
 ssh $SSH_OPTS "root@$PHONE_ADDR"

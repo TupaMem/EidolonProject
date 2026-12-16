@@ -674,6 +674,8 @@ Build 32 binds it the way Android does, before anything that does DMA:
   the order of build 30 (the camera block waits for `op13-camera-on`, which
   then cannot pull the SMMU in). The USB serial number ends in `-hold`.
 - **`op13-dmesg`:** `dmesg -w` without the charger driver's retry lines.
+- **Second SSH window:** `bash scripts/live/op13-ssh.sh`. Each live boot
+  has a new host key, so plain `ssh` warns that it changed.
 
 ## Fallbacks if this ABL path fails
 

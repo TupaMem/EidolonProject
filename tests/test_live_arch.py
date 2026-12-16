@@ -106,6 +106,13 @@ class CameraHoldTests(unittest.TestCase):
             self.assertEqual(probe.read_text(), "adc8000.rsc\n")  # the last write
             self.assertIn("still unbound: adcb000.crm", out)
 
+class SecondWindowTests(unittest.TestCase):
+    def test_op13_ssh(self) -> None:
+        t = (ROOT / "scripts/live/op13-ssh.sh").read_text()
+        self.assertIn("-o UserKnownHostsFile=/dev/null", t)
+        self.assertIn('"root@${OP13_PHONE_ADDR:-172.16.42.1}" "$@"', t)
+        self.assertIn("scripts/live/op13-ssh.sh", SCRIPT.read_text())
+
 class SmmuOrderTests(unittest.TestCase):
     """Build 30: binding apps-smmu after USB had started reset the phone."""
 
