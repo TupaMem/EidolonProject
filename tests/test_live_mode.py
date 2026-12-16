@@ -309,33 +309,58 @@ class LiveScriptTests(unittest.TestCase):
             self.assertIn("broken: Unknown symbol", err)
             self.assertNotIn("secure_buffer", err)
 
-    def test_usb_code_reports_the_rails(self) -> None:
+    def test_usb_code_names_the_first_missing_step(self) -> None:
         init = (LIVE / "stage2/init").read_text()
         fns = init[init.index("is_bound() {"):init.index("\n}\n", init.index("usb_code() {")) + 3]
-        l5, l15 = "16500000.rsc:drv@2:rpmh-regulator-ldob5", "16500000.rsc:drv@2:rpmh-regulator-ldob15"
+        rep = "c42d000.qcom,spmi:qcom,pmih010x@7:eusb2-repeater@fd00"
+        before = ["88e0000.qcom,msm-eud", "16500000.rsc:drv@2:rpmh-regulator-ldob5",
+                  "16500000.rsc:drv@2:rpmh-regulator-ldob15"]
+        after = ["88e3000.hsphy", "88e8000.ssphy", "a600000.ssusb", "a600000.dwc3"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            def code(seen=False, rsc=False, rail=False, l5_bound=False) -> str:
+            def code(module=True, bound_before=3, device=True, driver=True,
+                     deferred=False, rep_bound=False, bound_after=0) -> str:
                 for d in list(root.iterdir()):
                     shutil.rmtree(d)
-                devs, run = root / "devices", root / "run"
-                devs.mkdir()
-                run.mkdir()
-                for name, bound in (("16500000.rsc", rsc), (l15, rail), (l5, l5_bound)):
-                    (devs / name).mkdir()
-                    if bound:
-                        (devs / name / "driver").mkdir()
-                if seen:
-                    (run / "op13-rails-seen-at-load").write_text("")
-                script = fns.replace("/sys/bus/platform/devices", str(devs)).replace(
-                    "/run", str(run)) + "\nusb_code\n"
+                mods, devs, drvs, dbg = (root / n for n in ("module", "devices", "drivers", "debug"))
+                for d in (mods, devs, drvs, dbg):
+                    d.mkdir()
+                if module:
+                    (mods / "dwc3_msm").mkdir()
+                for i, n in enumerate(before):
+                    (devs / n).mkdir()
+                    if i < bound_before:
+                        (devs / n / "driver").mkdir()
+                for i, n in enumerate(after):
+                    (devs / n).mkdir()
+                    if i < bound_after:
+                        (devs / n / "driver").mkdir()
+                if device:
+                    (devs / rep).mkdir()
+                    if rep_bound:
+                        (devs / rep / "driver").mkdir()
+                if driver:
+                    (drvs / "eusb2-repeater").mkdir()
+                (dbg / "devices_deferred").write_text(rep + "\tvdd3\n" if deferred else "")
+                script = fns.replace("/sys/module", str(mods)).replace(
+                    "/sys/bus/platform/devices", str(devs)).replace(
+                    "/sys/bus/platform/drivers", str(drvs)).replace(
+                    "/sys/kernel/debug", str(dbg)) + "\nusb_code\n"
                 return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.strip()
-            for X in (0, 1):
-                for Y in (0, 1):
-                    for Z in (0, 1):
-                        self.assertEqual(code(bool(X), bool(Y), bool(Z)), str(1 + X + 2 * Y + 4 * Z))
-            self.assertEqual(code(True, True, True, True), "9")
-        self.assertIn("USB_BASE=270\n", init)
+            self.assertEqual(code(module=False), "1")
+            for n in range(3):
+                self.assertEqual(code(bound_before=n), str(n + 2))
+            self.assertEqual(code(device=False), "5")
+            self.assertEqual(code(driver=False), "6")
+            self.assertEqual(code(deferred=True), "7")
+            self.assertEqual(code(), "8")
+            for n in range(5):
+                self.assertEqual(code(rep_bound=True, bound_after=n), str(n + 9))
+        self.assertIn("USB_BASE=180\n", init)
+        # The USB chain gets probed again, after the late rail and before the wait.
+        self.assertLess(init.index('sleep 5\nfi\n'), init.index("\nreprobe_usb_chain\n"))
+        self.assertLess(init.index("\nreprobe_usb_chain\n"), init.index('UDC=""\ni=0'))
+        self.assertIn('echo "${d##*/}" > /sys/bus/platform/drivers_probe', init)
         # The code also goes out on the camera flash, while stage 2 waits.
         tail = init.split("no USB device controller came up")[1]
         self.assertLess(tail.index('blink_code "$code" &'), tail.index('sleep "$left"'))
@@ -355,7 +380,7 @@ class LiveScriptTests(unittest.TestCase):
             subprocess.run(["sh", "-c", script], check=True)
             self.assertEqual(log.read_text().count("on"), 3)
             self.assertEqual((leds / "led:torch_0/brightness").read_text().strip(), "0")
-        self.assertIn(': > /run/op13-rails-seen-at-load', init)
+        self.assertNotIn('op13-rails-seen', init)
 
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

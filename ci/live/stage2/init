@@ -252,8 +252,6 @@ bind_one_at_a_time() {
     insmod "/lib/modules/$1.ko" 2>>/run/op13-modules.err || echo "failed: $1" >> /run/op13-modules.err
     echo 1 > /sys/bus/platform/drivers_autoprobe
     sleep 1
-    has_device "*rpmh-regulator-$DEBUG_SKIP_RAIL" && : > /run/op13-rail-seen-at-load
-    has_device "*rpmh-regulator-*" && : > /run/op13-rails-seen-at-load
     drv=/sys/bus/platform/drivers/qcom,rpmh-regulator
     for d in /sys/bus/platform/devices/*; do
         [ -r "$d/of_node/compatible" ] || continue
@@ -266,7 +264,6 @@ bind_one_at_a_time() {
             *) echo "${d##*/}" > "$drv/bind" 2>/dev/null || echo "bind failed: ${d##*/}" >> /run/op13-modules.err ;;
         esac
     done
-    has_device "*rpmh-regulator-$DEBUG_SKIP_RAIL" && : > /run/op13-rail-seen-after-bind
 }
 n=0
 for m in $SLOW_MODULES; do n=$((n + 1)); done
@@ -296,31 +293,64 @@ guard_block_devices || stop_here "a block device appeared after the first-stage 
 G=/sys/kernel/config/usb_gadget/op13
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
-# What the power rails look like, as a number sent out as timing when no
-# USB device controller comes up. Builds 23 to 26 all brought Android back
-# at 296 to 298 s, code 3 of four different tables; build 26's code 3 says
-# that no ldob5 device was ever seen and that rail ldob15 is not bound at the
-# end, as if no rail device of rpmh-regulator existed at all. This build
-# checks that, and moves the base from 180 s to 270 s: if Android still
-# comes back at about 297 s, something restarts the phone at a fixed time
-# and the timing codes say nothing. The code is 1 + X + 2Y + 4Z, or 9 when
-# rail ldob5 is bound at the end:
-#   X  some rpmh-regulator rail device existed once the module loaded
-#   Y  the RPMh controller (16500000.rsc) is bound at the end
-#   Z  some rpmh-regulator rail device is bound at the end
-USB_BASE=270
+# Where the USB chain stops, as a number sent out as timing when no USB
+# device controller comes up. Build 27 (code 9: rail ldob5 bound) showed
+# that the earlier time base was one 30 s step short: builds 23 to 26 all
+# gave code 2, the EUD not bound. The EUD driver (eud, in modules.load)
+# loads before the PDC interrupt controller (qcom-pdc, recovery list); its
+# probe does not check the interrupt lookup, so it fails for good instead of
+# waiting, and dwc3-msm waits for the EUD as its extcon for ever. Stage 2 now
+# probes the USB chain's unbound devices again once everything is loaded
+# (reprobe_usb_chain). The code is the first step that is missing:
+#   1 dwc3-msm module not loaded      8 repeater probe failed for good
+#   2 EUD not bound                   9 eUSB2 PHY not bound
+#   3 rail ldob5 not bound           10 QMP PHY not bound
+#   4 rail ldob15 not bound          11 dwc3-msm not bound
+#   5 no repeater device             12 dwc3 core missing or not bound
+#   6 no eusb2-repeater driver       13 all bound, still no controller
+#   7 repeater waiting (deferred)
+USB_BASE=180
+USB_CHAIN="*.qcom,msm-eud *eusb2-repeater@fd00 88e3000.hsphy 88e8000.ssphy a600000.ssusb"
 is_bound() {
     for d in /sys/bus/platform/devices/$1; do
         [ -e "$d/driver" ] && return 0
     done
     return 1
 }
+is_deferred() {
+    [ -r /sys/kernel/debug/devices_deferred ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+    grep -q "$1" /sys/kernel/debug/devices_deferred 2>/dev/null
+}
+reprobe_usb_chain() {
+    for p in $USB_CHAIN; do
+        for d in /sys/bus/platform/devices/$p; do
+            [ -e "$d" ] || continue
+            [ -e "$d/driver" ] && continue
+            echo "${d##*/}" > /sys/bus/platform/drivers_probe 2>/dev/null
+            if [ -e "$d/driver" ]; then log "probed again: ${d##*/}"; else log "still unbound: ${d##*/}"; fi
+        done
+    done
+}
 usb_code() {
-    is_bound "*rpmh-regulator-ldob5" && { echo 9; return; }
-    c=1
-    [ -e /run/op13-rails-seen-at-load ] && c=$((c + 1))
-    is_bound "16500000.rsc" && c=$((c + 2))
-    is_bound "*rpmh-regulator-*" && c=$((c + 4))
+    [ -d /sys/module/dwc3_msm ] || { echo 1; return; }
+    is_bound "*.qcom,msm-eud" || { echo 2; return; }
+    is_bound "*rpmh-regulator-ldob5" || { echo 3; return; }
+    is_bound "*rpmh-regulator-ldob15" || { echo 4; return; }
+    r=""
+    for d in /sys/bus/platform/devices/*eusb2-repeater@fd00; do
+        [ -e "$d" ] && r="$d"
+    done
+    [ -n "$r" ] || { echo 5; return; }
+    [ -d /sys/bus/platform/drivers/eusb2-repeater ] || { echo 6; return; }
+    if [ ! -e "$r/driver" ]; then
+        if is_deferred "eusb2-repeater@fd00"; then echo 7; else echo 8; fi
+        return
+    fi
+    c=9
+    for p in 88e3000.hsphy 88e8000.ssphy a600000.ssusb a600000.dwc3; do
+        is_bound "$p" || { echo "$c"; return; }
+        c=$((c + 1))
+    done
     echo "$c"
 }
 
@@ -388,6 +418,12 @@ if [ -n "$DEBUG_LATE_RAIL" ]; then
     done
     sleep 5
 fi
+# The EUD's probe failed for good if it ran before the PDC came up; with
+# everything loaded, give the USB chain's unbound devices another go, in
+# order, so each finds what the one before it registered.
+reprobe_usb_chain
+sleep 2
+reprobe_usb_chain
 UDC=""
 i=0
 while [ $i -lt 45 ]; do

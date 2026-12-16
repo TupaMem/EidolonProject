@@ -538,6 +538,38 @@ waits to restart: one long flash (1.5 s) per ten, one short flash (0.4 s)
 per unit, a 4 s pause, and again. `leds-qti-flash` now loads, since
 `oplus_chg_v2` does. Code 12 is one long and two short flashes.
 
+Seventeenth result (2026-12-16, build 49696708261): Android back at 597 s.
+That is 300 s later than builds 23 to 26, with a wait 90 s longer, so the
+code went up by 7. The only reading that fits is code 9 (`ldob5` bound) for
+build 27 and code 2 for builds 23 to 26, which means the time from stage 2
+starting to Android's USB showing on the PC is about 57 s plus the wait, not
+28 s as the tables above assumed. Every earlier table was read one code too
+low: builds 23 to 26 all said "EUD not bound". The rails were fine.
+
+Why the EUD stays unbound: `eud.ko` is in `modules.load` and loads early,
+but its interrupt comes from the PDC (`qcom-pdc.ko`, recovery list only).
+`msm_eud_probe` passes the result of `platform_get_irq_byname()` to
+`devm_request_irq()` without checking it, so with no PDC yet the probe fails
+for good instead of waiting, and `dwc3-msm` waits for the EUD (its extcon)
+for ever. Build 28 asks the kernel to probe the USB chain's unbound devices
+again once everything is loaded (`reprobe_usb_chain`, twice, 2 s apart),
+and checks the whole chain. Android comes back at about 237 + 30 × code s;
+code = round((seconds − 237) / 30):
+
+| Seconds (about) | Code | First missing step |
+| --- | --- | --- |
+| 267 | 1 | `dwc3-msm` not loaded |
+| 297 | 2 | EUD still not bound |
+| 327 / 357 | 3 / 4 | rail `ldob5` / `ldob15` not bound |
+| 387 / 417 | 5 / 6 | no repeater device / no `eusb2-repeater` driver |
+| 447 / 477 | 7 / 8 | repeater waiting (deferred) / failed for good |
+| 507 / 537 | 9 / 10 | eUSB2 PHY / QMP PHY not bound |
+| 567 / 597 | 11 / 12 | `dwc3-msm` / dwc3 core not bound |
+| 627 | 13 | everything bound, still no controller |
+
+If USB comes up, `/dev/ttyACM0` and the `usb0` network appear on the PC and
+the phone stays in the live system.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel
