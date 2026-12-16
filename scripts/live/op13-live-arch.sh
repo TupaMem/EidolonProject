@@ -38,9 +38,43 @@ RUN_ID="${2:-}"
 [ -f "$TARBALL" ] || die "No tarball $TARBALL"
 [ -f "$TARBALL.sig" ] || die "No $TARBALL.sig next to the tarball (download it from the same place)."
 case "$RUN_ID" in *[!0-9]*) die "RUN_ID must be a number." ;; esac
-for t in gh gpg python3 fastboot sha256sum ip fakeroot mkfs.erofs ssh; do
-    command -v "$t" >/dev/null || die "Missing $t."
+# --- This repository up to date ---------------------------------------------
+# A changed script starts again from the new copy (once).
+if [ -z "${OP13_NO_PULL:-}" ] && [ -z "${OP13_PULLED:-}" ] && [ -d "$REPO/.git" ]; then
+    before="$(sha256sum "$0" | cut -d' ' -f1)"
+    say "git pull"
+    git -C "$REPO" pull --ff-only || die "git pull failed; fix the checkout, or run with OP13_NO_PULL=1."
+    if [ "$(sha256sum "$0" | cut -d' ' -f1)" != "$before" ]; then
+        say "the script changed; starting the new one"
+        OP13_PULLED=1 exec bash "$0" "$@"
+    fi
+fi
+
+# --- Tools ----------------------------------------------------------------------
+# tool:Arch package:Debian/Ubuntu package
+TOOLS="gh:github-cli:gh gpg:gnupg:gnupg python3:python:python3 fastboot:android-tools:fastboot
+    adb:android-tools:adb sha256sum:coreutils:coreutils ip:iproute2:iproute2 ss:iproute2:iproute2
+    fakeroot:fakeroot:fakeroot mkfs.erofs:erofs-utils:erofs-utils fsck.erofs:erofs-utils:erofs-utils
+    debugfs:e2fsprogs:e2fsprogs lz4:lz4:lz4 zstd:zstd:zstd ssh:openssh:openssh-client tar:tar:tar"
+missing=""; arch_pkgs=""; deb_pkgs=""
+for e in $TOOLS; do
+    t="${e%%:*}"; r="${e#*:}"; a="${r%%:*}"; d="${r#*:}"
+    command -v "$t" >/dev/null && continue
+    missing="$missing $t"
+    case " $arch_pkgs " in *" $a "*) ;; *) arch_pkgs="$arch_pkgs $a" ;; esac
+    case " $deb_pkgs " in *" $d "*) ;; *) deb_pkgs="$deb_pkgs $d" ;; esac
 done
+if [ -n "$missing" ]; then
+    say "missing:$missing"
+    if command -v pacman >/dev/null; then
+        say "installing with: sudo pacman -S --needed$arch_pkgs"
+        # shellcheck disable=SC2086
+        sudo pacman -S --needed $arch_pkgs || die "Install failed."
+    else
+        die "Install them first, for example: sudo apt install$deb_pkgs"
+    fi
+    for e in $TOOLS; do command -v "${e%%:*}" >/dev/null || die "Still missing ${e%%:*}."; done
+fi
 [ -f "$SSH_PUBKEY" ] || die "No SSH public key $SSH_PUBKEY (make one with ssh-keygen -t ed25519, or set SSH_PUBKEY)."
 
 # --- Arch Linux ARM signature -------------------------------------------------

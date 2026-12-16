@@ -49,6 +49,14 @@ class LiveArchScriptTests(unittest.TestCase):
         self.assertNotIn("actions/upload", s)  # the SSH key stays on the PC
 
 
+    def test_pulls_once_and_names_packages(self):
+        s = SCRIPT.read_text()
+        self.assertIn('git -C "$REPO" pull --ff-only', s)
+        self.assertIn('OP13_PULLED=1 exec bash "$0" "$@"', s)
+        self.assertIn("mkfs.erofs:erofs-utils:erofs-utils", s)
+        self.assertIn('sudo pacman -S --needed $arch_pkgs', s)
+
+
 class CameraHoldTests(unittest.TestCase):
     def test_held_from_the_start_and_bound_once_usb_is_up(self):
         init = INIT.read_text()
