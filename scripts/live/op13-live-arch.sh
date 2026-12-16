@@ -184,6 +184,28 @@ live_iface() {
     done
     return 1
 }
+# One status line, every 5 s: time since the boot, what the PC sees, and how
+# much of the root has gone out over the cable.
+ROOT_SIZE="$(stat -c %s "$ROOT")"
+last_shown=-5
+show_progress() {
+    local now el state="no USB network yet" tx got
+    now="$(date +%s)"; el=$((now - start))
+    [ $((el - last_shown)) -ge 5 ] || return 0
+    last_shown=$el
+    if [ -n "$iface" ] && [ -r "/sys/class/net/$iface/statistics/tx_bytes" ]; then
+        tx="$(cat "/sys/class/net/$iface/statistics/tx_bytes")"
+        got=$(( tx * 100 / ROOT_SIZE )); [ "$got" -le 100 ] || got=100
+        if [ "$got" -ge 98 ]; then
+            state="root sent ($((tx / 1048576)) MiB); the phone checks it and starts Arch, waiting for SSH"
+        elif grep -q '"GET /op13-live-root.erofs' "$LOG" 2>/dev/null; then
+            state="sending the root: $((tx / 1048576)) of $((ROOT_SIZE / 1048576)) MiB (${got}%)"
+        else
+            state="USB network up on $iface; waiting for the phone to ask for the root"
+        fi
+    fi
+    say "+${el}s: $state"
+}
 say "waiting for the phone's USB network (it comes up about a minute after the boot)"
 start="$(date +%s)"; iface=""
 while :; do
@@ -195,6 +217,7 @@ while :; do
         sudo ip link set "$iface" up
     fi
     kill -0 "$SERVE" 2>/dev/null || die "The root server stopped; see $LOG"
+    show_progress
     if [ -n "$iface" ] && (exec 3<>"/dev/tcp/$PHONE_ADDR/22") 2>/dev/null; then
         break
     fi
