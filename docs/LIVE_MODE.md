@@ -597,6 +597,14 @@ both devices back (`driver_override`) from the start and binds them once
 USB is up, after every module; the log then says `bound late:` and how many
 devices are still waiting.
 
+Twentieth result (2026-12-16): the full image of build 28, made by
+`scripts/live/op13-live-arch.sh`, fetched the Arch root over the USB link,
+mounted it on a RAM overlay and started sshd (`ready: ssh root@172.16.42.1`).
+None of the `system_dlkm` (77) and `vendor_dlkm` (88) modules loaded; the
+cause is still open. The same run with build 29 restarted the phone a few
+seconds after USB came up, so binding the camera CRM and RSC late resets
+the phone; it becomes a manual step next.
+
 ## Fallbacks if this ABL path fails
 
 1. **Stage 1 refused or hangs before kexec** (same as for any custom kernel

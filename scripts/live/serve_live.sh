@@ -55,4 +55,4 @@ until have_addr; do
 done
 echo "[+] $PC_ADDR is up. Serving on http://$PC_ADDR:$PORT/op13-live-root.erofs"
 echo "    When the phone is ready: ssh root@172.16.42.1"
-python3 -m http.server --bind "$PC_ADDR" --directory "$DIR" "$PORT"
+PYTHONUNBUFFERED=1 python3 -u -m http.server --bind "$PC_ADDR" --directory "$DIR" "$PORT"
