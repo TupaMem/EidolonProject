@@ -14,12 +14,22 @@
 # adb and checks the SHA-256 on both ends. It skips userdata (your Android
 # data, encrypted and specific to this install) and, unless INCLUDE_SUPER=1,
 # super (system/vendor/odm; large, and the LineageOS ZIP can rewrite it).
+# UNIQUE_ONLY=1 copies only the device-unique partitions (modem EFS, persist,
+# NV backups, OPLUS reserve and calibration areas), which no ROM or firmware
+# package can give back; it takes a minute instead of the full run.
 # The folder holds device-unique data (modem calibration, keys): keep it
 # private, never upload or commit it.
 set -Eeuo pipefail
 
 OUT="${1:-}"
 INCLUDE_SUPER="${INCLUDE_SUPER:-0}"
+UNIQUE_ONLY="${UNIQUE_ONLY:-0}"
+is_unique() {
+    case "$1" in
+        modemst1|modemst2|fsg|fsc|persist*|*efs*|*nv*|*stanvbk*|oplusreserve*|devinfo*|cdt*) return 0 ;;
+    esac
+    return 1
+}
 die() {
     echo "[!] $*" >&2
     exit 1
@@ -58,6 +68,7 @@ parts="$(ash 'ls /dev/block/by-name' | sort)"
     echo "slot=$(ash getprop ro.boot.slot_suffix)"
     echo "build=$(ash getprop ro.build.fingerprint)"
     echo "serial=$(ash getprop ro.serialno)"
+    echo "unique_only=$UNIQUE_ONLY"
     echo "backed_up_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$OUT/MANIFEST.txt"
 
@@ -69,6 +80,8 @@ for p in $parts; do
         super) [ "$INCLUDE_SUPER" = 1 ] || { echo "    skip $p (set INCLUDE_SUPER=1 to include)"; continue; } ;;
         *[!A-Za-z0-9_.-]*) echo "    skip odd name $p"; continue ;;
     esac
+    if [ "$UNIQUE_ONLY" = 1 ] && ! is_unique "$p"; then continue; fi
+    echo "[*] reading $p ..."
     node="/dev/block/by-name/$p"
     # Hash on the phone before and after the copy. A partition that the
     # running modem writes (modemst1/modemst2) can change between reads;
