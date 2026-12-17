@@ -403,19 +403,49 @@ write_pdm_flag() {
 # the Arch root with their load order, for op13-modem-start. RPMB, SD/MMC
 # and OPLUS's own UFS add-ons stay out.
 copy_efs_modules() {
+    # The UFS modules (never rpmb, sdhci or mmc) and whatever they need from
+    # modules.dep: build 39 left out ufs-oplus-dbg, so ufs_qcom did not load
+    # (unknown symbols). No vendor names here; the list comes from the phone.
     d=/newroot/usr/lib/op13-live/efs
     mkdir -p "$d"; : > "$d/modules.load"
+    want=""
     for list in modules.load modules.load.recovery; do
         [ -r "/lib/modules/$list" ] || continue
         while read -r m; do
             m="${m##*/}"; m="${m%.ko}"
             case "$m" in *rpmb*|*sdhci*|*mmc*|*oplus*) continue ;; *ufs*) ;; *) continue ;; esac
+            want="$want $m"
+        done < "/lib/modules/$list"
+    done
+    # Dependencies, a few rounds deep.
+    if [ -r /lib/modules/modules.dep ]; then
+        for _ in 1 2 3 4; do
+            for m in $want; do
+                for dep in $(sed -n "s|^\([^:]*/\)\{0,1\}$m\.ko:||p" /lib/modules/modules.dep); do
+                    dep="${dep##*/}"; dep="${dep%.ko}"
+                    case "$dep" in *rpmb*|*sdhci*|*mmc*) continue ;; esac
+                    case " $want " in *" $dep "*) ;; *) want="$want $dep" ;; esac
+                done
+            done
+        done
+    fi
+    # In modules.load order where listed (dependencies first), the rest after.
+    for list in modules.load modules.load.recovery; do
+        [ -r "/lib/modules/$list" ] || continue
+        while read -r m; do
+            m="${m##*/}"; m="${m%.ko}"
+            case " $want " in *" $m "*) ;; *) continue ;; esac
             [ -f "/lib/modules/$m.ko" ] || continue
             grep -qx "$m" "$d/modules.load" && continue
             cp "/lib/modules/$m.ko" "$d/" && echo "$m" >> "$d/modules.load"
         done < "/lib/modules/$list"
     done
-    log "EFS mode: $(grep -c . "$d/modules.load") UFS modules ready for op13-modem-start (not loaded)"
+    for m in $want; do
+        [ -f "/lib/modules/$m.ko" ] || continue
+        grep -qx "$m" "$d/modules.load" && continue
+        cp "/lib/modules/$m.ko" "$d/" && echo "$m" >> "$d/modules.load"
+    done
+    log "EFS mode: $(grep -c . "$d/modules.load") UFS modules ready for op13-modem-start (not loaded): $(tr '\n' ' ' < "$d/modules.load")"
 }
 
 # systemd as PID 1 of the Arch root (INIT=systemd, rebuilt kernel only).

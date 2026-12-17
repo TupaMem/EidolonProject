@@ -502,3 +502,24 @@ class CoprocTests(unittest.TestCase):
         self.assertNotIn(" -P", run[0])
         self.assertNotIn(" -s", run[0])
         self.assertNotRegex(s, r"\bof=/dev/")
+
+
+class EfsModulesTests(unittest.TestCase):
+    def test_copy_efs_modules_takes_ufs_and_its_dependencies_only(self):
+        init = INIT.read_text()
+        a = init.index("copy_efs_modules() {")
+        b = init.index("\n}\n", a) + 3
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            lib, nr = t / "lib", t / "newroot"
+            lib.mkdir(); nr.mkdir()
+            names = ["ufs_qcom", "ufs-oplus-dbg", "phy-qcom-ufs", "rpmb_ufs", "sdhci-msm", "msm_drm", "oplus_storage"]
+            for n in names:
+                (lib / f"{n}.ko").write_bytes(b"")
+            (lib / "modules.load").write_text("".join(f"{n}.ko\n" for n in names))
+            (lib / "modules.dep").write_text(
+                "kernel/ufs_qcom.ko: kernel/ufs-oplus-dbg.ko kernel/phy-qcom-ufs.ko\nkernel/ufs-oplus-dbg.ko:\n")
+            body = init[a:b].replace("/newroot", str(nr)).replace("/lib/modules", str(lib))
+            subprocess.run(["sh", "-uc", 'log() { :; }\n' + body + "copy_efs_modules\n"], check=True)
+            got = (nr / "usr/lib/op13-live/efs/modules.load").read_text().split()
+            self.assertEqual(set(got), {"ufs_qcom", "ufs-oplus-dbg", "phy-qcom-ufs"})

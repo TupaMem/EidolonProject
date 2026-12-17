@@ -73,13 +73,22 @@ else
         done
     }
     say "loading the UFS driver (read-only use)"
-    while read -r m; do
-        [ -f "$EFSMOD/$m.ko" ] || continue
-        [ -d "/sys/module/$(echo "$m" | tr - _)" ] && continue
-        say "+ $m"
-        insmod "$EFSMOD/$m.ko" 2>>"$RUN/efs.err" || echo "failed: $m" >> "$RUN/efs.err"
-        ro_all
-    done < "$EFSMOD/modules.load"
+    # Up to three passes: a module whose dependency comes later in the list
+    # loads on the next pass. Every disk is made read-only after each module.
+    for pass in 1 2 3; do
+        left=0
+        while read -r m; do
+            [ -f "$EFSMOD/$m.ko" ] || continue
+            [ -d "/sys/module/$(echo "$m" | tr - _)" ] && continue
+            say "+ $m (pass $pass)"
+            if ! insmod "$EFSMOD/$m.ko" 2>>"$RUN/efs.err"; then
+                echo "failed: $m (pass $pass)" >> "$RUN/efs.err"; left=1
+            fi
+            ro_all
+        done < "$EFSMOD/modules.load"
+        [ "$left" = 0 ] && break
+    done
+    [ "$left" = 0 ] || { say "some UFS modules did not load:"; tail -n 12 "$RUN/efs.err"; }
     # Partitions show up a moment after the driver; each round sets them read-only.
     want="modemst1 modemst2"
     i=0
