@@ -108,6 +108,8 @@ fakeroot -- bash -Eeuo pipefail -c '
         "$o/vendor_firmware_mnt_image" "$STOCK_DIR/firmware/vendor_firmware_mnt_image" \
         "$o/vendor_bt_firmware"; do
         [ -d "$src" ] || continue
+        # mcopy -s ::/image/ may keep the folder: the files are then in image/.
+        [ -d "$src/image" ] && src="$src/image"
         n=0
         while read -r f; do
             if [ -e "$fw/$f" ]; then continue; fi
