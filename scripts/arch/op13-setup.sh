@@ -38,16 +38,26 @@ getent hosts mirror.archlinuxarm.org >/dev/null ||
 systemd_pid1=0
 [ "$(cat /proc/1/comm 2>/dev/null)" = systemd ] && systemd_pid1=1
 
+# pacman 7 downloads as the alpm user under Landlock, which neither kernel
+# has; older pacman has no such option.
+sandbox=()
+pacman --help 2>&1 | grep -q -- --disable-sandbox && sandbox=(--disable-sandbox)
+
 step "pacman keyring"
 pacman-key --init
 pacman-key --populate archlinuxarm
-pacman -Sy --needed --noconfirm archlinuxarm-keyring
+
+# The package lists in the root are as old as the tarball; asking for files
+# from them gives 404s on the mirror, so they are fetched fresh first.
+step "package lists from the mirror"
+pacman -Syy "${sandbox[@]}" --noconfirm
+pacman -S "${sandbox[@]}" --needed --noconfirm archlinuxarm-keyring
 
 step "upgrade and install: $PACKAGES"
 ignore=()
 for p in $IGNORE; do ignore+=(--ignore "$p"); done
 # shellcheck disable=SC2086
-pacman -Syu --needed --noconfirm "${ignore[@]}" $PACKAGES
+pacman -Syu "${sandbox[@]}" --needed --noconfirm "${ignore[@]}" $PACKAGES
 
 step "terminal font: ${FONT_PX} px"
 mkdir -p /etc/xdg/foot

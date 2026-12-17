@@ -257,7 +257,9 @@ class OnDeviceSetupTests(unittest.TestCase):
         subprocess.run(["bash", "-n", str(path)], check=True)
         s = path.read_text()
         order = ["pacman-key --init", "pacman-key --populate archlinuxarm",
-                 "pacman -Sy --needed --noconfirm archlinuxarm-keyring", "pacman -Syu --needed"]
+                 'pacman -Syy "${sandbox[@]}" --noconfirm',
+                 'pacman -S "${sandbox[@]}" --needed --noconfirm archlinuxarm-keyring',
+                 'pacman -Syu "${sandbox[@]}" --needed']
         self.assertEqual(sorted(order, key=s.index), order)
         for want in ("LIBSEAT_BACKEND=noop", "WLR_RENDERER=pixman", "exec cage -- foot",
                      "Conflicts=op13-screen.service", "HandlePowerKey=ignore", "pixelsize="):
