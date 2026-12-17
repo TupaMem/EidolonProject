@@ -84,7 +84,7 @@ MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
 MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 OP13_SETUP="$ARCH_SCRIPTS/op13-setup.sh"
-for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh; do
+for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh op13-pacman-init.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
 export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS
@@ -172,6 +172,7 @@ MARK
     # DSPs early at boot (stage 2 starts it), and the modem only by hand.
     install -D -m 0755 "$ARCH_SCRIPTS/op13-coproc.sh" "$root/usr/local/bin/op13-coproc"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-modem-start.sh" "$root/usr/local/bin/op13-modem-start"
+    install -D -m 0755 "$ARCH_SCRIPTS/op13-pacman-init.sh" "$root/usr/local/bin/op13-pacman-init"
     if [ -n "$QCOM_TOOLS" ]; then
         tar -xzf "$QCOM_TOOLS" -C "$root" --no-same-owner
         echo "[+] qcom tools: $(ls "$root/usr/local/bin" | tr "\n" " ")"
@@ -192,7 +193,8 @@ kernel systemd does. The display comes on by itself once SSH is up
 (op13-display-on) and stays on with a black frame so touch works
 (op13-screen; evtest /dev/input/event7). For colour bars: systemctl stop
 op13-screen, then op13-drm-test. Terminal on the screen: op13-setup (needs
-internet from the PC). At boot op13-coproc loads vendor_dlkm (Wi-Fi,
+internet from the PC). pacman is set up by itself once the PC shares its
+internet (op13-pacman-init; run it again by hand if needed). At boot op13-coproc loads vendor_dlkm (Wi-Fi,
 sound, GPU), the PD mapper, ADSP, CDSP and SoCCP (battery) and the GPU
 driver; its lines are in dmesg. The modem only by hand: op13-modem-start
 (EFS read-only in RAM; with OP13_EFS=1 from this phone, or from a folder).

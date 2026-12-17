@@ -33,8 +33,6 @@ step() { echo "[*] $*"; }
 
 [ "$(id -u)" = 0 ] || die "Run as root."
 case "$FONT_PX" in ''|*[!0-9]*) die "OP13_FONT_PX must be a number." ;; esac
-getent hosts mirror.archlinuxarm.org >/dev/null ||
-    die "No DNS: share the PC's internet first (op13-live-arch.sh asks), then check /etc/resolv.conf."
 systemd_pid1=0
 [ "$(cat /proc/1/comm 2>/dev/null)" = systemd ] && systemd_pid1=1
 
@@ -43,15 +41,20 @@ systemd_pid1=0
 sandbox=()
 pacman --help 2>&1 | grep -q -- --disable-sandbox && sandbox=(--disable-sandbox)
 
-step "pacman keyring"
-pacman-key --init
-pacman-key --populate archlinuxarm
-
-# The package lists in the root are as old as the tarball; asking for files
-# from them gives 404s on the mirror, so they are fetched fresh first.
-step "package lists from the mirror"
-pacman -Syy "${sandbox[@]}" --noconfirm
-pacman -S "${sandbox[@]}" --needed --noconfirm archlinuxarm-keyring
+# DNS, a mirror that resolves, the keyring, fresh package lists (the ones in
+# the root are as old as the tarball): op13-pacman-init, also run by the PC
+# script when it shares its internet.
+step "pacman: DNS, mirror, keyring, package lists"
+if command -v op13-pacman-init >/dev/null; then
+    op13-pacman-init
+else
+    getent hosts mirror.archlinuxarm.org >/dev/null ||
+        die "No DNS: share the PC's internet first (op13-live-arch.sh asks), then check /etc/resolv.conf."
+    pacman-key --init
+    pacman-key --populate archlinuxarm
+    pacman -Syy "${sandbox[@]}" --noconfirm
+    pacman -S "${sandbox[@]}" --needed --noconfirm archlinuxarm-keyring
+fi
 
 step "upgrade and install: $PACKAGES"
 ignore=()

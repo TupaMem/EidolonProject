@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# op13-pacman-init: makes pacman usable on the phone, run as root. The PC
+# script runs it by itself once it shares the PC's internet; it can also be
+# run by hand, and running it again is harmless. In the live boot all of it
+# stays in RAM.
+#
+#   1. DNS: /etc/resolv.conf gets public servers if names do not resolve.
+#   2. Mirror: if the geo name mirror.archlinuxarm.org does not resolve (seen
+#      through a VPN on the PC, 2026-12-17), the first regional mirror that
+#      does goes to the top of /etc/pacman.d/mirrorlist. OP13_MIRRORS sets
+#      the order to try (default: tw de3 de sg au, then the file's own list).
+#   3. Keyring: pacman-key --init and --populate archlinuxarm, once.
+#   4. Sandbox: DisableSandbox in pacman.conf when the kernel has no Landlock
+#      (pacman 7 cannot download otherwise).
+#   5. pacman -Syy, then a fresh archlinuxarm-keyring.
+set -Eeuo pipefail
+
+say() { echo "[*] op13-pacman-init: $*"; }
+die() { echo "[!] op13-pacman-init: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run as root"
+command -v pacman >/dev/null || die "no pacman here"
+
+resolves() { getent hosts "$1" >/dev/null 2>&1; }
+
+# 1. DNS.
+if ! resolves archlinux.org; then
+    say "no DNS; writing public servers to /etc/resolv.conf"
+    rm -f /etc/resolv.conf
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf
+    resolves archlinux.org || die "still no DNS: share the PC's internet first (op13-live-arch.sh asks)"
+fi
+
+# 2. Mirror.
+ML=/etc/pacman.d/mirrorlist
+GEO=mirror.archlinuxarm.org
+if resolves "$GEO"; then
+    say "mirror: $GEO"
+else
+    pick=""
+    cands="${OP13_MIRRORS:-tw de3 de sg au}"
+    file_hosts="$(sed -n 's|^[# ]*Server *= *https\?://\([a-z0-9.-]*\.mirror\.archlinuxarm\.org\)/.*|\1|p' "$ML" 2>/dev/null | sort -u)"
+    for h in $(for c in $cands; do echo "$c.$GEO"; done) $file_hosts; do
+        case "$h" in *[!a-z0-9.-]*|'') continue ;; esac
+        if resolves "$h"; then pick="$h"; break; fi
+    done
+    [ -n "$pick" ] || die "neither $GEO nor a regional mirror resolves"
+    if ! grep -q "^Server = http://$pick/" "$ML" 2>/dev/null; then
+        tmp="$(mktemp)"
+        { echo "# op13-pacman-init: $GEO did not resolve here"
+          echo "Server = http://$pick/\$arch/\$repo"
+          cat "$ML" 2>/dev/null; } > "$tmp"
+        install -m 0644 "$tmp" "$ML"; rm -f "$tmp"
+    fi
+    say "mirror: $pick ($GEO does not resolve)"
+fi
+
+# 3. Keyring.
+if [ ! -s /etc/pacman.d/gnupg/pubring.gpg ] && [ ! -s /etc/pacman.d/gnupg/pubring.kbx ]; then
+    say "pacman keyring (takes a few seconds)"
+    pacman-key --init >/dev/null
+    pacman-key --populate archlinuxarm >/dev/null
+fi
+
+# 4. Sandbox.
+if pacman --help 2>&1 | grep -q -- --disable-sandbox &&
+        ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null &&
+        ! grep -q '^DisableSandbox' /etc/pacman.conf; then
+    sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+    say "no Landlock in this kernel: DisableSandbox in pacman.conf"
+fi
+
+# 5. Package lists and a current keyring.
+say "pacman -Syy"
+pacman -Syy --noconfirm >/dev/null
+pacman -S --needed --noconfirm archlinuxarm-keyring >/dev/null
+say "pacman is ready (try: pacman -S evtest)"

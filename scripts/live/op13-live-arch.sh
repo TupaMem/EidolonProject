@@ -211,7 +211,8 @@ esac
 # --- Arch root and boot image ---------------------------------------------------
 # The root is built again when make_live_rootfs.sh changes (its hash is in the name).
 RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-setup.sh" \
-    "$REPO/scripts/arch/op13-coproc.sh" "$REPO/scripts/arch/op13-modem-start.sh" | sha256sum | cut -c1-8)"
+    "$REPO/scripts/arch/op13-coproc.sh" "$REPO/scripts/arch/op13-modem-start.sh" \
+    "$REPO/scripts/arch/op13-pacman-init.sh" | sha256sum | cut -c1-8)"
 # qrtr, pd-mapper, rmtfs, tqftpserv: built by the same live-lineage run.
 QCOM_TOOLS=""; QTAG=""
 if [ -f "$LIVE/op13-qcom-tools.tar.gz" ]; then
@@ -440,8 +441,12 @@ share_internet() {
     ssh $SSH_OPTS "root@$PHONE_ADDR" "ip route replace default via $PC_ADDR &&
         rm -f /etc/resolv.conf && echo 'nameserver 1.1.1.1' > /etc/resolv.conf &&
         date -u -s @$(date -u +%s) >/dev/null" &&
-        say "the phone has this PC's internet (via $up); try: pacman -Sy" ||
-        say "the PC side is ready, but the phone's route was not set"
+        say "the phone has this PC's internet (via $up)" ||
+        { say "the PC side is ready, but the phone's route was not set"; return 0; }
+    # pacman on the phone: DNS, a mirror that resolves, keyring, package lists.
+    # shellcheck disable=SC2086
+    ssh $SSH_OPTS "root@$PHONE_ADDR" 'if command -v op13-pacman-init >/dev/null; then op13-pacman-init; else echo "[*] this image has no op13-pacman-init"; fi' ||
+        say "op13-pacman-init failed on the phone; run it there by hand to see why"
 }
 cleanup() {
     pkill -P "$SERVE" 2>/dev/null || true; kill "$SERVE" 2>/dev/null || true
