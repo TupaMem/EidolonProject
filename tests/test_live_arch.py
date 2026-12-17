@@ -271,6 +271,26 @@ class OnDeviceSetupTests(unittest.TestCase):
         self.assertIn("scripts/arch/op13-setup.sh", arch[arch.index("RS_SHA="):])
 
 
+class FirmwareSourceTests(unittest.TestCase):
+    """Remote-processor firmware: LineageOS's modem first, an official OTA optional."""
+
+    def test_lineage_modem_files_and_ota(self) -> None:
+        arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        self.assertIn('lineage_extract.py" --modem-files "$WORK/lineage-zip/$LINEAGE_FILE"', arch)
+        self.assertIn('lineage_extract.py" --modem-files "$OP13_FIRMWARE_ZIP"', arch)
+        self.assertIn('FIRMWARE_DIR="$FW"', arch)
+        self.assertIn("$KTAG$FWTAG.erofs", arch)
+        ext = (ROOT / "scripts/lineage/lineage_extract.py").read_text()
+        self.assertIn('firmware/vendor_bt_firmware', ext)
+
+    def test_vendor_firmware_comes_first(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        order = ['"$STOCK_DIR/firmware/vendor_firmware"', '"$o/vendor_firmware"',
+                 '"$o/vendor_firmware_mnt_image"', '"$STOCK_DIR/firmware/vendor_firmware_mnt_image"',
+                 '"$o/vendor_bt_firmware"']
+        self.assertEqual(sorted(order, key=s.index), order)
+
+
 if __name__ == "__main__":
     unittest.main()
 

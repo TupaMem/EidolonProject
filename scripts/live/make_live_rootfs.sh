@@ -29,6 +29,9 @@ die() {
 : "${SSH_PUBKEY:?Set SSH_PUBKEY to your SSH public key file}"
 : "${OUT:?Set OUT to the image file to create}"
 TURNIP_ZIP="${TURNIP_ZIP:-}"
+# FIRMWARE_DIR: optional, lineage_extract.py --modem-files run on an official
+# OxygenOS or ColorOS full OTA; its firmware fills what LineageOS lacks.
+FIRMWARE_DIR="${FIRMWARE_DIR:-}"
 TURNIP_SHA256="${TURNIP_SHA256:-}"
 
 hex64() { case "$1" in *[!0-9a-fA-F]*|'') return 1 ;; esac; [ "${#1}" -eq 64 ]; }
@@ -56,6 +59,11 @@ if [ -n "$TURNIP_ZIP" ]; then
         die "SHA-256 mismatch for $TURNIP_ZIP; refusing to use it."
 fi
 (cd "$STOCK_DIR" && sha256sum --quiet -c SHA256SUMS) || die "$STOCK_DIR does not match its SHA256SUMS."
+if [ -n "$FIRMWARE_DIR" ]; then
+    [ -f "$FIRMWARE_DIR/MANIFEST.txt" ] || die "FIRMWARE_DIR has no MANIFEST.txt; run lineage_extract.py --modem-files on the OTA."
+    (cd "$FIRMWARE_DIR" && sha256sum --quiet -c SHA256SUMS) || die "$FIRMWARE_DIR does not match its SHA256SUMS."
+    FIRMWARE_DIR="$(cd "$FIRMWARE_DIR" && pwd)"
+fi
 
 out_dir="$(cd "$(dirname "$OUT")" && pwd)"
 STAGING="$(mktemp -d "$out_dir/op13-live-staging.XXXXXX")"
@@ -67,7 +75,7 @@ MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
 MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 OP13_SETUP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)/op13-setup.sh"
 [ -f "$OP13_SETUP" ] || die "Missing $OP13_SETUP."
-export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP
+export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR
 
 fakeroot -- bash -Eeuo pipefail -c '
     root="$STAGING/root"
@@ -90,16 +98,24 @@ fakeroot -- bash -Eeuo pipefail -c '
         echo "[+] $part: $(grep -c . "$dst/modules.load") modules in load order"
     done
 
-    # Firmware, flat, as Android looks it up (/vendor/firmware first).
+    # Firmware, flat, as Android looks it up (/vendor/firmware first); the
+    # first copy of a name wins. The OTA (FIRMWARE_DIR) only fills gaps in
+    # /vendor/firmware, but its modem partition comes before LineageOS one.
     fw="$root/usr/lib/firmware"
     mkdir -p "$fw"
-    for d in vendor_firmware vendor_firmware_mnt_image; do
-        [ -d "$STOCK_DIR/firmware/$d" ] || continue
-        (cd "$STOCK_DIR/firmware/$d" && find . -type f) | while read -r f; do
+    o="${FIRMWARE_DIR:-/nonexistent}/firmware"
+    for src in "$STOCK_DIR/firmware/vendor_firmware" "$o/vendor_firmware" \
+        "$o/vendor_firmware_mnt_image" "$STOCK_DIR/firmware/vendor_firmware_mnt_image" \
+        "$o/vendor_bt_firmware"; do
+        [ -d "$src" ] || continue
+        n=0
+        while read -r f; do
             if [ -e "$fw/$f" ]; then continue; fi
             mkdir -p "$fw/$(dirname "$f")"
-            cp -- "$STOCK_DIR/firmware/$d/$f" "$fw/$f"
-        done
+            cp -- "$src/$f" "$fw/$f"
+            n=$((n + 1))
+        done < <(cd "$src" && find . -type f)
+        echo "[+] firmware: $n files from ${src#"$STOCK_DIR/"}"
     done
 
     if [ -n "$TURNIP_ZIP" ]; then

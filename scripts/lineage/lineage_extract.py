@@ -21,8 +21,10 @@ From the build's payload.bin it writes OUT in the layout the live mode uses:
                  with what the phone has.
 
 --modem-files also unpacks the modem partition's files (GPU zap shader, DSP
-images) into firmware/vendor_firmware_mnt_image, for the live system in RAM
-only. Needs mtools.
+images) into firmware/vendor_firmware_mnt_image and the bluetooth
+partition's into firmware/vendor_bt_firmware, for the live system in RAM
+only. Needs mtools. It works the same on an official OxygenOS or ColorOS
+full OTA for the OnePlus 13 (op13-live-arch.sh: OP13_FIRMWARE_ZIP).
 
 The LineageOS ZIP is the user's download; its parts are not redistributed by
 this repository.
@@ -486,8 +488,8 @@ def run(zip_path: Path, out: Path, modem_files: bool, os_images: bool = False,
             wanted = [p for p in WANTED if p in payload.partitions]
             if os_images:
                 wanted += [p for p in INSTALLER_EXTRA if p in payload.partitions and p not in wanted]
-            if modem_files and "modem" in payload.partitions:
-                wanted.append("modem")
+            if modem_files:
+                wanted += [p for p in ("modem", "bluetooth") if p in payload.partitions]
             for name in wanted:
                 payload.extract(name, images / f"{name}.img")
                 print(f"[+] {name}: {payload.partitions[name]['size']} bytes")
@@ -544,8 +546,14 @@ def run(zip_path: Path, out: Path, modem_files: bool, os_images: bool = False,
             subprocess.run(["mcopy", "-s", "-n", "-i", str(images / "modem.img"), "::/image/", str(dest)],
                            check=True)
             print("[+] modem partition files copied (for the live system in RAM only)")
-    for name in ("vendor_dlkm", "system_dlkm", "vendor", "odm", "modem"):
-        if os_images and name != "modem":
+        if modem_files and (images / "bluetooth.img").exists():
+            dest = out / "firmware/vendor_bt_firmware"
+            dest.mkdir(parents=True)
+            subprocess.run(["mcopy", "-s", "-n", "-i", str(images / "bluetooth.img"), "::/image/", str(dest)],
+                           check=True)
+            print("[+] bluetooth partition files copied (for the live system in RAM only)")
+    for name in ("vendor_dlkm", "system_dlkm", "vendor", "odm", "modem", "bluetooth"):
+        if os_images and name not in ("modem", "bluetooth"):
             continue
         (images / f"{name}.img").unlink(missing_ok=True)
 

@@ -57,7 +57,8 @@ fi
 TOOLS="gh:github-cli:gh gpg:gnupg:gnupg python3:python:python3 fastboot:android-tools:fastboot
     adb:android-tools:adb sha256sum:coreutils:coreutils ip:iproute2:iproute2 ss:iproute2:iproute2
     fakeroot:fakeroot:fakeroot mkfs.erofs:erofs-utils:erofs-utils fsck.erofs:erofs-utils:erofs-utils
-    debugfs:e2fsprogs:e2fsprogs lz4:lz4:lz4 zstd:zstd:zstd ssh:openssh:openssh-client tar:tar:tar"
+    debugfs:e2fsprogs:e2fsprogs lz4:lz4:lz4 zstd:zstd:zstd ssh:openssh:openssh-client tar:tar:tar
+    mcopy:mtools:mtools"
 missing=""; arch_pkgs=""; deb_pkgs=""
 for e in $TOOLS; do
     t="${e%%:*}"; r="${e#*:}"; a="${r%%:*}"; d="${r#*:}"
@@ -113,7 +114,10 @@ LINEAGE_FILE="$(sed -n 's/^lineage_file=//p' "$LIVE/BUILD_INFO.txt")"
 case "$LINEAGE_FILE" in lineage-*-dodge-signed.zip) ;; *) die "No LineageOS file name in $LIVE/BUILD_INFO.txt" ;; esac
 
 # --- LineageOS parts ------------------------------------------------------------
-STOCK="$WORK/lineage-${LINEAGE_FILE%.zip}"
+# The LineageOS build carries its own modem and bluetooth partitions, one
+# modem for every OnePlus 13 model; their files go into the root in RAM
+# (--modem-files). A folder from before that (no -m) is taken out again.
+STOCK="$WORK/lineage-${LINEAGE_FILE%.zip}-m"
 if [ ! -f "$STOCK/MANIFEST.txt" ]; then
     if [ ! -f "$WORK/lineage-zip/$LINEAGE_FILE" ]; then
         say "downloading $LINEAGE_FILE (about 3 GB) from LineageOS"
@@ -121,8 +125,28 @@ if [ ! -f "$STOCK/MANIFEST.txt" ]; then
     fi
     say "taking the kernel, modules and firmware out of it"
     rm -rf -- "$STOCK.part"
-    python3 "$REPO/scripts/lineage/lineage_extract.py" "$WORK/lineage-zip/$LINEAGE_FILE" "$STOCK.part"
+    python3 "$REPO/scripts/lineage/lineage_extract.py" --modem-files "$WORK/lineage-zip/$LINEAGE_FILE" "$STOCK.part"
     mv -- "$STOCK.part" "$STOCK"
+fi
+
+# --- Firmware from the official OTA (optional) -------------------------------
+# OP13_FIRMWARE_ZIP: an official OxygenOS or ColorOS full OTA for the OnePlus
+# 13, downloaded by you, only if LineageOS lacks a file. Its /vendor/firmware
+# fills gaps and its modem files come first, so pick the OTA for your model
+# (an official modem is per model). Nothing is written to the phone.
+FW=""; FWTAG=""
+if [ -n "${OP13_FIRMWARE_ZIP:-}" ]; then
+    [ -f "$OP13_FIRMWARE_ZIP" ] || die "OP13_FIRMWARE_ZIP not found: $OP13_FIRMWARE_ZIP"
+    fwname="$(basename "$OP13_FIRMWARE_ZIP" .zip)"
+    case "$fwname" in *[!A-Za-z0-9._+-]*) fwname="ota-$(sha256sum "$OP13_FIRMWARE_ZIP" | cut -c1-12)" ;; esac
+    FW="$WORK/firmware-$fwname"
+    if [ ! -f "$FW/MANIFEST.txt" ]; then
+        say "taking the firmware out of $(basename "$OP13_FIRMWARE_ZIP")"
+        rm -rf -- "$FW.part"
+        python3 "$REPO/scripts/lineage/lineage_extract.py" --modem-files "$OP13_FIRMWARE_ZIP" "$FW.part"
+        mv -- "$FW.part" "$FW"
+    fi
+    FWTAG="-fw$(sha256sum "$FW/SHA256SUMS" | cut -c1-8)"
 fi
 
 # --- Kernel: LineageOS's own, or the rebuilt one -------------------------------
@@ -187,11 +211,11 @@ esac
 # --- Arch root and boot image ---------------------------------------------------
 # The root is built again when make_live_rootfs.sh changes (its hash is in the name).
 RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-setup.sh" | sha256sum | cut -c1-8)"
-ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG.erofs"
+ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG$FWTAG.erofs"
 if [ ! -f "$ROOT" ]; then
     say "building the Arch root (fakeroot, no sudo)"
     rm -f -- "$ROOT.part"
-    ARCH_TARBALL="$TARBALL" ARCH_TARBALL_SHA256="$ARCH_SHA" STOCK_DIR="$STOCK" MODULES_DIR="$MODS" \
+    ARCH_TARBALL="$TARBALL" ARCH_TARBALL_SHA256="$ARCH_SHA" STOCK_DIR="$STOCK" MODULES_DIR="$MODS" FIRMWARE_DIR="$FW" \
         SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
     mv -- "$ROOT.part" "$ROOT"
 fi
