@@ -62,6 +62,7 @@ parts="$(ash 'ls /dev/block/by-name' | sort)"
 } > "$OUT/MANIFEST.txt"
 
 total=0
+unstable=""
 for p in $parts; do
     case "$p" in
         userdata) echo "    skip $p (Android data)"; continue ;;
@@ -69,14 +70,32 @@ for p in $parts; do
         *[!A-Za-z0-9_.-]*) echo "    skip odd name $p"; continue ;;
     esac
     node="/dev/block/by-name/$p"
-    want="$(ash "sha256sum $node 2>/dev/null" | cut -d' ' -f1)"
+    # Hash on the phone before and after the copy. A partition that the
+    # running modem writes (modemst1/modemst2) can change between reads;
+    # such a copy may be torn, so it is retried and, if it keeps changing,
+    # kept aside as .unstable instead of being listed as good.
+    ok=""; moving=""
+    for try in 1 2 3; do
+        want="$(ash "sha256sum $node 2>/dev/null" | cut -d' ' -f1)"
+        if [ -z "$want" ]; then break; fi
+        pull "$node" > "$OUT/partitions/$p.img"
+        got="$(sha256sum "$OUT/partitions/$p.img" | cut -d' ' -f1)"
+        after="$(ash "sha256sum $node 2>/dev/null" | cut -d' ' -f1)"
+        if [ "$want" = "$got" ] && [ "$got" = "$after" ]; then ok=1; break; fi
+        [ "$want" = "$after" ] || moving=1
+        echo "    $p changed or did not match (try $try of 3)"
+    done
     if [ -z "$want" ]; then
         echo "    skip $p (not readable)"
         continue
     fi
-    pull "$node" > "$OUT/partitions/$p.img"
-    got="$(sha256sum "$OUT/partitions/$p.img" | cut -d' ' -f1)"
-    [ "$want" = "$got" ] || die "$p copy does not match the phone; check the cable and run again."
+    if [ -z "$ok" ]; then
+        [ -n "$moving" ] || die "$p copy does not match the phone; check the cable and run again."
+        mv "$OUT/partitions/$p.img" "$OUT/partitions/$p.img.unstable"
+        unstable="$unstable $p"
+        echo "[!] $p keeps changing on the phone (the modem writes it); kept as $p.img.unstable"
+        continue
+    fi
     size="$(stat -c %s "$OUT/partitions/$p.img")"
     total=$((total + size))
     printf '%s  %s\n' "$got" "partitions/$p.img" >> "$OUT/SHA256SUMS"
@@ -91,7 +110,8 @@ Safe to restore if needed, slot by slot (X = a or b):
   vendor_kernel_boot_X (if present), and super (only from fastbootd).
   Example: fastboot flash boot_a partitions/boot_a.img
 
-Device-unique, restore only to this phone and only to repair it:
+Device-unique, restore only to this phone and only to repair it
+(never restore a *.img.unstable file, it may be torn):
   modemst1, modemst2, fsg, fsc, persist, and anything with "efs" or "nv"
   in its name. These hold the modem calibration and IMEI data.
 
@@ -105,3 +125,9 @@ LineageOS ZIP from recovery and then Format data.
 TXT
 echo "[+] $((total / 1024 / 1024)) MiB in $OUT. Read $OUT/RESTORE.txt before restoring anything."
 echo "    Nothing on the phone was changed."
+if [ -n "$unstable" ]; then
+    echo "[!] Not a clean copy:$unstable. Android's modem was writing them."
+    echo "    Run this again from recovery (adb reboot recovery, Enable ADB),"
+    echo "    where the modem is normally not running, into a new folder."
+    printf 'unstable=%s\n' "${unstable# }" >> "$OUT/MANIFEST.txt"
+fi
