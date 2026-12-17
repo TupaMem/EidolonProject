@@ -4,8 +4,9 @@
 #   adb root            # LineageOS: Developer options > Rooted debugging first
 #   bash scripts/host/backup_partitions.sh ./op13-backup
 #
-# Where Android gives no root adb (EvolutionX and other user builds), boot
-# the phone's recovery instead ("adb reboot recovery", then enable ADB in its
+# Where Android gives no root adb (EvolutionX and other user builds), a root
+# app's su (Magisk, KernelSU) is used when adb shell is not root, or boot the
+# phone's recovery instead ("adb reboot recovery", then enable ADB in its
 # menu): adb in LineageOS-based recovery is root, and the script accepts a
 # phone in recovery as well.
 #
@@ -30,12 +31,22 @@ command -v adb >/dev/null || die "Missing adb (Android platform tools)."
 if [ -e "$OUT" ] && [ -n "$(find "$OUT" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
     die "$OUT is not empty; pick a new folder."
 fi
-ash() { adb shell "$@" | tr -d '\r'; }
+SU=""
+ash() {
+    if [ -n "$SU" ]; then adb shell "su -c '$*'" | tr -d '\r'; else adb shell "$@" | tr -d '\r'; fi
+}
+pull() { if [ -n "$SU" ]; then adb exec-out su -c "cat $1"; else adb exec-out "cat $1"; fi; }
 device="$(ash getprop ro.product.device)"
 [ "$device" = dodge ] || [ "$(ash getprop ro.lineage.device)" = dodge ] ||
     die "This is '$device', not a OnePlus 13 (dodge)."
-[ "$(ash id -u)" = 0 ] ||
-    die "adb is not root. On LineageOS enable Developer options > Rooted debugging, then run: adb root (or use recovery: adb reboot recovery)"
+if [ "$(ash id -u)" != 0 ]; then
+    # A root app's su; the phone asks to allow it the first time.
+    if [ "$(adb shell "su -c 'id -u'" 2>/dev/null | tr -d '\r')" = 0 ]; then
+        SU=1; echo "[*] using su on the phone"
+    else
+        die "adb is not root. On LineageOS enable Developer options > Rooted debugging, then run: adb root (or use recovery: adb reboot recovery, or allow su for the shell in Magisk)"
+    fi
+fi
 
 mkdir -p "$OUT/partitions"
 free_kb="$(df -Pk "$OUT" | awk 'NR == 2 {print $4}')"
@@ -63,7 +74,7 @@ for p in $parts; do
         echo "    skip $p (not readable)"
         continue
     fi
-    adb exec-out "cat $node" > "$OUT/partitions/$p.img"
+    pull "$node" > "$OUT/partitions/$p.img"
     got="$(sha256sum "$OUT/partitions/$p.img" | cut -d' ' -f1)"
     [ "$want" = "$got" ] || die "$p copy does not match the phone; check the cable and run again."
     size="$(stat -c %s "$OUT/partitions/$p.img")"
@@ -90,7 +101,7 @@ Never restore (an older copy can trip anti-rollback and brick the phone):
   partition. Update those only with an official firmware or ROM package.
 
 The simplest way back to stock Android is still to flash the official
-LineageOS 23.2 ZIP from recovery and then Format data.
+LineageOS ZIP from recovery and then Format data.
 TXT
 echo "[+] $((total / 1024 / 1024)) MiB in $OUT. Read $OUT/RESTORE.txt before restoring anything."
 echo "    Nothing on the phone was changed."
