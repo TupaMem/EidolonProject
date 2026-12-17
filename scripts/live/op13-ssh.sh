@@ -5,5 +5,24 @@
 # Live mode makes a new host key on every boot (the root runs from RAM), so
 # the key is neither checked nor saved: plain ssh would warn that it changed.
 # 172.16.42.1 is only reachable over the USB cable to that one phone.
+#
+# If the phone's USB adapter came back without this PC's address (the gadget
+# reconnects, for example when the ADSP starts), the address is put back
+# first (sudo asks for your password).
+PC_ADDR="${OP13_PC_ADDR:-172.16.42.2}"
+for n in /sys/class/net/*; do
+    d="$(readlink -f "$n/device" 2>/dev/null)" || continue
+    while [ -n "$d" ] && [ "$d" != / ]; do
+        if [ -f "$d/idVendor" ]; then
+            if [ "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = 1d6b:0104 ] &&
+                ! ip -4 -o addr show dev "${n##*/}" | grep -q " $PC_ADDR/"; then
+                echo "[*] ${n##*/} lost $PC_ADDR; adding it again" >&2
+                sudo ip addr add "$PC_ADDR/24" dev "${n##*/}" && sudo ip link set "${n##*/}" up
+            fi
+            break
+        fi
+        d="${d%/*}"
+    done
+done
 exec ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
     "root@${OP13_PHONE_ADDR:-172.16.42.1}" "$@"
