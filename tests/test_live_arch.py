@@ -291,6 +291,9 @@ class FirmwareSourceTests(unittest.TestCase):
                  '"$o/vendor_firmware_mnt_image"', '"$STOCK_DIR/firmware/vendor_firmware_mnt_image"',
                  '"$o/vendor_bt_firmware"']
         self.assertEqual(sorted(order, key=s.index), order)
+        self.assertIn('done < "$STOCK_DIR/firmware/search-order.txt"', s)
+        arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        self.assertIn('STOCK="$WORK/lineage-${LINEAGE_FILE%.zip}-mo"', arch)
 
 
 if __name__ == "__main__":

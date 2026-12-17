@@ -319,6 +319,60 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class FirmwareSearchTests(unittest.TestCase):
+    """Firmware folders taken in the order the build's own ueventd.rc gives."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        v, o = self.tmp / "vendor", self.tmp / "odm"
+        (v / "etc").mkdir(parents=True)
+        (v / "firmware/wlan").mkdir(parents=True)
+        (v / "etc/ueventd.rc").write_text("/dev/x 0660 root root\nfirmware_directories /vendor/firmware_mnt/image/\n")
+        (o / "etc/wifi/peach").mkdir(parents=True)
+        (o / "vendor/etc/wifi").mkdir(parents=True)
+        (o / "firmware").mkdir()
+        (o / "etc/ueventd.rc").write_text(
+            "firmware_directories /mnt/vendor/persist/copy/ /odm/etc/wifi/ /mnt/vendor/persist/ /vendor/firmware_mnt/image/\n")
+        (o / "etc/wifi/peach/bdwlan.elf").write_bytes(b"BDF")
+        (o / "vendor/etc/wifi/WCNSS_qcom_cfg.ini").write_text("gEnableX=1\n")
+        (o / "firmware/aw882xx_acf.bin").write_bytes(b"AW")
+        (v / "firmware/wlan/WCNSS_qcom_cfg.ini").symlink_to("/odm/vendor/etc/wifi/WCNSS_qcom_cfg.ini")
+        (v / "firmware/escape").symlink_to("/odm/../../etc/passwd")
+        (v / "firmware/elsewhere").symlink_to("/data/vendor/x.bin")
+        self.trees = {"vendor": v, "odm": o}
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp)
+
+    def test_search_order_is_androids_then_vendor_then_odm(self) -> None:
+        self.assertEqual(lx.ueventd_fw_dirs(self.trees), [
+            "/etc/firmware", "/odm/firmware", "/vendor/firmware", "/firmware/image",
+            "/vendor/firmware_mnt/image", "/mnt/vendor/persist/copy", "/odm/etc/wifi", "/mnt/vendor/persist"])
+
+    def test_links_into_odm_become_files_and_others_stay(self) -> None:
+        fw = self.tmp / "out/vendor_firmware"
+        shutil.copytree(self.trees["vendor"] / "firmware", fw, symlinks=True)
+        self.assertEqual(lx.resolve_links(fw, self.trees), 1)
+        ini = fw / "wlan/WCNSS_qcom_cfg.ini"
+        self.assertFalse(ini.is_symlink())
+        self.assertEqual(ini.read_text(), "gEnableX=1\n")
+        self.assertTrue((fw / "escape").is_symlink())
+        self.assertTrue((fw / "elsewhere").is_symlink())
+
+    def test_odm_folders_are_taken_and_persist_is_not(self) -> None:
+        fw = self.tmp / "out"
+        order = lx.take_fw_dirs(self.trees, fw)
+        self.assertEqual(order, ["odm_firmware", "vendor_firmware", "vendor_firmware_mnt_image", "odm_etc_wifi"])
+        self.assertEqual((fw / "search-order.txt").read_text().split(), order)
+        self.assertEqual((fw / "odm_etc_wifi/peach/bdwlan.elf").read_bytes(), b"BDF")
+        self.assertEqual((fw / "odm_firmware/aw882xx_acf.bin").read_bytes(), b"AW")
+        self.assertFalse(any("persist" in p.name for p in fw.iterdir()))
+
+    def test_odm_is_unpacked_but_not_kept_as_an_image(self) -> None:
+        self.assertIn("odm", lx.WANTED)
+        self.assertNotIn("odm", lx.KEEP_IMAGES)
+
+
 class VendorInfoTests(unittest.TestCase):
     def test_props_and_vintf_hals(self) -> None:
         le = lx

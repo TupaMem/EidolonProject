@@ -117,7 +117,10 @@ case "$LINEAGE_FILE" in lineage-*-dodge-signed.zip) ;; *) die "No LineageOS file
 # The LineageOS build carries its own modem and bluetooth partitions, one
 # modem for every OnePlus 13 model; their files go into the root in RAM
 # (--modem-files). A folder from before that (no -m) is taken out again.
-STOCK="$WORK/lineage-${LINEAGE_FILE%.zip}-m"
+# -mo: the odm partition's firmware (Wi-Fi ini and board files) is taken too.
+STOCK="$WORK/lineage-${LINEAGE_FILE%.zip}-mo"
+[ -d "$WORK/lineage-${LINEAGE_FILE%.zip}-m" ] &&
+    say "$WORK/lineage-${LINEAGE_FILE%.zip}-m is from an older extract and no longer used; you can delete it"
 if [ ! -f "$STOCK/MANIFEST.txt" ]; then
     if [ ! -f "$WORK/lineage-zip/$LINEAGE_FILE" ]; then
         say "downloading $LINEAGE_FILE (about 3 GB) from LineageOS"

@@ -110,15 +110,31 @@ fakeroot -- bash -Eeuo pipefail -c '
         echo "[+] $part: $(grep -c . "$dst/modules.load") modules in load order"
     done
 
-    # Firmware, flat, as Android looks it up (/vendor/firmware first); the
-    # first copy of a name wins. The OTA (FIRMWARE_DIR) only fills gaps in
-    # /vendor/firmware, but its modem partition comes before LineageOS one.
+    # Firmware, flat, in the order the Android ueventd looks it up on this
+    # build (firmware/search-order.txt, from its own ueventd.rc files: e.g.
+    # /odm/firmware, /vendor/firmware, /odm/etc/wifi); the first copy of a
+    # name wins. The OTA (FIRMWARE_DIR) only fills gaps in /vendor/firmware,
+    # but its modem partition comes before LineageOS one. A folder from an
+    # older extract has no order file and gets the old fixed order.
     fw="$root/usr/lib/firmware"
     mkdir -p "$fw"
     o="${FIRMWARE_DIR:-/nonexistent}/firmware"
-    for src in "$STOCK_DIR/firmware/vendor_firmware" "$o/vendor_firmware" \
-        "$o/vendor_firmware_mnt_image" "$STOCK_DIR/firmware/vendor_firmware_mnt_image" \
-        "$o/vendor_bt_firmware"; do
+    defaults=("$STOCK_DIR/firmware/vendor_firmware" "$o/vendor_firmware"
+        "$o/vendor_firmware_mnt_image" "$STOCK_DIR/firmware/vendor_firmware_mnt_image"
+        "$o/vendor_bt_firmware")
+    srcs=()
+    if [ -f "$STOCK_DIR/firmware/search-order.txt" ]; then
+        while read -r n; do
+            case "$n" in ""|*[!A-Za-z0-9._-]*|.|..) continue ;; esac
+            if [ "$n" = vendor_firmware_mnt_image ]; then srcs+=("$o/$n"); fi
+            srcs+=("$STOCK_DIR/firmware/$n")
+            if [ "$n" = vendor_firmware ]; then srcs+=("$o/$n"); fi
+        done < "$STOCK_DIR/firmware/search-order.txt"
+    fi
+    for d in "${defaults[@]}"; do
+        case " ${srcs[*]-} " in *" $d "*) ;; *) srcs+=("$d") ;; esac
+    done
+    for src in "${srcs[@]}"; do
         [ -d "$src" ] || continue
         # mcopy -s ::/image/ may keep the folder: the files are then in image/.
         [ -d "$src/image" ] && src="$src/image"

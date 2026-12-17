@@ -104,6 +104,7 @@ compares the firmware hashes only. Details:
 | Android-side kernel (`boot.img` Image) | official LineageOS build for dodge | no |
 | First-stage modules (`vendor_boot` ramdisk) | the same LineageOS build, carried in the payload | no |
 | `vendor_dlkm`, `system_dlkm` modules, `/vendor/firmware` | the same LineageOS build, in the Arch root image | no |
+| `/odm/firmware`, `/odm/etc/wifi` (Wi-Fi ini, board files) and links in `/vendor/firmware` into odm | the same LineageOS build, in the Arch root image, in the order its own `ueventd.rc` files give | no |
 | Bootloader (ABL) and what it hands over at boot: device tree, kernel command line, bootconfig | the phone, at run time | **yes, read in RAM only** |
 | Low-level firmware partitions (modem, DSP, Wi-Fi/BT, TrustZone, bootloaders) | stay on the phone, untouched | not read at all in live mode |
 

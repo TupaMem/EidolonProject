@@ -63,7 +63,7 @@ OS_PARTITIONS = {
 VERSION_PARTITIONS = ("modem", "abl", "xbl", "xbl_config", "tz", "aop", "hyp", "dsp", "bluetooth", "devcfg")
 # Only Qualcomm's string: OEM_IMAGE_VERSION_STRING holds the build host's name.
 VERSION_RE = re.compile(rb"QC_IMAGE_VERSION_STRING=([\x21-\x7e]{3,96})")
-WANTED = ("boot", "init_boot", "vendor_boot", "dtbo", "vendor_dlkm", "system_dlkm", "vendor")
+WANTED = ("boot", "init_boot", "vendor_boot", "dtbo", "vendor_dlkm", "system_dlkm", "vendor", "odm")
 KEEP_IMAGES = ("boot", "init_boot", "vendor_boot", "dtbo")
 # --os-images: also what the full-OS installer writes from LineageOS, kept as
 # images (vendor, odm, vendor_dlkm and system_dlkm are kept too).
@@ -399,6 +399,83 @@ def copy_modules(tree: Path, dest: Path) -> int:
     return n
 
 
+# Where Android's ueventd looks for firmware: its own default list
+# (system/core/rootdir/ueventd.rc), then what the build's vendor and odm
+# ueventd.rc add, in that order. The first copy of a name wins.
+ANDROID_FW_DIRS = ("/etc/firmware/", "/odm/firmware/", "/vendor/firmware/", "/firmware/image/")
+# Folders this tool already fills under firmware/ for two of them.
+FW_KEPT = {"/vendor/firmware": "vendor_firmware", "/vendor/firmware_mnt/image": "vendor_firmware_mnt_image"}
+FW_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def ueventd_fw_dirs(trees: dict[str, Path]) -> list[str]:
+    """Firmware folders in the order ueventd searches them on this build."""
+    dirs = list(ANDROID_FW_DIRS)
+    for part in ("vendor", "odm"):
+        rc = trees[part] / "etc/ueventd.rc" if part in trees else None
+        if rc is None or not rc.is_file():
+            continue
+        for line in rc.read_text(errors="replace").splitlines():
+            words = line.split()
+            if words[:1] == ["firmware_directories"]:
+                dirs += words[1:]
+    seen: list[str] = []
+    for d in dirs:
+        d = "/" + d.strip("/")
+        if d not in seen:
+            seen.append(d)
+    return seen
+
+
+def tree_path(trees: dict[str, Path], target: str) -> Path | None:
+    """/odm/x/y -> the odm tree's x/y; None outside the unpacked partitions."""
+    parts = [p for p in target.split("/") if p]
+    if not parts or parts[0] not in trees or ".." in parts:
+        return None
+    return trees[parts[0]].joinpath(*parts[1:])
+
+
+def resolve_links(root: Path, trees: dict[str, Path]) -> int:
+    """Replace links that point into an unpacked partition (Android points
+    /vendor/firmware/wlan/WCNSS_qcom_cfg.ini at /odm/vendor/etc/wifi/...) or
+    to a file under root by a copy of that file. Others are left as they are."""
+    n = 0
+    for link in sorted(p for p in root.rglob("*") if p.is_symlink()):
+        target = os.readlink(link)
+        if target.startswith("/"):
+            src = tree_path(trees, target)
+        else:
+            src = Path(os.path.normpath(link.parent / target))
+            if not src.is_relative_to(root):
+                src = None
+        if src is None or src.is_symlink() or not src.is_file():
+            continue
+        link.unlink()
+        shutil.copy2(src, link)
+        n += 1
+    return n
+
+
+def take_fw_dirs(trees: dict[str, Path], fw: Path) -> list[str]:
+    """Copy the firmware folders that live in the unpacked partitions to
+    fw/<name> and write fw/search-order.txt with every folder in search order."""
+    fw.mkdir(parents=True, exist_ok=True)
+    order = []
+    for d in ueventd_fw_dirs(trees):
+        if d in FW_KEPT:
+            order.append(FW_KEPT[d])
+            continue
+        src = tree_path(trees, d)
+        name = d.strip("/").replace("/", "_")
+        if src is None or not src.is_dir() or not FW_NAME.fullmatch(name) or name in FW_KEPT.values():
+            continue
+        shutil.copytree(src, fw / name, symlinks=True)
+        resolve_links(fw / name, trees)
+        order.append(name)
+    (fw / "search-order.txt").write_text("\n".join(order) + "\n")
+    return order
+
+
 def ikconfig(image: bytes) -> str | None:
     """The kernel's own .config, when it was built with CONFIG_IKCONFIG."""
     import gzip
@@ -535,9 +612,17 @@ def run(zip_path: Path, out: Path, modem_files: bool, os_images: bool = False,
             (out / "vendor-hals.txt").write_text("\n".join(hals) + "\n")
             print(f"[+] vendor props: {', '.join(props) or 'none found'}")
             print(f"[+] vendor VINTF HALs: {len(hals)}")
-            if (Path(tmp) / "vendor/firmware").is_dir():
-                shutil.copytree(Path(tmp) / "vendor/firmware", out / "firmware/vendor_firmware", symlinks=True)
-                print("[+] vendor /firmware copied")
+        trees = {"vendor": Path(tmp) / "vendor"} if (Path(tmp) / "vendor").is_dir() else {}
+        if (images / "odm.img").exists():
+            unpack_fs(images / "odm.img", Path(tmp) / "odm")
+            trees["odm"] = Path(tmp) / "odm"
+        if "vendor" in trees and (trees["vendor"] / "firmware").is_dir():
+            shutil.copytree(trees["vendor"] / "firmware", out / "firmware/vendor_firmware", symlinks=True)
+            n = resolve_links(out / "firmware/vendor_firmware", trees)
+            print(f"[+] vendor /firmware copied ({n} links into vendor or odm taken as files)")
+        if trees:
+            order = take_fw_dirs(trees, out / "firmware")
+            print(f"[+] firmware search order (ueventd): {' '.join(order)}")
         if modem_files and (images / "modem.img").exists():
             if not shutil.which("mcopy"):
                 raise ExtractError("--modem-files needs mtools (mcopy)")
