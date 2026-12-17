@@ -756,5 +756,6 @@ it sets the DSI panel's 60 Hz mode on a dumb buffer with colour bars for
 | `scripts/live/make_live_rootfs.sh` | Arch root as erofs, with modules, firmware and your SSH key. |
 | `scripts/live/serve_live.sh` | Serves the root over the USB link only. |
 | `scripts/live/op13-live-arch.sh` | The Arch live boot in one command (PC side); `OP13_KERNEL=rebuilt` for the rebuilt kernel with systemd. |
+| `scripts/arch/op13-coproc.sh` | Runs on the phone early in a live boot: pd-mapper first, then ADSP, CDSP and SoCCP (never the modem), so the battery gauge finds the ADSP before it gives up at ~300 s. Untested as a whole. |
 | `scripts/arch/op13-setup.sh` | Runs on the phone (`op13-setup`): pacman keyring, cage + foot, the terminal on the screen, power key ignored. |
 | `ci/live/stage2/op13-load-dlkm` | Loads the dlkm modules with kmod, in dependency order, storage chains skipped. |
