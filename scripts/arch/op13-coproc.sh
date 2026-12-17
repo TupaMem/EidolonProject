@@ -87,10 +87,19 @@ for pat in '*adsp*' '*cdsp*' '*soccp*'; do
         case "$n" in *mss*|*modem*|*mpss*) continue ;; esac
         if [ "$(cat "$r/state")" = running ]; then
             say "$n already running"
-        elif echo start > "$r/state" 2>/dev/null; then
+            continue
+        fi
+        # The write can fail although the DSP comes up (build 39: ADSP
+        # reported "did not start" and was running), so the state decides.
+        err="$(echo start 2>&1 > "$r/state")" || true
+        i=0
+        while [ "$(cat "$r/state")" != running ] && [ "$i" -lt 20 ]; do
+            sleep 0.5; i=$((i + 1))
+        done
+        if [ "$(cat "$r/state")" = running ]; then
             say "$n started"
         else
-            say "$n did not start (firmware $(cat "$r/firmware" 2>/dev/null))"
+            say "$n did not start: state $(cat "$r/state"), ${err:-no error} (firmware $(cat "$r/firmware" 2>/dev/null))"
         fi
     done
 done
