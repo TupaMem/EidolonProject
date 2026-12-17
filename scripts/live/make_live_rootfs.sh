@@ -65,7 +65,9 @@ STOCK_DIR="$(cd "$STOCK_DIR" && pwd)"
 # vendor_dlkm), with the rebuilt kernel's modules in place of LineageOS's.
 MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
 MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
-export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR
+OP13_SETUP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)/op13-setup.sh"
+[ -f "$OP13_SETUP" ] || die "Missing $OP13_SETUP."
+export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP
 
 fakeroot -- bash -Eeuo pipefail -c '
     root="$STAGING/root"
@@ -135,6 +137,13 @@ MARK
     # (No single quotes in this block: it runs inside fakeroot bash -c.)
     grep -q "^DisableSandbox" "$root/etc/pacman.conf" 2>/dev/null ||
         sed -i "/^\\[options\\]/a DisableSandbox" "$root/etc/pacman.conf"
+    # op13-setup on the phone: keyring, cage + foot, the screen session.
+    install -D -m 0755 "$OP13_SETUP" "$root/usr/local/bin/op13-setup"
+    # A press of the power key crashed the phone, likely logind powering it off
+    # (2026-12-16). Ignored until the key blanks and wakes the screen.
+    mkdir -p "$root/etc/systemd/logind.conf.d"
+    printf "[Login]\nHandlePowerKey=ignore\nHandlePowerKeyLongPress=ignore\n" \
+        > "$root/etc/systemd/logind.conf.d/op13-power-key.conf"
     cat > "$root/etc/motd" <<MOTD
 OnePlus 13 live system: Arch Linux ARM on the LineageOS kernel, all in RAM.
 Nothing here is written to the phone. Reboot returns to Android.
@@ -143,7 +152,8 @@ for systemd; reboot and poweroff are live-mode wrappers). On the rebuilt
 kernel systemd does. The display comes on by itself once SSH is up
 (op13-display-on) and stays on with a black frame so touch works
 (op13-screen; evtest /dev/input/event7). For colour bars: systemctl stop
-op13-screen, then op13-drm-test. Manual step: op13-load-dlkm
+op13-screen, then op13-drm-test. Terminal on the screen: op13-setup (needs
+internet from the PC). Manual step: op13-load-dlkm
 vendor_dlkm (Wi-Fi, sound, GPU). op13-dmesg: dmesg -w without the lines that
 repeat for ever. With OP13_SMMU=hold: op13-camera-on.
 MOTD

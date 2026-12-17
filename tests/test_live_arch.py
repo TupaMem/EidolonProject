@@ -249,6 +249,28 @@ class RootfsQuotingTests(unittest.TestCase):
         self.assertIn("DisableSandbox", s[a:b])
 
 
+class OnDeviceSetupTests(unittest.TestCase):
+    """op13-setup runs on the phone: keyring, cage + foot, the screen session."""
+
+    def test_setup_script(self) -> None:
+        path = ROOT / "scripts/arch/op13-setup.sh"
+        subprocess.run(["bash", "-n", str(path)], check=True)
+        s = path.read_text()
+        order = ["pacman-key --init", "pacman-key --populate archlinuxarm",
+                 "pacman -Sy --needed --noconfirm archlinuxarm-keyring", "pacman -Syu --needed"]
+        self.assertEqual(sorted(order, key=s.index), order)
+        for want in ("LIBSEAT_BACKEND=noop", "WLR_RENDERER=pixman", "exec cage -- foot",
+                     "Conflicts=op13-screen.service", "HandlePowerKey=ignore", "pixelsize="):
+            self.assertIn(want, s)
+
+    def test_live_root_carries_it(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        self.assertIn('install -D -m 0755 "$OP13_SETUP" "$root/usr/local/bin/op13-setup"', s)
+        self.assertIn("HandlePowerKey=ignore", s)
+        arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        self.assertIn("scripts/arch/op13-setup.sh", arch[arch.index("RS_SHA="):])
+
+
 if __name__ == "__main__":
     unittest.main()
 

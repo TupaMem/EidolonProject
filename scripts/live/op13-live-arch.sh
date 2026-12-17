@@ -186,7 +186,7 @@ esac
 
 # --- Arch root and boot image ---------------------------------------------------
 # The root is built again when make_live_rootfs.sh changes (its hash is in the name).
-RS_SHA="$(sha256sum "$REPO/scripts/live/make_live_rootfs.sh" | cut -c1-8)"
+RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-setup.sh" | sha256sum | cut -c1-8)"
 ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG.erofs"
 if [ ! -f "$ROOT" ]; then
     say "building the Arch root (fakeroot, no sudo)"
