@@ -674,6 +674,12 @@ Build 32 binds it the way Android does, before anything that does DMA:
   the order of build 30 (the camera block waits for `op13-camera-on`, which
   then cannot pull the SMMU in). The USB serial number ends in `-hold`.
 - **`op13-dmesg`:** `dmesg -w` without the charger driver's retry lines.
+- **`OP13_EFS=1`** on the PC script (2026-12-17, untested): the boot carries
+  the first-stage UFS modules into the root, unloaded, so that
+  `op13-modem-start` can read the modem EFS read-only. Without it no storage
+  driver reaches the root at all. The USB serial number ends in `-efs`.
+- **Modem:** never starts by itself. `op13-modem-start` over SSH shows the
+  EFS copies and their hashes, then asks before it starts remoteproc2.
 Twenty-fourth result (2026-12-16, build 32): the apps SMMU bound 1 s after
 the camera CRM/RSC, USB and SSH came up, and `op13-load-dlkm vendor_dlkm`
 loaded 56 more modules with no reset. Nothing is left in
@@ -756,6 +762,8 @@ it sets the DSI panel's 60 Hz mode on a dumb buffer with colour bars for
 | `scripts/live/make_live_rootfs.sh` | Arch root as erofs, with modules, firmware and your SSH key. |
 | `scripts/live/serve_live.sh` | Serves the root over the USB link only. |
 | `scripts/live/op13-live-arch.sh` | The Arch live boot in one command (PC side); `OP13_KERNEL=rebuilt` for the rebuilt kernel with systemd. |
-| `scripts/arch/op13-coproc.sh` | Runs on the phone early in a live boot: pd-mapper first, then ADSP, CDSP and SoCCP (never the modem), so the battery gauge finds the ADSP before it gives up at ~300 s. Untested as a whole. |
+| `scripts/arch/op13-coproc.sh` | Runs on the phone at every live boot (systemd unit or busybox inittab): loads vendor_dlkm, then one PD mapper (the rebuilt kernel's own, which knows `qcom,sun`, or the userspace `pd-mapper` with `OP13_PDM=user`), starts ADSP, CDSP and SoCCP (never the modem) so the battery gauge finds the ADSP before it gives up at ~300 s, and loads msm_kgsl. Its lines are in dmesg as `op13-coproc:`. Untested as a whole. |
+| `scripts/arch/op13-modem-start.sh` | `op13-modem-start [DIR]` by hand over SSH. With `OP13_EFS=1` on the PC script it loads the UFS driver, makes every disk read-only, copies modemst1/2, fsc, fsg and the OnePlus NV partitions twice into RAM (`/run/efs`) and checks both copies match; with DIR it takes the files from there (modem_fs1, modem_fs2, modem_fsc, modem_fsg, oem_stanvbk, oem_dycnvbk). It prints sizes and hashes, starts `rmtfs -r` on the RAM copies (never `-P` or `-s`), asks for `yes`, then starts the modem and, once DMS answers, Wi-Fi. Nothing is written to the phone. Untested on a phone. |
+| `ci/live/build_qcom_tools.sh` | Builds qrtr, pd-mapper, rmtfs and tqftpserv from pinned linux-msm tags (`ci/live/qcom-tools.env`) on an arm64 runner; the live-lineage run ships them as `op13-qcom-tools.tar.gz`, which the PC script puts in the root under /usr/local. |
 | `scripts/arch/op13-setup.sh` | Runs on the phone (`op13-setup`): pacman keyring, cage + foot, the terminal on the screen, power key ignored. |
 | `ci/live/stage2/op13-load-dlkm` | Loads the dlkm modules with kmod, in dependency order, storage chains skipped. |

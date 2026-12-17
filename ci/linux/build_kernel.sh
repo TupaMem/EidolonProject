@@ -74,6 +74,24 @@ fetch_pinned "$LINEAGE/android_kernel_oneplus_sm8750-devicetrees.git" "$DEVICE_T
 fetch_pinned "$LINEAGE/android_device_oneplus_sm8750-common.git" "$DEVICE_COMMON_COMMIT" "$DEVICE/sm8750-common"
 fetch_pinned "$LINEAGE/android_device_oneplus_dodge.git" "$DEVICE_DODGE_COMMIT" "$DEVICE/dodge"
 
+# The in-kernel PD mapper (the service locator the DSPs ask for their
+# protection domains) knows sm8550 and sm8650 but not this SoC, so it logs
+# "PDM: no support for the platform" and serves nothing; the battery, audio
+# and sensor domains of the ADSP then never come up. The phone's root node
+# is compatible with "qcom,sun" (sm8750-devicetrees qcom/sun.dtsi), and
+# upstream Linux maps sm8750 to the sm8550 domain table, so this adds that
+# line for sun, sunp and sm8750. Checked below, so a moved file fails the build.
+PDM="$SRC/drivers/soc/qcom/qcom_pd_mapper.c"
+grep -q '{ .compatible = "qcom,sm8650", .data = sm8550_domains, },' "$PDM" ||
+    { echo "[!] qcom_pd_mapper.c has no sm8650 line to add sun after" >&2; exit 1; }
+sed -i '/{ .compatible = "qcom,sm8650", .data = sm8550_domains, },/a\
+\t{ .compatible = "qcom,sm8750", .data = sm8550_domains, },\
+\t{ .compatible = "qcom,sun", .data = sm8550_domains, },\
+\t{ .compatible = "qcom,sunp", .data = sm8550_domains, },' "$PDM"
+[ "$(grep -c 'compatible = "qcom,\(sm8750\|sun\|sunp\)", .data = sm8550_domains' "$PDM")" = 3 ] ||
+    { echo "[!] qcom_pd_mapper.c patch did not apply" >&2; exit 1; }
+echo "[*] qcom_pd_mapper: sm8750/sun/sunp use the sm8550 domain table"
+
 BOARD=("$DEVICE/sm8750-common/BoardConfigCommon.mk" "$DEVICE/dodge/BoardConfig.mk")
 mapfile -t CONFIGS < <(python3 "$VARS" TARGET_KERNEL_CONFIG "${BOARD[@]}")
 mapfile -t EXT_MODULES < <(python3 "$VARS" TARGET_KERNEL_EXT_MODULES "${BOARD[@]}")
@@ -183,6 +201,7 @@ artifact_type=LineageOS 24.0 dodge kernel rebuilt for Arch (systemd) and Halium,
 lineage_build=$LINEAGE_BUILD_FILE
 kernel_source=$KERNEL_URL
 kernel_commit=$KERNEL_COMMIT
+kernel_patches=qcom_pd_mapper sun/sm8750 match (build_kernel.sh)
 kernel_modules_commit=$KERNEL_MODULES_COMMIT
 device_tree_commit=$DEVICE_TREE_COMMIT
 device_common_commit=$DEVICE_COMMON_COMMIT

@@ -1,63 +1,108 @@
 #!/bin/sh
-# Runs on the phone as root, early in a live boot: starts the audio DSP
-# (ADSP), the compute DSP (CDSP) and the power coprocessor (SoCCP), with
-# pd-mapper started first.
+# Starts the phone's DSPs in a live boot, as root on the phone. The live
+# root runs it by itself right after boot (op13-coproc.service, or busybox
+# init's "once"); by hand it is safe to run again:
+#   op13-coproc
+#
+# 1. vendor_dlkm modules (op13-load-dlkm), which create the remoteprocs,
+#    Wi-Fi (cnss2, qca_cld3) and the GPU driver.
+# 2. The PD mapper, the service the DSPs ask for their protection domains.
+#    The rebuilt kernel's own one (qcom_pd_mapper with the sun line) serves
+#    as soon as the first DSP starts; on any other kernel pd-mapper from
+#    /usr/local/bin starts first and reads the .jsn maps from the firmware.
+#    OP13_PDM=user takes pd-mapper on the rebuilt kernel too.
+# 3. ADSP, CDSP and SoCCP. Never the modem: that is op13-modem-start.
+# 4. The GPU (msm_kgsl).
 #
 # Why early: the OPLUS charger driver looks for its battery gauge on the ADSP
-# for about 300 s after boot and then gives up for good (no battery in
-# /sys/class/power_supply). Why pd-mapper first: without it the ADSP never
-# learns its protection domains (audio_pd, sensor_pd, charger_pd stay down).
-#
-# The modem is never started: its rmtfs would read the phone's partitions.
-#
-# pd-mapper and libqrtr are not in the live root yet. Build them on the phone
-# once (linux-msm/qrtr and linux-msm/pd-mapper), copy pd-mapper and
-# libqrtr.so* to a folder (default /root/pdm), and run this so that an SSH
-# drop (the USB gadget reconnects when the ADSP starts) does not stop it:
-#   nohup sh op13-coproc.sh [PDM_DIR] > /tmp/op13-coproc.log 2>&1 &
+# for about 300 s after boot and then gives up until the next boot.
+# The ADSP start makes the USB gadget reconnect once; the PC side puts its
+# address back (op13-live-arch.sh, op13-ssh.sh).
 set -u
-PDM_DIR="${1:-/root/pdm}"
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/bin
+RUN=/run/op13-live
 FW=/usr/lib/firmware
+BIN=/usr/local/bin
+mkdir -p "$RUN"
+rm -f "$RUN/coproc.done"
+say() { echo "op13-coproc: $*"; echo "op13-coproc: $*" > /dev/kmsg 2>/dev/null; }
 
 up="$(cut -d. -f1 /proc/uptime)"
-echo "uptime ${up}s"
-[ "$up" -lt 280 ] || echo "warning: past ~300 s the battery gauge has already given up"
+say "uptime ${up}s"
+[ "$up" -lt 280 ] || say "past 280 s: the battery gauge has likely given up already (no battery until the next boot)"
 
-# Firmware from the LineageOS modem partition may sit in image/.
+# 1. vendor_dlkm, once per boot.
+if [ ! -e "$RUN/vendor_dlkm.done" ] && command -v op13-load-dlkm >/dev/null; then
+    op13-load-dlkm vendor_dlkm > "$RUN/vendor_dlkm.log" 2>&1
+    grep -v '^op13-load-dlkm: + ' "$RUN/vendor_dlkm.log"
+    touch "$RUN/vendor_dlkm.done"
+fi
+
+# Roots from before the firmware was flattened keep the maps in image/.
 if [ -d "$FW/image" ]; then
-    echo "$FW/image" > /sys/module/firmware_class/parameters/path
-    # pd-mapper looks for the .jsn maps next to each remoteproc's firmware
-    # name under /lib/firmware, not in the firmware_class path.
     for j in "$FW"/image/*.jsn; do
-        [ -e "$j" ] && ln -sf "image/${j##*/}" "$FW/${j##*/}"
+        [ -e "$j" ] || continue
+        [ -e "$FW/${j##*/}" ] || ln -s "image/${j##*/}" "$FW/${j##*/}"
     done
 fi
 
-if [ -x "$PDM_DIR/pd-mapper" ]; then
-    if ls "$PDM_DIR"/libqrtr.so* >/dev/null 2>&1; then
-        LD_LIBRARY_PATH="$PDM_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-        export LD_LIBRARY_PATH
+rproc_by_name() {
+    for r in /sys/class/remoteproc/remoteproc*; do
+        [ -r "$r/name" ] || continue
+        case "$(cat "$r/name")" in $1) echo "$r" ;; esac
+    done
+}
+i=0
+while [ -z "$(rproc_by_name '*adsp*')" ] && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
+[ -n "$(rproc_by_name '*adsp*')" ] || say "no ADSP remoteproc after 30 s"
+
+# 2. PD mapper. Stage 2 writes "sun" here when the kernel's qcom_pd_mapper
+# carries the sun line.
+patched=""
+[ "$(cat /usr/lib/op13-live/pdm-kernel 2>/dev/null)" = sun ] && patched=1
+pdm=user
+[ -n "$patched" ] && pdm=kernel
+[ "${OP13_PDM:-}" = user ] && pdm=user
+if [ "$pdm" = kernel ]; then
+    say "PD mapper: the kernel's (qcom_pd_mapper)"
+elif pidof pd-mapper >/dev/null; then
+    say "PD mapper: pd-mapper already running"
+elif [ -x "$BIN/pd-mapper" ]; then
+    # Two locators would both answer the DSPs: the kernel's goes first.
+    if [ -n "$patched" ] && [ -d /sys/module/qcom_pd_mapper ]; then
+        rmmod qcom_pd_mapper 2>/dev/null || say "qcom_pd_mapper could not be unloaded"
     fi
-    if pidof pd-mapper >/dev/null 2>&1; then
-        echo "pd-mapper already running"
-    else
-        nohup "$PDM_DIR/pd-mapper" > /tmp/pd-mapper.log 2>&1 &
-        sleep 2
-        pidof pd-mapper >/dev/null 2>&1 && echo "pd-mapper started" ||
-            { echo "pd-mapper exited:"; grep -v DEPRECATED /tmp/pd-mapper.log; }
-    fi
+    setsid "$BIN/pd-mapper" > "$RUN/pd-mapper.log" 2>&1 < /dev/null &
+    sleep 1
+    if pidof pd-mapper >/dev/null; then say "PD mapper: pd-mapper started"
+    else say "pd-mapper stopped at once, see $RUN/pd-mapper.log"; fi
 else
-    echo "no $PDM_DIR/pd-mapper: the DSPs start, but their domains stay down"
+    say "no PD mapper: $BIN/pd-mapper is missing (root built without the qcom tools)"
 fi
 
-for r in /sys/class/remoteproc/remoteproc*; do
-    n="$(cat "$r/name")"
-    case "$n" in
-        *adsp*|*cdsp*|*soccp*)
-            [ "$(cat "$r/state")" = running ] || echo start > "$r/state"
-            echo "$n: $(cat "$r/state")" ;;
-    esac
+# 3. DSPs, never the modem.
+for pat in '*adsp*' '*cdsp*' '*soccp*'; do
+    for r in $(rproc_by_name "$pat"); do
+        n="$(cat "$r/name")"
+        case "$n" in *mss*|*modem*|*mpss*) continue ;; esac
+        if [ "$(cat "$r/state")" = running ]; then
+            say "$n already running"
+        elif echo start > "$r/state" 2>/dev/null; then
+            say "$n started"
+        else
+            say "$n did not start (firmware $(cat "$r/firmware" 2>/dev/null))"
+        fi
+    done
 done
 
-sleep 20
-echo "power_supply: $(ls /sys/class/power_supply | tr '\n' ' ')"
+# 4. GPU.
+if [ ! -d /sys/module/msm_kgsl ]; then
+    modprobe msm_kgsl 2>/dev/null || say "msm_kgsl did not load"
+fi
+[ -e /dev/kgsl-3d0 ] && say "GPU: /dev/kgsl-3d0"
+
+sleep 15
+say "power supplies: $(ls /sys/class/power_supply 2>/dev/null | tr '\n' ' ')"
+[ -d /sys/class/power_supply/battery ] &&
+    say "battery: $(cat /sys/class/power_supply/battery/capacity 2>/dev/null)%"
+touch "$RUN/coproc.done"

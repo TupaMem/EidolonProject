@@ -159,6 +159,13 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('for m in /sys/bus/platform/devices/*.ssusb/mode; do', s2)
         self.assertIn('echo peripheral > "$m"', s2)
 
+    def test_efs_goes_into_meta_only_when_asked(self) -> None:
+        self.assertNotIn(b"EFS=", patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r"))
+        self.assertIn(b"EFS=1\n", patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", efs=True))
+        s2 = (LIVE / "stage2/init").read_text()
+        self.assertIn('EFS) [ "$v" = 1 ] && EFS=1', s2)
+        self.assertIn('[ "$EFS" = 1 ] && copy_efs_modules', s2)
+
     def test_usb_fail_goes_into_meta(self) -> None:
         meta = patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True)
         self.assertIn(b"USB_FAIL=signal\n", meta)

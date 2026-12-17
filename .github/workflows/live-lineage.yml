@@ -21,8 +21,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  qcom-tools:
+    name: qrtr, pd-mapper, rmtfs, tqftpserv for the Arch root (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential meson ninja-build pkg-config patchelf \
+            libudev-dev liblzma-dev libzstd-dev
+
+      - name: Build from pinned linux-msm commits
+        run: bash ci/live/build_qcom_tools.sh
+        env:
+          TOOLS_WORKSPACE: ${{ runner.temp }}/qcom-tools
+          ARTIFACT_DIR: ${{ runner.temp }}/qcom-tools-out
+
+      - name: Hand over to the live job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: op13-qcom-tools-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qcom-tools-out/op13-qcom-tools.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   live:
     name: LineageOS parts + live template + QEMU chain test (host only)
+    needs: qcom-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -77,6 +109,12 @@ jobs:
           KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
           ARTIFACT_DIR: ${{ runner.temp }}/op13-live-artifacts
 
+      - name: Take the qcom tools from the arm64 job
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: op13-qcom-tools-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qcom-tools
+
       - name: Put the LineageOS kernel and modules into the template (shell-only image)
         run: |
           set -euo pipefail
@@ -93,6 +131,7 @@ jobs:
               --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
               --shell-only --probe "$probe" -o "$O/op13-live-probe-$probe.img"
           done
+          cp "$RUNNER_TEMP/qcom-tools/op13-qcom-tools.tar.gz" "$O/"
           cp "$A/op13-live-template.img" "$L/firmware-reference.txt" "$L/super-layout.txt" "$L/kernel.config" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
           source "$RUNNER_TEMP/lineage-zip/lineage-build.env"
           {

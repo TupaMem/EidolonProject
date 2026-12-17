@@ -206,3 +206,12 @@ class CompareModulesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PdMapperPatchTests(unittest.TestCase):
+    def test_build_kernel_adds_sun_to_the_pd_mapper(self):
+        s = (LINUX_CI / "build_kernel.sh").read_text()
+        self.assertIn("qcom_pd_mapper.c", s)
+        for c in ("qcom,sm8750", "qcom,sun", "qcom,sunp"):
+            self.assertIn(f'.compatible = "{c}", .data = sm8550_domains', s)
+        self.assertIn("CONFIG_SECURITY_LANDLOCK=y", FRAGMENT.read_text())

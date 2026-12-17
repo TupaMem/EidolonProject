@@ -281,7 +281,7 @@ class FirmwareSourceTests(unittest.TestCase):
         self.assertIn('lineage_extract.py" --modem-files "$WORK/lineage-zip/$LINEAGE_FILE"', arch)
         self.assertIn('lineage_extract.py" --modem-files "$OP13_FIRMWARE_ZIP"', arch)
         self.assertIn('FIRMWARE_DIR="$FW"', arch)
-        self.assertIn("$KTAG$FWTAG.erofs", arch)
+        self.assertIn("$KTAG$FWTAG$QTAG.erofs", arch)
         ext = (ROOT / "scripts/lineage/lineage_extract.py").read_text()
         self.assertIn('firmware/vendor_bt_firmware', ext)
 
@@ -451,9 +451,15 @@ class SystemdHandOverTests(unittest.TestCase):
             for n in ("ufs_qcom.ko", "msm_drm.ko", "sdhci-msm.ko"):
                 (mods / n).write_bytes(b"")
             body = init[a:b].replace("/newroot", str(nr)).replace("find /lib/modules", f"find {lib}")
-            script = 'is_blocked() { case "$1" in *ufs*|*rpmb*|*sdhci*|*mmc*) return 0;; esac; return 1; }\n'
+            script = 'is_blocked() { case "$1" in *ufs*|*rpmb*|*sdhci*|*mmc*) return 0;; esac; return 1; }\nEFS=1\n'
+            (nr / "usr/local/bin").mkdir(parents=True)
+            coproc = nr / "usr/local/bin/op13-coproc"
+            coproc.write_text("#!/bin/sh\n"); coproc.chmod(0o755)
             subprocess.run(["sh", "-uc", script + body + "prepare_systemd\n"], check=True)
             u = nr / "etc/systemd/system"
+            self.assertIn("ExecStart=/usr/local/bin/op13-coproc", (u / "op13-coproc.service").read_text())
+            self.assertTrue((u / "multi-user.target.wants/op13-coproc.service").is_symlink())
+            self.assertIn("blockdev --setro", (nr / "etc/udev/rules.d/00-op13-efs-readonly.rules").read_text())
             self.assertIn("ExecStart=/usr/lib/op13-live/sshd-run", (u / "op13-live-sshd.service").read_text())
             self.assertTrue((u / "multi-user.target.wants/op13-live-sshd.service").is_symlink())
             self.assertIn("--autologin root", (u / "serial-getty@ttyGS0.service.d/op13-live.conf").read_text())
@@ -479,3 +485,20 @@ class SystemdHandOverTests(unittest.TestCase):
         self.assertIn('(cd "$KDIR" && sha256sum --quiet -c SHA256SUMS)', s)
         self.assertIn("op13-reboot bootloader", s)
         self.assertNotIn("fastboot flash", s)
+
+
+class CoprocTests(unittest.TestCase):
+    def test_coproc_never_starts_the_modem(self):
+        s = (ROOT / "scripts/arch/op13-coproc.sh").read_text()
+        self.assertIn("*mss*|*modem*|*mpss*", s)
+        self.assertNotIn("rmtfs", s)
+
+    def test_modem_start_reads_partitions_read_only_and_asks(self):
+        s = (ROOT / "scripts/arch/op13-modem-start.sh").read_text()
+        self.assertIn("blockdev --setro", s)
+        self.assertIn("Type yes", s)
+        run = [l for l in s.splitlines() if "rmtfs\" -r" in l and not l.lstrip().startswith("#")]
+        self.assertEqual(len(run), 1)
+        self.assertNotIn(" -P", run[0])
+        self.assertNotIn(" -s", run[0])
+        self.assertNotRegex(s, r"\bof=/dev/")

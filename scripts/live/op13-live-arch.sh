@@ -210,13 +210,22 @@ esac
 
 # --- Arch root and boot image ---------------------------------------------------
 # The root is built again when make_live_rootfs.sh changes (its hash is in the name).
-RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-setup.sh" | sha256sum | cut -c1-8)"
-ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG$FWTAG.erofs"
+RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-setup.sh" \
+    "$REPO/scripts/arch/op13-coproc.sh" "$REPO/scripts/arch/op13-modem-start.sh" | sha256sum | cut -c1-8)"
+# qrtr, pd-mapper, rmtfs, tqftpserv: built by the same live-lineage run.
+QCOM_TOOLS=""; QTAG=""
+if [ -f "$LIVE/op13-qcom-tools.tar.gz" ]; then
+    QCOM_TOOLS="$LIVE/op13-qcom-tools.tar.gz"
+    QTAG="-q$(sha256sum "$QCOM_TOOLS" | cut -c1-8)"
+else
+    say "this live run has no qcom tools (older build): no pd-mapper or rmtfs on the phone"
+fi
+ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG$FWTAG$QTAG.erofs"
 if [ ! -f "$ROOT" ]; then
     say "building the Arch root (fakeroot, no sudo)"
     rm -f -- "$ROOT.part"
     ARCH_TARBALL="$TARBALL" ARCH_TARBALL_SHA256="$ARCH_SHA" STOCK_DIR="$STOCK" MODULES_DIR="$MODS" FIRMWARE_DIR="$FW" \
-        SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
+        QCOM_TOOLS="$QCOM_TOOLS" SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
     mv -- "$ROOT.part" "$ROOT"
 fi
 ROOT_SHA="$(sha256sum "$ROOT" | cut -d' ' -f1)"
@@ -243,8 +252,17 @@ rm -f -- "$IMG"
 # binding it first (the default) stops the phone before USB comes up.
 SMMU_MODE="${OP13_SMMU:-early}"
 case "$SMMU_MODE" in early|hold) ;; *) die "OP13_SMMU must be early or hold." ;; esac
+# OP13_EFS=1: op13-modem-start may read the modem's EFS partitions from this
+# phone (UFS driver by hand, every disk read-only, copies in RAM). Without it
+# the boot carries no storage driver at all, as before.
+EFS_ARGS=()
+case "${OP13_EFS:-0}" in
+    1) EFS_ARGS=(--efs); say "EFS mode: op13-modem-start can read the modem EFS read-only" ;;
+    0) ;;
+    *) die "OP13_EFS must be 0 or 1." ;;
+esac
 python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-live-template.img" \
-    "${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT" --smmu "$SMMU_MODE" \
+    "${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT" --smmu "$SMMU_MODE" "${EFS_ARGS[@]}" \
     --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
 say "boot image $IMG (root $ROOT_SHA)"
 
@@ -282,6 +300,7 @@ live_iface() {
 # image and its SSH answers, there is nothing to boot.
 WANT_TAG="op13-live-$RUN_ID-${ROOT_SHA:0:12}"
 [ "$SMMU_MODE" = hold ] && WANT_TAG="$WANT_TAG-hold"
+[ "${OP13_EFS:-0}" = 1 ] && WANT_TAG="$WANT_TAG-efs"
 live_serial() {
     local d
     for d in /sys/bus/usb/devices/*; do
@@ -457,6 +476,30 @@ while :; do
     sleep 2
 done
 say "the live system is up; everything you change stays in RAM"
+# The phone starts its DSPs by itself now (op13-coproc); the ADSP start makes
+# the USB gadget reconnect once, and the adapter comes back without this PC's
+# address. Wait for op13-coproc, putting the address back when it goes.
+keep_addr() {
+    local i
+    i="$(live_iface)" || return 0
+    iface="$i"
+    ip -4 -o addr show dev "$iface" | grep -q " $PC_ADDR/" && return 0
+    say "$iface came back without $PC_ADDR (the ADSP start); adding it again"
+    sudo ip addr add "$PC_ADDR/24" dev "$iface" && sudo ip link set "$iface" up
+}
+cstart="$(date +%s)"; said=0
+while [ $(( $(date +%s) - cstart )) -lt 240 ]; do
+    keep_addr
+    # shellcheck disable=SC2086
+    if ssh $SSH_OPTS -o ConnectTimeout=5 "root@$PHONE_ADDR" '[ -e /run/op13-live/coproc.done ] || ! [ -x /usr/local/bin/op13-coproc ]' 2>/dev/null; then
+        break
+    fi
+    [ "$said" = 1 ] || { say "waiting for the DSPs to start (op13-coproc, up to 4 min)"; said=1; }
+    sleep 5
+done
+keep_addr
+# shellcheck disable=SC2086
+ssh $SSH_OPTS -o ConnectTimeout=5 "root@$PHONE_ADDR" 'dmesg | grep -o "op13-coproc: .*" | tail -n 12' 2>/dev/null || true
 say "another window: bash scripts/live/op13-ssh.sh (plain ssh warns that the host key changed)"
 share_internet
 # shellcheck disable=SC2086

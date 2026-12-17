@@ -148,6 +148,9 @@ INIT=busybox
 # early: bind the apps SMMU before USB (smmu_first); hold: keep it unbound,
 # the order of build 30, where it was never bound and nothing reset.
 SMMU=early
+# EFS=1 (OP13_EFS=1 on the PC): the UFS driver goes into the Arch root for
+# op13-modem-start, which loads it by hand, read-only. It never loads at boot.
+EFS=0
 if [ -r /op13/meta.env ]; then
     while IFS='=' read -r k v; do
         case "$k" in
@@ -158,6 +161,7 @@ if [ -r /op13/meta.env ]; then
             USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v" ;; esac ;;
             INIT) case "$v" in systemd) INIT=systemd ;; esac ;;
             SMMU) case "$v" in hold) SMMU=hold ;; esac ;;
+            EFS) [ "$v" = 1 ] && EFS=1 ;;
         esac
     done < /op13/meta.env
 fi
@@ -170,6 +174,7 @@ fi
 BUILD_ID="$(tr -cd '0-9a-z' < /op13/build.id 2>/dev/null)"
 LIVE_TAG="op13-live-${BUILD_ID:-unknown}-$(echo "${ROOT_SHA256:-none}" | cut -c1-12)"
 [ "$SMMU" = hold ] && LIVE_TAG="$LIVE_TAG-hold"
+[ "$EFS" = 1 ] && LIVE_TAG="$LIVE_TAG-efs"
 echo "$LIVE_TAG" > /run/op13-live.id
 
 stop_here() {
@@ -381,6 +386,38 @@ GOV
     chmod 0755 "$1"
 }
 
+# Whether the kernel's PD mapper knows this SoC: the rebuilt kernel's
+# qcom_pd_mapper carries a "qcom,sun" match (ci/linux/build_kernel.sh), the
+# LineageOS one does not. op13-coproc reads the answer and starts pd-mapper
+# only when it is not "sun".
+write_pdm_flag() {
+    for f in /lib/modules/qcom_pd_mapper.ko $(find "$M" -name qcom_pd_mapper.ko 2>/dev/null); do
+        [ -f "$f" ] || continue
+        if grep -q 'qcom,sunp' "$f"; then echo sun > "$1"; else echo none > "$1"; fi
+        return 0
+    done
+    echo none > "$1"
+}
+
+# EFS mode: the first-stage UFS modules (never loaded here) are copied into
+# the Arch root with their load order, for op13-modem-start. RPMB, SD/MMC
+# and OPLUS's own UFS add-ons stay out.
+copy_efs_modules() {
+    d=/newroot/usr/lib/op13-live/efs
+    mkdir -p "$d"; : > "$d/modules.load"
+    for list in modules.load modules.load.recovery; do
+        [ -r "/lib/modules/$list" ] || continue
+        while read -r m; do
+            m="${m##*/}"; m="${m%.ko}"
+            case "$m" in *rpmb*|*sdhci*|*mmc*|*oplus*) continue ;; *ufs*) ;; *) continue ;; esac
+            [ -f "/lib/modules/$m.ko" ] || continue
+            grep -qx "$m" "$d/modules.load" && continue
+            cp "/lib/modules/$m.ko" "$d/" && echo "$m" >> "$d/modules.load"
+        done < "/lib/modules/$list"
+    done
+    log "EFS mode: $(grep -c . "$d/modules.load") UFS modules ready for op13-modem-start (not loaded)"
+}
+
 # systemd as PID 1 of the Arch root (INIT=systemd, rebuilt kernel only).
 # Written into the RAM overlay at boot, so the same root image serves both
 # modes. sshd as before (USB address only, keys only), a root shell on the
@@ -453,6 +490,30 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
     ln -sf ../op13-screen.service "$u/multi-user.target.wants/op13-screen.service"
+    # The DSPs as early as possible (the battery gauge gives up ~300 s after
+    # boot): vendor_dlkm, PD mapper, ADSP/CDSP/SoCCP, GPU. Never the modem.
+    if [ -x /newroot/usr/local/bin/op13-coproc ]; then
+        cat > "$u/op13-coproc.service" <<'UNIT'
+[Unit]
+Description=DSPs, PD mapper and GPU, early (op13 live boot; never the modem)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+KillMode=process
+ExecStart=/usr/local/bin/op13-coproc
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+        ln -sf ../op13-coproc.service "$u/multi-user.target.wants/op13-coproc.service"
+    fi
+    # EFS mode: any disk that shows up is read-only before udev's other rules.
+    if [ "$EFS" = 1 ]; then
+        mkdir -p /newroot/etc/udev/rules.d
+        echo 'SUBSYSTEM=="block", KERNEL=="sd*", RUN+="/usr/bin/blockdev --setro /dev/%k"' \
+            > /newroot/etc/udev/rules.d/00-op13-efs-readonly.rules
+    fi
     cat > "$u/serial-getty@ttyGS0.service.d/op13-live.conf" <<'UNIT'
 [Service]
 ExecStart=
@@ -886,6 +947,8 @@ if [ "$STAY" = 0 ]; then
     [ -w /sys/class/firmware/timeout ] && echo 1 > /sys/class/firmware/timeout
     M=/newroot/usr/lib/op13-live/modules
     load_dlkm
+    write_pdm_flag /newroot/usr/lib/op13-live/pdm-kernel
+    [ "$EFS" = 1 ] && copy_efs_modules
     # So that the logs can be read over SSH (the Arch root has its own /run).
     mkdir -p /newroot/run/op13-live
     cp /run/op13-*.log /run/op13-*.err* /run/op13-live.id /newroot/run/op13-live/ 2>/dev/null
@@ -916,6 +979,8 @@ fi
             echo "::once:/bin/busybox chroot /newroot /usr/lib/op13-live/governor"
         [ -x /newroot/usr/local/bin/op13-display-on ] &&
             echo "::once:/bin/busybox chroot /newroot /bin/sh -c \"/usr/local/bin/op13-display-on; exec /usr/local/bin/op13-drm-test hold\""
+        [ -x /newroot/usr/local/bin/op13-coproc ] &&
+            echo "::once:/bin/busybox chroot /newroot /usr/local/bin/op13-coproc"
     fi
     echo "::shutdown:/bin/sync"
 } > /etc/inittab
