@@ -103,7 +103,7 @@ jobs:
           KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
           ARTIFACT_DIR: ${{ runner.temp }}/op13-live-artifacts
 
-      - name: QEMU chain test (stage 1, kexec, stage 2, root in RAM)
+      - name: QEMU chain test (stage 1, kexec, stage 2; direct boot; root in RAM)
         run: bash ci/live/qemu_smoke.sh
         env:
           KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
