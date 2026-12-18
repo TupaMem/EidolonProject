@@ -214,7 +214,7 @@ class SmmuOrderTests(unittest.TestCase):
 
     def test_smmu_before_usb(self) -> None:
         init = INIT.read_text()
-        call = init.index("\n    smmu_first\n")
+        call = init.index("\n    if smmu_first; then\n")
         self.assertLess(init.index("\nis_bound() {"), call)
         self.assertLess(init.index('probe_restart "first-stage modules loaded"'), call)
         self.assertLess(call, init.index("\nreprobe_usb_chain\n"))
@@ -324,6 +324,17 @@ class MicroSystemTests(unittest.TestCase):
         init = (ROOT / "ci/live/stage2/init").read_text()
         self.assertIn("ln -s /proc/self/fd /dev/fd", init)
         self.assertIn("    write_release /newroot/etc/op13-release\n    clock_floor\n    guard_block_devices", init)
+
+    def test_touch_controller_rebound_after_gpi_dma(self) -> None:
+        # 2026-12-18: touch probed on spi0 before GPI DMA bound and failed
+        # for good ("Failed to get tx DMA ch 0"); stage 2 rebinds the
+        # controller in the background once GPI DMA is up.
+        init = (ROOT / "ci/live/stage2/init").read_text()
+        self.assertIn("TOUCH_SPI=a90000.spi", init)
+        self.assertIn("    if smmu_first; then\n        has_flag op13.no_touch_fix || touch_watch &\n    fi", init)
+        w = init[init.index("touch_watch() {"):]
+        self.assertLess(w.index("gpi_bound"), w.index('/unbind"'))
+        self.assertLess(w.index('/unbind"'), w.index('/bind"'))
 
     def test_doctor_runs_on_this_machine(self) -> None:
         r = subprocess.run(["bash", str(ROOT / "scripts/arch/op13-doctor.sh"), "--env"],

@@ -844,8 +844,60 @@ smmu_first() {
     log "apps-smmu still unbound after 15 s; held, so devices start without it (Wi-Fi stays off: op13-modem-start)"
     return 1
 }
+# --- Touch: the SPI controller needs GPI DMA ---------------------------------
+# 2026-12-18 (installer-ui 096fda5): the Synaptics touch probe on spi0
+# (a90000.spi) ran a few ms before GPI DMA (a00000.qcom,gpi-dma) bound after
+# the SMMU: "spi_geni a90000.spi: Failed to get tx DMA ch 0", "Couldn't
+# select mode -22", "syna_dev_probe: Fail to connect to the device", and no
+# touchpanel input. On the boot where touch worked GPI DMA joined its IOMMU
+# group 3 ms before the probe. The controller keeps that first failed DMA
+# setup, so in the background: once GPI DMA is bound, rebind the controller
+# (its touch device is created again and probed), at most twice.
+TOUCH_SPI=a90000.spi
+has_touch() { grep -qi touchpanel /sys/class/input/*/device/name 2>/dev/null; }
+gpi_bound() {  # every GPI DMA engine, not just one
+    n=0
+    for d in /sys/bus/platform/devices/*.qcom,gpi-dma; do
+        [ -e "$d" ] || return 1
+        [ -e "$d/driver" ] || return 1
+        n=$((n + 1))
+    done
+    [ $n -gt 0 ]
+}
+touch_watch() {
+    i=0
+    while [ $i -lt 40 ]; do
+        has_touch && { log "touch: touchpanel input up after ${i} s"; return 0; }
+        # Give the driver's own probe (power on, reset: about 0.5 s) a chance.
+        [ $i -ge 6 ] && break
+        sleep 1; i=$((i + 1))
+    done
+    t=0
+    for r in 1 2; do
+        j=0
+        while ! gpi_bound && [ $j -lt 15 ]; do sleep 1; j=$((j + 1)); done
+        gpi_bound || { log "touch: no touchpanel and GPI DMA never bound; left as is"; return 1; }
+        d="/sys/bus/platform/devices/$TOUCH_SPI"
+        [ -e "$d/driver" ] || { log "touch: $TOUCH_SPI has no driver; left as is"; return 1; }
+        drv="$(readlink -f "$d/driver")"
+        log "touch: no touchpanel input; rebinding $TOUCH_SPI (${drv##*/}), try $r"
+        echo "$TOUCH_SPI" > "$drv/unbind" 2>/dev/null
+        sleep 1
+        echo "$TOUCH_SPI" > "$drv/bind" 2>/dev/null
+        t=0
+        while [ $t -lt 5 ]; do
+            has_touch && { log "touch: touchpanel input up after the rebind"; return 0; }
+            sleep 1; t=$((t + 1))
+        done
+    done
+    log "touch: still no touchpanel input after two rebinds"
+    return 1
+}
+
 if [ "$SMMU" = early ] && ! has_flag op13.qemu; then
-    smmu_first
+    if smmu_first; then
+        has_flag op13.no_touch_fix || touch_watch &
+    fi
 else
     log "apps-smmu held (SMMU=$SMMU); the camera CRM/RSC wait for op13-camera-on"
 fi
