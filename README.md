@@ -1,71 +1,136 @@
-# OnePlus 13 / SM8750: Arch Linux ARM on the Android base
+# OnePlus 13 / SM8750: Arch Linux ARM on the LineageOS kernel
 
-> **Experimental, nothing has run on a phone yet.** Do not flash anything from
-> here. The only thing meant for the phone today is the live (RAM-only) boot,
-> started with `fastboot boot`, which writes nothing. Current state and open
-> problems: [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+> **Experimental.** Nothing here writes to the phone's storage. Everything
+> below is a live boot: `fastboot boot` of an image from the PC, Arch in RAM,
+> and a reboot returns to Android. Do not flash anything from this
+> repository yet.
 
-## Goal
+Arch Linux ARM (AArch64) runs on the OnePlus 13 (`dodge`, SM8750) on the
+**unchanged kernel of the official LineageOS build**, started straight by the
+phone's bootloader with our own ramdisk. No custom kernel, no Android
+userspace, no stage 1 loader.
 
-- One package, installed from recovery in place of the Android system.
-- Take the kernel, vendor modules and vendor HALs from the official
-  LineageOS build for the OnePlus 13 (`dodge`), shipped inside the package,
-  so the result is the same on every phone whatever it had installed.
-- Leave the low-level OnePlus firmware partitions (modem, DSP, Wi-Fi/BT,
-  TrustZone, bootloaders) alone: they are already on the phone, and nothing
-  here writes them. The installer only reads them to warn when they are not
-  the firmware that LineageOS build expects.
-- Arch Linux ARM (AArch64) as the real OS on top, Halium style.
-- GPU acceleration on the Adreno 830 (Turnip on KGSL).
+## Status (2026-12-18)
 
-Design: [`docs/FULL_OS_ARCHITECTURE.md`](docs/FULL_OS_ARCHITECTURE.md).
-Test without touching the phone's storage: [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md).
-Step-by-step trial run and log collection (in Russian): [`docs/TRIAL_RUN.md`](docs/TRIAL_RUN.md).
+Each line says where it was seen: **phone** (the test phone, a PJZ110, with
+the kernel of the official LineageOS build, 6.6.164) or **not on hardware
+yet**.
 
-## Target ROM
+### Direct boot on the stock LineageOS kernel (the main path)
 
-The Android base is the **official LineageOS build for `dodge`** (Linux 6.6
-GKI), downloaded from LineageOS and checked against its published SHA-256
-(`scripts/lineage/fetch_lineage.py`). LineageOS for this phone expects the
-Android 16 firmware (OxygenOS 16, or ColorOS 16 on the China PJZ110) underneath. The kernel source used for rebuilds
-is pinned in [`ci/kleaf/manifest.xml`](ci/kleaf/manifest.xml).
+| Part | State |
+| --- | --- |
+| Boot | phone: the bootloader takes a header v3 image (LineageOS kernel, the phone's flashed `vendor_boot` ramdisk, ours on top, all lz4). USB serial about 17 s after `fastboot boot` (55 s on the older kexec path). |
+| Arch root, SSH | phone: Arch Linux ARM in RAM, `ssh root@172.16.42.1` over the USB cable. PID 1 is busybox (see Limits). |
+| DSPs, battery | phone: PD mapper, ADSP, CDSP and SoCCP started at boot by `op13-coproc`; battery level and charging read. |
+| GPU | phone: KGSL up, `/dev/kgsl-3d0`. Userspace (Turnip) not tried on Linux yet. |
+| Display | phone: `mdss_mdp` bound, DSI-1 1440x3168 command mode, backlight. A picture on this kernel not shown yet (colour bars were shown on the rebuilt kernel). |
+| Modem | phone: starts from a copy of the phone's own EFS backup, kept in RAM and served read-only (`op13-modem-start`). No SIM, calls or mobile data yet. |
+| Wi-Fi | phone: `wlan0` with its real MAC from the modem, scan, WPA2 connection and internet, with wpa_supplicant and dhcpcd by hand. Through NetworkManager (`op13-wifi`): not on hardware yet. |
+| First setup, logs, health check | not on hardware yet: `op13-firstboot` (keyring, mirror, full `pacman -Syu`, NetworkManager), logs in `/var/log/op13` pulled to the PC, `op13-doctor`, `/etc/op13-release`, rescue shell with Volume down held. |
+| One image with the root inside | not on hardware yet: used when it fits the bootloader's buffer (768 MiB on the test phone), otherwise the root goes over USB (`OP13_ROOT_IN_IMAGE`). |
+| Touch, buttons | not checked on this path yet. |
 
-## What is in the repository
+### Seen only on the rebuilt kernel (the kexec path)
 
-### Current path
+| Part | State |
+| --- | --- |
+| systemd | phone: PID 1 with the rebuilt kernel (FHANDLE, DEVTMPFS, Landlock added). |
+| Picture, touch | phone: colour bars on the panel; touch events while the panel is on. |
+| Buttons | phone: power, volume up and down, the alert slider. |
+
+### Not working yet
+
+Sound, camera, Bluetooth, SIM and mobile data, fingerprint, sensors,
+suspend, a desktop on the screen.
+
+## Quick start
+
+On a Linux PC, with the phone's bootloader unlocked and the phone in the
+bootloader, or in Android with USB debugging:
+
+```bash
+git clone https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+cd oneplus13-headless-linux-sm8750
+# put the Arch Linux ARM aarch64 tarball and its .sig next to it
+bash scripts/live/op13-live-arch.sh ArchLinuxARM-aarch64-latest.tar.gz [RUN_ID]
+```
+
+`RUN_ID` is a run of the `live-lineage.yml` workflow (the newest successful
+one without it). The script checks every download, builds the Arch root on
+the PC with your SSH key, builds the boot image, `fastboot boot`s it and
+opens SSH. It asks before it shares the PC's internet with the phone or
+opens a firewall port.
+
+Optional switches:
+
+| Variable | Meaning |
+| --- | --- |
+| `OP13_BOOT` | `direct` (default) or `kexec` (the older stage 1 path) |
+| `OP13_ROOT_IN_IMAGE` | `auto` (default), `1` or `0`: the root inside the image or over USB |
+| `OP13_KERNEL=rebuilt` | the rebuilt kernel instead of LineageOS's (not tried with direct boot) |
+| `OP13_COPROC=0` | do not start the DSPs at boot |
+| `OP13_EFS=1` | let `op13-modem-start` read the phone's EFS partitions, read-only |
+| `OP13_ROOT_TRIM=0`, `OP13_EROFS_OPTS` | keep the root whole; other erofs options |
+
+On the phone: `op13-doctor` (what came up), `op13-firstboot --status`,
+`op13-wifi` and `op13-wifi NAME`, `op13-modem-start DIR`, `op13-logs`.
+Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
+
+## Safety
+
+- The image is booted with `fastboot boot`, never flashed.
+- No storage driver loads in the live boot. With `OP13_EFS=1` the UFS driver
+  loads and every disk is set read-only before anything reads it.
+- The modem's EFS comes from your own backup
+  (`scripts/host/backup_partitions.sh`) or a read-only copy, lives in RAM,
+  and the modem's writes stay there.
+- Every change in Arch is in RAM and gone after a reboot.
+
+## Limits of the stock kernel
+
+- No FHANDLE or DEVTMPFS, so systemd cannot be PID 1. busybox init runs the
+  root, and `op13-netd` starts udev, D-Bus and NetworkManager.
+- No TMPFS_XATTR, so the RAM overlay's upper layer is ext2 in a file in RAM.
+- No Landlock, so pacman runs with `DisableSandbox`.
+- erofs with lz4 only (no lzma, no squashfs).
+- The battery gauge gives up if the ADSP is not up about 280 s after boot.
+
+## Roadmap
+
+1. One image with everything (LineageOS kernel, our ramdisk, the root),
+   tried on the phone.
+2. An installer that unpacks the same root to storage and puts our ramdisk
+   in `init_boot`, so the phone starts Arch without the PC. Every write to
+   the phone waits for the owner's yes.
+3. One final rebuild of the LineageOS kernel from the running commit with
+   the options above (systemd, Landlock, erofs lzma).
+4. The universal layer: one engine with SoC and device profiles
+   ([`docs/UNIVERSAL_LAYER.md`](docs/UNIVERSAL_LAYER.md)); `op13-doctor` is
+   the first piece of its hardware probe.
+5. The modem through ModemManager, sound, a mobile desktop.
+
+## Repository
 
 | Path | What it is |
 | --- | --- |
-| `scripts/lineage/` | Download the official LineageOS build, take its OS parts (kernel, vendor_boot, dtbo, modules, vendor firmware), list its firmware partitions without extracting them. |
-| `ci/live/`, `.github/workflows/live-boot-template.yml`, `live-lineage.yml` | Live mode: a tiny stage-1 kernel that kexecs the LineageOS kernel, a stage 2 that keeps everything in RAM, and a QEMU test of the whole chain. `live-lineage.yml` builds a ready shell-only image from the LineageOS build. Untested on a phone. See [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md). |
-| `scripts/live/` | PC side of live mode: patch the template, build and serve the Arch root. |
-| `installer/install.sh`, `make_package.sh` | The full-OS installer, run on the PC: checks the package, the phone (serial from the backup, read-only firmware check) and fastbootd, shows the plan, and writes only the active slot after you type `yes`. `--dry-run` writes nothing. Not tested on a phone; tested against fake adb/fastboot. |
-| `installer/firmware_check.sh`, `op13-restore.sh` | The installer's read-only firmware check, and the early-boot step that unpacks the Arch base image into an empty userdata. |
-| `ci/seed/`, `seed-image.yml` | The `op13_seed` base Arch image (signed Arch Linux ARM tarball, our packages, no kernel or firmware), and a QEMU check that early boot unpacks it into an empty disk and starts systemd. |
-| `ci/boot/`, `boot-images.yml` | The full OS's boot images: rebuilt kernel in LineageOS's boot header, vendor_boot with rebuilt first-stage modules, and our init_boot (early-boot init, super table reader, seed restore). Not tested on a phone. |
-| `ci/halium/`, `halium-gsi.yml` | Checks the pinned LuneOS Halium GSI against the LineageOS vendor: arm64, Android version, VNDK, and every library and symbol version the vendor needs from the system. |
-| `packages/` | Our Arch packages, built into `op13_seed` by CI: kernel-module loading in LineageOS order, the `super` reader, the Android container (untested), the refresh-rate daemon (untested). |
-| `scripts/host/backup_partitions.sh` | Read-only backup of every partition except userdata, with SHA-256 and restore notes. Run it before any installation. |
-| `scripts/android_preflight.sh` | Read-only inventory of the phone: slots, bootloader/AVB state, encryption, partitions, kernel config. |
-| `scripts/arch_chroot.sh` | Arch Linux ARM in a chroot under rooted Android, for early GPU tests. No boot or partition change. Untested on a phone. |
-| `ci/linux/`, `linux-kernel-build.yml` | The LineageOS 24.0 dodge kernel rebuilt from the same commits with the options systemd and Halium need, plus every vendor module LineageOS builds (from `android_kernel_oneplus_sm8750-modules`) and the device trees. The kernel of the installed OS (decision 3 in the architecture document). Not boot-tested. |
-| `tests/` | Host tests. |
+| `scripts/live/` | PC side: `op13-live-arch.sh`, the root builder, the image patcher. |
+| `ci/live/` | The live ramdisk: busybox, stage 2 (`ci/live/stage2/init`), the QEMU checks. |
+| `scripts/arch/` | Scripts inside the Arch root (`op13-*`). |
+| `scripts/lineage/` | Download and take apart the official LineageOS build. |
+| `scripts/host/` | Read-only backup of the phone's partitions, test helpers. |
+| `ci/linux/` | The rebuilt LineageOS kernel (optional path). |
+| `installer/`, `ci/boot/`, `ci/seed/` | The later installer and its boot images. Not tested on a phone. |
+| `ci/halium/`, `packages/` | Halium GSI check and our Arch packages, for the Android container later. |
+| `tests/` | Host tests: `bash tests/run_tests.sh`. |
 
-### Parked (kept for reference, workflows run only by hand)
-
-| Path | What it was |
-| --- | --- |
-| `docs/ARCH_SLOT_B_PLAN.md`, `ci/kleaf/`, `kernel-build.yml` | Dual boot on slot B. Set aside. |
-| `ci/mainline/`, `mainline-test-image.yml`, `scripts/host/{make_rootfs_image,serve_rootfs,pull_firmware}.sh`, [`docs/MAINLINE_RAM_BOOT.md`](docs/MAINLINE_RAM_BOOT.md) | Mainline 7.x RAM boot (community port). Kept as an experiment. |
-| `module-src/`, `modules/*.zip`, `scripts/package_module.py`, `scripts/check_module_kmi.py` | Fail-closed dual-boot manager preview module and the old KMI check. |
-
-## Host tests
-
-```bash
-bash tests/run_tests.sh
-```
-
-They run on a Linux host and check scripts and metadata only, not the phone.
+Older plans, kept for reference: dual boot on slot B
+([`docs/ARCH_SLOT_B_PLAN.md`](docs/ARCH_SLOT_B_PLAN.md)) and the mainline 7.x
+RAM boot ([`docs/MAINLINE_RAM_BOOT.md`](docs/MAINLINE_RAM_BOOT.md)). More:
+[`docs/LIVE_MODE.md`](docs/LIVE_MODE.md) (live mode in full, kexec path),
+[`docs/FULL_OS_ARCHITECTURE.md`](docs/FULL_OS_ARCHITECTURE.md) (the full OS
+design), [`docs/TRIAL_RUN.md`](docs/TRIAL_RUN.md) (trial run, in Russian),
+[`PROJECT_STATUS.md`](PROJECT_STATUS.md) (status up to 2026-12-13, older).
 
 ## License
 

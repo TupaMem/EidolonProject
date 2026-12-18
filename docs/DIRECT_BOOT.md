@@ -61,6 +61,7 @@ started.
 
 Full Arch over this path, 05:08 UTC: **SSH works**.
 `OP13_BOOT=direct bash scripts/live/op13-live-arch.sh ArchLinuxARM-aarch64-latest.tar.gz RUN_ID`
+(direct is now the default, so `OP13_BOOT=direct` can be left out)
 (the image carries the first-stage modules from the LineageOS zip, matching
 its kernel). In the Arch root stage 2's logs are in `/run/op13-live/`
 (`op13-live.log`, module errors), not in `/run`.
@@ -131,12 +132,17 @@ kernel reads erofs lz4 only (no lzma, no deflate, no squashfs). If the phone
 refuses to mount it, `OP13_EROFS_OPTS="-zlz4hc"` is the plain fallback. The
 same file is meant for the installer later.
 
-### New switches of `op13-live-arch.sh` (both need `OP13_BOOT=direct`)
+### Switches of `op13-live-arch.sh` for this path
 
-- `OP13_ROOT_IN_IMAGE=1`: the root goes inside the boot image, no USB
-  download after boot. The script first compares the image size with
-  `fastboot getvar max-download-size` and stops if it does not fit or the
-  value is unknown.
+Direct boot is the default since 2026-12-18 (`OP13_BOOT=direct`; the older
+stage 1 path is `OP13_BOOT=kexec`). The two switches below need it.
+
+- `OP13_ROOT_IN_IMAGE`: the root inside the boot image, one image with
+  everything and no USB download after boot. `auto` (default): the script
+  reads `fastboot getvar max-download-size`, builds the image with the root
+  and uses it when it fits, otherwise the root goes over USB as before.
+  `1`: stop if it does not fit or the value is unknown. `0`: always over
+  USB. The script prints the size of both. Not tested on a phone yet.
 - `OP13_COPROC=0`: op13-coproc is not started at boot (to start the DSPs by
   hand one at a time, for example while the PC runs
   `ssh root@172.16.42.1 dmesg -w`).
@@ -160,13 +166,14 @@ SoCCP one at a time while the PC follows dmesg.
 
 ## Open questions
 
-- **Size of `fastboot boot`.** Today the root (about 1.2 GiB) comes over USB
-  from the PC after boot. Carrying it inside the boot image would need it
-  to fit the bootloader's buffer: check with
-  `fastboot getvar max-download-size` (`OP13_ROOT_IN_IMAGE=1` does this
-  check). If it does not fit, the root stays on USB in live mode and on
-  storage once installed. squashfs is not an option: the stock kernel has
-  no squashfs.
+- **Size of `fastboot boot`.** The test phone's bootloader takes up to
+  805306368 bytes (768 MiB, `fastboot getvar max-download-size`,
+  2026-12-18). The trimmed erofs root has not been measured yet (the
+  untrimmed root of 2026-12-16 was about 1.2 GiB); `OP13_ROOT_IN_IMAGE=auto`
+  checks the fit on every run. If it does not fit, the first things to
+  leave out are firmware the live system never loads (camera, video, NPU)
+  and the modem partition's files, which the phone has on its own modem
+  partition. squashfs is not an option: the stock kernel has no squashfs.
 - Whether the phone's flashed `vendor_boot` modules or carried ones are the
   better default (they fit only the same LineageOS build; stage 2 logs a
   vermagic mismatch).

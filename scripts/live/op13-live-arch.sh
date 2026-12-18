@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# The whole Arch live boot in one command, on your PC. UNTESTED ON A PHONE.
+# The whole Arch live boot in one command, on your PC.
 #
 #   bash scripts/live/op13-live-arch.sh ArchLinuxARM-aarch64-latest.tar.gz [RUN_ID]
 #
 # It downloads the live image artifact of a live-lineage.yml run (the newest
 # successful one without RUN_ID) and the LineageOS build that run used,
 # checks both, builds the Arch root here with your SSH key (the key never
-# leaves this PC), packs the root's checksum into the boot image, serves the
-# root over the USB cable, `fastboot boot`s the phone and opens SSH. Nothing
-# is written to the phone: the image is booted, never flashed, and the root
-# lives in RAM.
+# leaves this PC), builds a direct boot image (the LineageOS kernel starts our
+# ramdisk, docs/DIRECT_BOOT.md), `fastboot boot`s the phone and opens SSH.
+# The root goes inside that image when it fits the bootloader's
+# max-download-size (OP13_ROOT_IN_IMAGE=auto), otherwise over the USB cable.
+# Nothing is written to the phone: the image is booted, never flashed, and
+# the root lives in RAM. Tested on a phone: direct boot with the root over
+# USB (2026-12-18); the root inside the image is not tested yet.
 #
 # The Arch tarball needs its .sig next to it; the signature is checked
 # against the Arch Linux ARM build key. Work files go to ./op13-live-work
@@ -252,11 +255,15 @@ elif port_taken "$PORT"; then
     die "Port $PORT is already in use on this PC.${free:+ Port $free is free: run again with OP13_PORT=$free, or without OP13_PORT.}"
 fi
 say "serving the root on port $PORT"
-case "${OP13_BOOT:-kexec}" in kexec|direct) ;; *) die "OP13_BOOT must be kexec or direct." ;; esac
+# OP13_BOOT: direct (default since 2026-12-18): the LineageOS kernel starts
+# our ramdisk itself (docs/DIRECT_BOOT.md). kexec: the older stage 1 path.
+BOOT_MODE="${OP13_BOOT:-direct}"
+case "$BOOT_MODE" in kexec|direct) ;; *) die "OP13_BOOT must be kexec or direct." ;; esac
 IMG="$WORK/op13-live-$RUN_ID.img"
-[ "${OP13_BOOT:-kexec}" = direct ] && IMG="$WORK/op13-live-$RUN_ID-direct.img"
+[ "$BOOT_MODE" = direct ] && IMG="$WORK/op13-live-$RUN_ID-direct.img"
+IMG_MONO="$WORK/op13-live-$RUN_ID-direct-mono.img"
 # Made here from the template each time (the root checksum may change).
-rm -f -- "$IMG"
+rm -f -- "$IMG" "$IMG_MONO"
 # OP13_SMMU=hold: leave the apps SMMU unbound, the order of build 30, in case
 # binding it first (the default) stops the phone before USB comes up.
 SMMU_MODE="${OP13_SMMU:-early}"
@@ -274,23 +281,30 @@ esac
 # DSPs can be started by hand one at a time.
 COPROC_MODE="${OP13_COPROC:-1}"
 case "$COPROC_MODE" in 0|1) ;; *) die "OP13_COPROC must be 0 or 1." ;; esac
-# OP13_ROOT_IN_IMAGE=1 (direct boot): the root goes into the boot image
-# itself, so the phone needs no PC to start. It has to fit the bootloader's
-# download buffer (fastboot getvar max-download-size), checked before the boot.
-ROOT_IN_IMAGE="${OP13_ROOT_IN_IMAGE:-0}"
-case "$ROOT_IN_IMAGE" in 0|1) ;; *) die "OP13_ROOT_IN_IMAGE must be 0 or 1." ;; esac
-if [ "${OP13_BOOT:-kexec}" = kexec ] && { [ "$COPROC_MODE" = 0 ] || [ "$ROOT_IN_IMAGE" = 1 ]; }; then
-    die "OP13_COPROC=0 and OP13_ROOT_IN_IMAGE=1 need OP13_BOOT=direct."
+# OP13_ROOT_IN_IMAGE (direct boot): the root inside the boot image itself,
+# one image with everything, so the phone needs no PC to start Arch.
+#   auto (default)  packed in when the image fits the bootloader's download
+#                   buffer (fastboot getvar max-download-size), else over USB
+#   1               packed in, or stop if it does not fit
+#   0               always over USB from this PC
+ROOT_IN_IMAGE="${OP13_ROOT_IN_IMAGE:-auto}"
+case "$ROOT_IN_IMAGE" in 0|1|auto) ;; *) die "OP13_ROOT_IN_IMAGE must be 0, 1 or auto." ;; esac
+if [ "$BOOT_MODE" = kexec ]; then
+    { [ "$COPROC_MODE" = 0 ] || [ "$ROOT_IN_IMAGE" = 1 ]; } &&
+        die "OP13_COPROC=0 and OP13_ROOT_IN_IMAGE=1 need OP13_BOOT=direct."
+    ROOT_IN_IMAGE=0
 fi
+MONO=0
 # OP13_BOOT=direct: no stage 1 and no kexec. A header v3 image that the
 # bootloader starts with the phone's own vendor_boot ramdisk and ours on top
-# (docs/LIVE_MODE.md, "Direct boot"; untested until a phone has run it).
-BOOT_MODE="${OP13_BOOT:-kexec}"
+# (docs/DIRECT_BOOT.md; SSH over it on a phone since 2026-12-18).
+# build_image OUT WITH_ROOT (0|1): the boot image for this boot mode.
+build_image() {
 case "$BOOT_MODE" in
     kexec)
         python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-live-template.img" \
             "${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT" --smmu "$SMMU_MODE" "${EFS_ARGS[@]}" \
-            --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
+            --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$1"
         ;;
     direct)
         [ -f "$LIVE/op13-direct-base.cpio" ] || die "build $RUN_ID has no op13-direct-base.cpio; use a newer live build or OP13_BOOT=kexec."
@@ -305,15 +319,17 @@ case "$BOOT_MODE" in
             DIRECT_EXTRA+=(--commit "$commit")
         fi
         [ "$COPROC_MODE" = 0 ] && DIRECT_EXTRA+=(--no-coproc)
-        [ "$ROOT_IN_IMAGE" = 1 ] && DIRECT_EXTRA+=(--root "$ROOT")
+        [ "$2" = 1 ] && DIRECT_EXTRA+=(--root "$ROOT")
         python3 "$REPO/scripts/live/op13_live_patch.py" direct --base "$LIVE/op13-direct-base.cpio" \
             --stock-boot "$STOCK/images/boot.img" "${DIRECT_KERNEL[@]}" --first-stage-modules "$MODS/vendor_boot" \
             --init "$INIT" --smmu "$SMMU_MODE" "${EFS_ARGS[@]}" "${DIRECT_EXTRA[@]}" \
-            --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
+            --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$1"
         ;;
     *) die "OP13_BOOT must be kexec or direct." ;;
 esac
-say "boot image $IMG (root $ROOT_SHA)"
+}
+build_image "$IMG" 0
+say "boot image $IMG (root $ROOT_SHA, served over USB)"
 
 # --- Boot ---------------------------------------------------------------------
 LOG="$WORK/serve-$(date +%Y%m%d-%H%M%S).log"
@@ -402,15 +418,23 @@ elif ! fastboot devices 2>/dev/null | grep -q fastboot; then
     done
 fi
 if [ "$SKIP_BOOT" = 0 ]; then
-    if [ "$ROOT_IN_IMAGE" = 1 ]; then
+    if [ "$ROOT_IN_IMAGE" != 0 ]; then
         max="$(fastboot getvar max-download-size 2>&1 | sed -n 's/^max-download-size: *//p' | head -n 1)"
-        case "$max" in 0x*) max=$((max)) ;; esac
-        size="$(stat -c %s "$IMG")"
-        say "boot image $((size / 1048576)) MiB, bootloader buffer ${max:-unknown} bytes"
-        case "$max" in ''|*[!0-9]*) die "could not read max-download-size; run without OP13_ROOT_IN_IMAGE=1" ;; esac
-        [ "$size" -le "$max" ] || die "the image with the root packed in ($size bytes) is larger than the bootloader takes ($max); run without OP13_ROOT_IN_IMAGE=1"
+        case "$max" in 0x[0-9a-fA-F]*) max=$((max)) ;; esac
+        case "$max" in *[!0-9]*) max="" ;; esac
+        build_image "$IMG_MONO" 1
+        size="$(stat -c %s "$IMG_MONO")"
+        say "one image with the root: $((size / 1048576)) MiB; bootloader buffer: ${max:+$((max / 1048576)) MiB}${max:-unknown}"
+        if [ -n "$max" ] && [ "$size" -le "$max" ]; then
+            IMG="$IMG_MONO"; MONO=1
+        elif [ "$ROOT_IN_IMAGE" = 1 ]; then
+            die "the image with the root does not fit the bootloader (${max:-unknown} bytes); run with OP13_ROOT_IN_IMAGE=0"
+        else
+            say "it does not fit (or the size is unknown); the root goes over USB as before"
+            rm -f -- "$IMG_MONO"
+        fi
     fi
-    say "fastboot boot (booted from RAM, never flashed)"
+    say "fastboot boot $IMG (booted from RAM, never flashed)"
     fastboot boot "$IMG"
 fi
 
@@ -423,7 +447,9 @@ show_progress() {
     now="$(date +%s)"; el=$((now - start))
     [ $((el - last_shown)) -ge 5 ] || return 0
     last_shown=$el
-    if [ -n "$iface" ] && [ -r "/sys/class/net/$iface/statistics/tx_bytes" ]; then
+    if [ -n "$iface" ] && [ "$MONO" = 1 ]; then
+        state="USB network up on $iface; the root came inside the image, waiting for SSH"
+    elif [ -n "$iface" ] && [ -r "/sys/class/net/$iface/statistics/tx_bytes" ]; then
         tx="$(cat "/sys/class/net/$iface/statistics/tx_bytes")"
         got=$(( tx * 100 / ROOT_SIZE )); [ "$got" -le 100 ] || got=100
         if [ "$got" -ge 98 ]; then
@@ -552,14 +578,17 @@ trap cleanup EXIT
 say "waiting for the phone's USB network (it comes up about a minute after the boot)"
 start="$(date +%s)"; iface=""
 while :; do
-    [ $(( $(date +%s) - start )) -lt "$WAIT_SSH" ] || die "No SSH after $WAIT_SSH s. Serial shell: sudo picocom -b 115200 /dev/ttyACM0; server log: $LOG"
+    if [ $(( $(date +%s) - start )) -ge "$WAIT_SSH" ]; then
+        [ "$MONO" = 1 ] && say "the root was inside the image; if the bootloader did not take it whole, try OP13_ROOT_IN_IMAGE=0"
+        die "No SSH after $WAIT_SSH s. Serial shell: sudo picocom -b 115200 /dev/ttyACM0; server log: $LOG"
+    fi
     if [ -z "$iface" ] && iface="$(live_iface)"; then
         say "phone's adapter: $iface"
         iface_at="$(date +%s)"
         ip -4 -o addr show dev "$iface" | grep -q " $PC_ADDR/" ||
             sudo ip addr add "$PC_ADDR/24" dev "$iface"
         sudo ip link set "$iface" up
-        [ "$SKIP_BOOT" = 1 ] || open_firewall
+        [ "$SKIP_BOOT" = 1 ] || [ "$MONO" = 1 ] || open_firewall
     fi
     kill -0 "$SERVE" 2>/dev/null || die "The root server stopped; see $LOG"
     show_progress

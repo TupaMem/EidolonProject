@@ -115,8 +115,8 @@ Images (live-lineage workflow): `op13-direct-probe-init.img` (restarts as
 soon as our init runs), `op13-direct-shell.img` (carried modules, serial
 shell), `op13-direct-shell-flashed.img` (the phone's own vendor_boot
 modules; they fit only the same LineageOS build, and stage 2 logs a
-mismatch). `OP13_BOOT=direct bash scripts/live/op13-live-arch.sh` boots the
-Arch root this way.
+mismatch). `bash scripts/live/op13-live-arch.sh` boots the Arch root this
+way by default since 2026-12-18; the stage 1 path is `OP13_BOOT=kexec`.
 
 ## On the test phone (PJZ110, now EvolutionX)
 

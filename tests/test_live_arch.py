@@ -352,6 +352,27 @@ class MicroSystemTests(unittest.TestCase):
                      "max-download-size", "--no-coproc", '--root "$ROOT"'):
             self.assertIn(want, arch)
 
+    def test_monolithic_image_is_the_default(self) -> None:
+        arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        for want in ('BOOT_MODE="${OP13_BOOT:-direct}"', 'ROOT_IN_IMAGE="${OP13_ROOT_IN_IMAGE:-auto}"',
+                     'build_image "$IMG" 0', 'build_image "$IMG_MONO" 1',
+                     'IMG="$IMG_MONO"; MONO=1', "the root goes over USB as before"):
+            self.assertIn(want, arch)
+        # The fit check comes before fastboot boot, and kexec never embeds.
+        self.assertLess(arch.index('build_image "$IMG_MONO" 1'), arch.index('fastboot boot "$IMG"'))
+        kx = arch[arch.index('if [ "$BOOT_MODE" = kexec ]; then'):arch.index("MONO=0")]
+        self.assertIn("ROOT_IN_IMAGE=0", kx)
+
+    def test_download_size_parsing(self) -> None:
+        # The same three lines as the script: decimal (this phone) and hex.
+        arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        i = arch.index('case "$max" in 0x')
+        body = "\n".join(arch[i:].splitlines()[:2])
+        for raw, want in (("805306368", "805306368"), ("0x30000000", "805306368"), ("junk", "")):
+            out = subprocess.run(["bash", "-c", f'max="{raw}"\n{body}\nprintf %s "$max"'],
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertEqual(out, want)
+
 
 if __name__ == "__main__":
     unittest.main()
