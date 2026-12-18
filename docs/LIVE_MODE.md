@@ -70,6 +70,51 @@ we control, and it hands the bootloader's own DTB, command line and
 bootconfig to the LineageOS kernel. That kernel then sees almost exactly
 what it sees on a normal boot, minus Android's init.
 
+### Direct boot (header v3, no stage 1): untested
+
+Point 2 above has a reason in Qualcomm's ABL source (edk2 LinuxLoader,
+`QcomModulePkg/Library/BootLib/BootLinux.c`, CodeLinaro mirror of
+`kernel-platform-2-0-os_abl_tianocore_edk2`): for a header **v4** image,
+when the phone has an `init_boot` partition, the ABL takes the ramdisk from
+`init_boot` "anyway", so an uploaded ramdisk is never seen. For a header
+**v3** image that branch does not apply: the ABL loads the flashed
+`vendor_boot` (DTB, its command line, its ramdisk with the first-stage
+modules and `modules.load`) and puts the uploaded image's own ramdisk after
+it, as Android did before `init_boot`. Our files win where names clash.
+
+`op13_live_patch.py direct` builds such an image: the LineageOS kernel byte
+for byte, header v3, and one gzip ramdisk with stage 2 as `/init`
+(`op13-direct-base.cpio` from the template build), optionally the first-stage
+modules, and `meta.env`. The command line adds `op13.direct=1 rdinit=/init`
+and the `fw_devlink`/`deferred_probe_timeout` values stage 1 sets. Stage 2 is
+the same file in both ways in.
+
+What is not known until a phone runs it:
+
+- whether OnePlus's ABL accepts v3 under `fastboot boot` (it refused v2,
+  point 1). A refusal leaves the phone in fastboot;
+- whether it then still takes `init_boot`: Android starts as normal;
+- what a v3 boot changes: there is no bootconfig (the ABL copies it only for
+  v4), so `androidboot.*` values arrive on the command line instead.
+
+Loading modules in `modules.load` order alone does not replace stage 2's
+workarounds. The holds and late binds (EUD before PDC: reprobe of the USB
+chain; apps SMMU first; camera CRM/RSC and sde-cesta held; ldob5 last;
+options only for `msm_drm` and the touch driver) come from busybox `insmod`
+having no dependency order and from probe order on this SoC, not from
+kexec. In the universal layer they are the engine and the `soc/sm8750`
+profile, whichever way the kernel was started.
+
+The full OS on this kernel needs no `fastboot boot` at all: our ramdisk
+flashed as `init_boot` (`ci/boot/`) is the same path Android takes.
+
+Images (live-lineage workflow): `op13-direct-probe-init.img` (restarts as
+soon as our init runs), `op13-direct-shell.img` (carried modules, serial
+shell), `op13-direct-shell-flashed.img` (the phone's own vendor_boot
+modules; they fit only the same LineageOS build, and stage 2 logs a
+mismatch). `OP13_BOOT=direct bash scripts/live/op13-live-arch.sh` boots the
+Arch root this way.
+
 ## On the test phone (PJZ110, now EvolutionX)
 
 The LineageOS build supports this model (`OP5D0DL1` in its device list).

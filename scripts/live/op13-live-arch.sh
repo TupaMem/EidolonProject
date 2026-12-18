@@ -249,7 +249,9 @@ elif port_taken "$PORT"; then
     die "Port $PORT is already in use on this PC.${free:+ Port $free is free: run again with OP13_PORT=$free, or without OP13_PORT.}"
 fi
 say "serving the root on port $PORT"
+case "${OP13_BOOT:-kexec}" in kexec|direct) ;; *) die "OP13_BOOT must be kexec or direct." ;; esac
 IMG="$WORK/op13-live-$RUN_ID.img"
+[ "${OP13_BOOT:-kexec}" = direct ] && IMG="$WORK/op13-live-$RUN_ID-direct.img"
 # Made here from the template each time (the root checksum may change).
 rm -f -- "$IMG"
 # OP13_SMMU=hold: leave the apps SMMU unbound, the order of build 30, in case
@@ -265,9 +267,27 @@ case "${OP13_EFS:-0}" in
     0) ;;
     *) die "OP13_EFS must be 0 or 1." ;;
 esac
-python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-live-template.img" \
-    "${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT" --smmu "$SMMU_MODE" "${EFS_ARGS[@]}" \
-    --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
+# OP13_BOOT=direct: no stage 1 and no kexec. A header v3 image that the
+# bootloader starts with the phone's own vendor_boot ramdisk and ours on top
+# (docs/LIVE_MODE.md, "Direct boot"; untested until a phone has run it).
+BOOT_MODE="${OP13_BOOT:-kexec}"
+case "$BOOT_MODE" in
+    kexec)
+        python3 "$REPO/scripts/live/op13_live_patch.py" patch --template "$LIVE/op13-live-template.img" \
+            "${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT" --smmu "$SMMU_MODE" "${EFS_ARGS[@]}" \
+            --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
+        ;;
+    direct)
+        [ -f "$LIVE/op13-direct-base.cpio" ] || die "build $RUN_ID has no op13-direct-base.cpio; use a newer live build or OP13_BOOT=kexec."
+        DIRECT_KERNEL=()
+        [ "${KERNEL_ARGS[0]}" = --kernel ] && DIRECT_KERNEL=("${KERNEL_ARGS[@]}")
+        python3 "$REPO/scripts/live/op13_live_patch.py" direct --base "$LIVE/op13-direct-base.cpio" \
+            --stock-boot "$STOCK/images/boot.img" "${DIRECT_KERNEL[@]}" --first-stage-modules "$MODS/vendor_boot" \
+            --init "$INIT" --smmu "$SMMU_MODE" "${EFS_ARGS[@]}" \
+            --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
+        ;;
+    *) die "OP13_BOOT must be kexec or direct." ;;
+esac
 say "boot image $IMG (root $ROOT_SHA)"
 
 # --- Boot ---------------------------------------------------------------------
@@ -305,6 +325,7 @@ live_iface() {
 WANT_TAG="op13-live-$RUN_ID-${ROOT_SHA:0:12}"
 [ "$SMMU_MODE" = hold ] && WANT_TAG="$WANT_TAG-hold"
 [ "${OP13_EFS:-0}" = 1 ] && WANT_TAG="$WANT_TAG-efs"
+[ "$BOOT_MODE" = direct ] && WANT_TAG="$WANT_TAG-direct"
 live_serial() {
     local d
     for d in /sys/bus/usb/devices/*; do

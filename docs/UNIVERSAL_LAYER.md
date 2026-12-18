@@ -87,6 +87,9 @@ drivers. What is unknown is the order in which they can be started safely.
    Android, screen flashes, and power-off instead of reboot. It finds the
    driver that stops the phone; each fix goes into that phone's profile.
 3. Needs an unlocked bootloader that can `fastboot boot`.
+   On Qualcomm ABLs a header v3 image may get the phone's own kernel
+   started with the flashed `vendor_boot` and our ramdisk, with no second
+   kernel (`docs/LIVE_MODE.md`, "Direct boot"); the profiles stay the same.
 
 ## Other Qualcomm chips: checking before the phone
 

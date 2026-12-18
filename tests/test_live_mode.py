@@ -122,7 +122,7 @@ class PatcherTests(unittest.TestCase):
         s1 = (LIVE / "stage1/init").read_text()
         s2 = (LIVE / "stage2/init").read_text()
         self.assertIn('"$PROBE" = stage1', s1)
-        self.assertIn('[ "$PROBE" = kexec ] && probe_restart', s2)
+        self.assertIn('    kexec|init) probe_restart', s2)
         self.assertIn('[ "$PROBE" = modules ] && probe_restart', s2)
         # With no USB controller, stage 2 powers off (default) or restarts, except under QEMU.
         tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
@@ -394,6 +394,89 @@ class LiveScriptTests(unittest.TestCase):
             (Path(tmp) / "a.ko").write_bytes(b"x")
             with self.assertRaises(patcher.PatchError):
                 patcher.modules_archive(Path(tmp))
+
+
+def direct_base() -> bytes:
+    return patcher.newc([("op13", 0o040755, b""), ("init", 0o100755, b"#!/bin/busybox sh\n")])
+
+
+def read_newc(data: bytes) -> dict[str, bytes]:
+    """Files of concatenated newc archives, later ones overwriting earlier."""
+    files: dict[str, bytes] = {}
+    i = 0
+    while i < len(data):
+        if data[i:i + 6] != b"070701":
+            i += 1
+            continue
+        f = [int(data[i + 6 + 8 * n:i + 14 + 8 * n], 16) for n in range(13)]
+        size, namesize = f[6], f[11]
+        name = data[i + 110:i + 110 + namesize - 1].decode()
+        start = (i + 110 + namesize + 3) & ~3
+        files[name] = data[start:start + size]
+        i = (start + size + 3) & ~3
+    return files
+
+
+class DirectBootTests(unittest.TestCase):
+    def stock(self) -> bytes:
+        img = bytearray(boot_img(fake_image(b"lineage")))
+        img[44:44 + 9] = b"stock=one"
+        struct.pack_into("<I", img, 16, 0x1234)
+        return bytes(img)
+
+    def test_header_v3_keeps_the_kernel_and_names_our_init(self) -> None:
+        stock = self.stock()
+        img, release = patcher.direct_image(direct_base(), stock, SHA, patcher.DEFAULT_ROOT_URL, probe="init")
+        self.assertEqual(release, "6.6.144-android15-test")
+        self.assertEqual(img[:8], b"ANDROID!")
+        ksize, rsize, osv, hsize = struct.unpack_from("<4I", img, 8)
+        self.assertEqual(struct.unpack_from("<I", img, 40)[0], 3)
+        self.assertEqual((hsize, osv), (1580, 0x1234))
+        self.assertEqual(img[4096:4096 + ksize], patcher.boot_kernel(stock))
+        cmdline = img[44:44 + 1536].split(b"\0")[0].decode()
+        self.assertTrue(cmdline.startswith("stock=one "))
+        for flag in ("op13.direct=1", "rdinit=/init", "deferred_probe_timeout=30"):
+            self.assertIn(flag, cmdline.split())
+        rstart = 4096 + ((ksize + 4095) & ~4095)
+        ramdisk = img[rstart:rstart + rsize]
+        self.assertEqual(ramdisk[:2], b"\x1f\x8b")
+        files = read_newc(gzip.decompress(ramdisk))
+        self.assertIn("init", files)
+        meta = files["op13/meta.env"]
+        self.assertIn(b"PROBE=init\n", meta)
+        self.assertIn(b"BOOT=direct\n", meta)
+        self.assertEqual(len(img) % 4096, 0)
+
+    def test_carried_modules_go_into_the_one_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "modules.load").write_text("a.ko\n")
+            (Path(d) / "a.ko").write_bytes(b"ko")
+            mods = patcher.modules_archive(Path(d))
+        img, _ = patcher.direct_image(direct_base(), self.stock(), SHA, patcher.DEFAULT_ROOT_URL, modules=mods)
+        ksize, rsize = struct.unpack_from("<2I", img, 8)
+        rstart = 4096 + ((ksize + 4095) & ~4095)
+        files = read_newc(gzip.decompress(img[rstart:rstart + rsize]))
+        self.assertEqual(files["lib/modules/a.ko"], b"ko")
+        self.assertIn("op13/meta.env", files)
+
+    def test_refuses_bad_inputs(self) -> None:
+        with self.assertRaises(patcher.PatchError):
+            patcher.direct_image(b"junk", self.stock(), SHA, patcher.DEFAULT_ROOT_URL)
+        with self.assertRaises(patcher.PatchError):
+            patcher.direct_image(patcher.newc([("op13/init", 0o100644, b"")]), self.stock(), SHA,
+                                 patcher.DEFAULT_ROOT_URL)
+        with self.assertRaises(patcher.PatchError):
+            patcher.direct_image(direct_base(), self.stock(), SHA, patcher.DEFAULT_ROOT_URL, probe="stage1")
+        with self.assertRaises(patcher.PatchError):
+            patcher.make_boot_v3(b"k", b"r", 0, b"x" * 1536)
+
+    def test_stage2_knows_the_direct_boot(self) -> None:
+        s2 = (LIVE / "stage2/init").read_text()
+        self.assertIn("has_flag op13.direct=1 && DIRECT=1", s2)
+        self.assertIn("PROBE) case \"$v\" in kexec|init|modules)", s2)
+        b = (LIVE / "build_live_template.sh").read_text()
+        self.assertIn("file /init $HERE/stage2/init", b)
+        self.assertIn("op13-direct-base.cpio", b)
 
 
 if __name__ == "__main__":

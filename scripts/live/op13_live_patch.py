@@ -15,6 +15,16 @@ Subcommands:
   extract-kernel STOCK_BOOT -o Image
   patch --template T --stock-boot B --root-sha256 HEX [--root-url URL] [--shell-only]
         [--first-stage-modules DIR] -o OUT
+  direct --base op13-direct-base.cpio --stock-boot B [--kernel Image]
+         --root-sha256 HEX | --shell-only [--first-stage-modules DIR] -o OUT
+
+`direct` makes a header v3 boot.img with no stage 1: the LineageOS kernel
+from B (byte for byte, or --kernel) and our ramdisk (the stage 2 init and
+its tools, meta.env, and with --first-stage-modules the build's own
+first-stage modules). With header v3 the bootloader loads the phone's
+vendor_boot (device tree, command line, first-stage modules) and our ramdisk
+after it, and leaves init_boot out; with header v4 it would take the
+flashed init_boot's ramdisk instead of ours (Qualcomm ABL, BootLinux.c).
 """
 from __future__ import annotations
 
@@ -117,6 +127,8 @@ def newc(entries: list[tuple[str, int, bytes]]) -> bytes:
 
 
 PROBES = ("stage1", "kexec", "modules")
+# Probes of a direct image (there is no stage 1): init = stage 2 runs.
+DIRECT_PROBES = ("init", "modules")
 USB_FAIL = ("signal", "poweroff", "restart")
 
 
@@ -138,7 +150,7 @@ def make_meta(root_sha256: str, root_url: str, release: str, shell_only: bool = 
     if shell_only:
         meta += "SHELL_ONLY=1\n"
     if probe is not None:
-        if probe not in PROBES:
+        if probe not in PROBES + DIRECT_PROBES:
             raise PatchError(f"--probe must be one of {', '.join(PROBES)}")
         meta += f"PROBE={probe}\n"
     if usb_fail not in USB_FAIL:
@@ -206,6 +218,80 @@ def patch(template: bytes, stock_boot: bytes | None, root_sha256: str, root_url:
     return bytes(out), release
 
 
+# --- Direct boot (header v3, no stage 1) -------------------------------------
+BOOT_V3_HEADER = 1580          # 8 + 4*4 + 4*4 + 4 + 1536
+BOOT_V3_CMDLINE = 1536
+DIRECT_PAGE = 4096
+# rdinit=/init: ours, unpacked after the phone's vendor_boot ramdisk, so it
+# replaces any /init there; busybox switch_root (systemd) needs it at /init,
+# as in the tree stage 1 hands to kexec. fw_devlink and
+# deferred_probe_timeout: what stage 1 sets for the kexec chain (see
+# ci/live/stage1/init); the boot image's command line comes after
+# vendor_boot's, so these win over the same keys there.
+DIRECT_CMDLINE = ("op13.direct=1 rdinit=/init fw_devlink=permissive fw_devlink.strict=0 "
+                  "deferred_probe_timeout=30")
+CPIO_MAGIC = b"070701"
+
+
+def boot_header_v34(data: bytes) -> dict:
+    if data[:8] != BOOT_MAGIC:
+        raise PatchError("not an Android boot image (no ANDROID! magic)")
+    kernel_size, ramdisk_size, os_version, header_size = struct.unpack_from("<4I", data, 8)
+    header_version = struct.unpack_from("<I", data, 40)[0]
+    if header_version not in (3, 4):
+        raise PatchError(f"boot image header v{header_version}; only v3 and v4 are supported")
+    cmdline = data[44:44 + BOOT_V3_CMDLINE].split(b"\0", 1)[0]
+    return {"kernel_size": kernel_size, "ramdisk_size": ramdisk_size, "os_version": os_version,
+            "header_version": header_version, "cmdline": cmdline}
+
+
+def make_boot_v3(kernel: bytes, ramdisk: bytes, os_version: int, cmdline: bytes) -> bytes:
+    if len(cmdline) >= BOOT_V3_CMDLINE:
+        raise PatchError(f"command line is {len(cmdline)} bytes; header v3 holds {BOOT_V3_CMDLINE - 1}")
+    hdr = BOOT_MAGIC + struct.pack("<4I", len(kernel), len(ramdisk), os_version, BOOT_V3_HEADER)
+    hdr += b"\0" * 16 + struct.pack("<I", 3) + cmdline + b"\0" * (BOOT_V3_CMDLINE - len(cmdline))
+    assert len(hdr) == BOOT_V3_HEADER
+    out = bytearray(hdr)
+    for part in (kernel, ramdisk):
+        out += b"\0" * (_align(len(out), DIRECT_PAGE) - len(out))
+        out += part
+    out += b"\0" * (_align(len(out), DIRECT_PAGE) - len(out))
+    return bytes(out)
+
+
+def direct_image(base: bytes, stock_boot: bytes, root_sha256: str, root_url: str,
+                 shell_only: bool = False, modules: bytes | None = None, probe: str | None = None,
+                 usb_fail: str = "signal", kernel: bytes | None = None, init: str = "busybox",
+                 smmu: str = "early", efs: bool = False) -> tuple[bytes, str]:
+    """A header v3 boot.img: the kernel of stock_boot (unchanged) or `kernel`,
+    and the ramdisk base + first-stage modules (optional) + meta.env."""
+    if base[:6] != CPIO_MAGIC or b"TRAILER!!!" not in base[-512:]:
+        raise PatchError("the base is not an uncompressed newc cpio (op13-direct-base.cpio)")
+    if not re.search(rb"070701[0-9A-Fa-f]{104}init\0", base):
+        raise PatchError("the base has no /init")
+    stock = boot_header_v34(stock_boot)
+    if kernel is None:
+        kernel = boot_kernel(stock_boot)
+    image = decompress_kernel(kernel)
+    release = kernel_release(image)
+    if probe is not None and probe not in DIRECT_PROBES:
+        raise PatchError(f"--probe for a direct image must be one of {', '.join(DIRECT_PROBES)}")
+    meta = make_meta(root_sha256, root_url, release, shell_only, probe, usb_fail, init, smmu, efs)
+    meta += b"BOOT=direct\n"
+    # Later archives overwrite earlier files of the same name: the modules
+    # replace any of the same name from the phone's vendor_boot. One gzip
+    # stream: the bootloader puts it right after the vendor ramdisk, at an
+    # offset that need not be a multiple of 4, where the kernel takes only a
+    # compressed archive (an uncompressed cpio header must be 4-aligned).
+    cpio = base
+    if modules is not None:
+        cpio += gzip.decompress(modules) if modules[:2] == b"\x1f\x8b" else modules
+    cpio += newc([("op13", 0o040755, b""), ("op13/meta.env", 0o100644, meta)])
+    ramdisk = gzip.compress(cpio, compresslevel=9, mtime=0)
+    cmdline = (stock["cmdline"] + b" " + DIRECT_CMDLINE.encode()).strip()
+    return make_boot_v3(kernel, ramdisk, stock["os_version"], cmdline), release
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -245,6 +331,24 @@ def main(argv: list[str] | None = None) -> int:
                         "after 7 s x (1 + a USB state code), read from the time Android comes "
                         "back), poweroff, or restart after 60 s")
     p.add_argument("-o", "--output", type=Path, required=True)
+    d = sub.add_parser("direct", help="header v3 image with no stage 1 (see the top of this file)")
+    d.add_argument("--base", type=Path, required=True, help="op13-direct-base.cpio from the live build")
+    d.add_argument("--stock-boot", type=Path, required=True,
+                   help="LineageOS boot.img: its kernel (unless --kernel), command line and os_version")
+    d.add_argument("--kernel", type=Path, help="an arm64 Image instead of the boot.img's kernel")
+    d.add_argument("--init", choices=INITS, default="busybox")
+    d.add_argument("--smmu", choices=SMMUS, default="early")
+    d.add_argument("--efs", action="store_true")
+    d.add_argument("--root-sha256")
+    d.add_argument("--root-url", default=DEFAULT_ROOT_URL)
+    d.add_argument("--shell-only", action="store_true")
+    d.add_argument("--first-stage-modules", type=Path, metavar="DIR",
+                   help="carry these first-stage modules; without it the phone's own vendor_boot "
+                        "modules are used, which fit only the LineageOS build the phone runs")
+    d.add_argument("--probe", choices=DIRECT_PROBES,
+                   help="init: restart once stage 2 runs; modules: once the first-stage modules are in")
+    d.add_argument("--usb-fail", choices=USB_FAIL, default="signal")
+    d.add_argument("-o", "--output", type=Path, required=True)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "check-template":
@@ -256,6 +360,24 @@ def main(argv: list[str] | None = None) -> int:
             image = decompress_kernel(boot_kernel(args.stock_boot.read_bytes()))
             args.output.write_bytes(image)
             print(f"[+] {args.output}: {len(image)} bytes, Linux {kernel_release(image)}")
+        elif args.cmd == "direct":
+            if not args.root_sha256:
+                if not args.shell_only:
+                    raise PatchError("--root-sha256 is required unless --shell-only is given")
+                args.root_sha256 = "0" * 64
+            if args.output.exists():
+                raise PatchError(f"{args.output} exists; refusing to overwrite")
+            modules = modules_archive(args.first_stage_modules) if args.first_stage_modules else None
+            out, release = direct_image(args.base.read_bytes(), args.stock_boot.read_bytes(),
+                                        args.root_sha256, args.root_url, args.shell_only, modules,
+                                        args.probe, args.usb_fail,
+                                        args.kernel.read_bytes() if args.kernel else None,
+                                        args.init, args.smmu, args.efs)
+            tmp = args.output.with_name(args.output.name + ".tmp")
+            tmp.write_bytes(out)
+            os.replace(tmp, args.output)
+            print(f"[+] {args.output}: header v3, kernel {release}, {len(out)} bytes; "
+                  "for `fastboot boot` only, never flash it")
         else:
             if not args.root_sha256:
                 if not args.shell_only:

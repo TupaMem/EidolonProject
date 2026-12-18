@@ -131,6 +131,17 @@ jobs:
               --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
               --shell-only --probe "$probe" -o "$O/op13-live-probe-$probe.img"
           done
+          # Direct boot (header v3, no stage 1, no kexec): untested on a phone.
+          # op13-direct-probe-init restarts as soon as our init runs.
+          D=(--base "$A/op13-direct-base.cpio" --stock-boot "$L/images/boot.img" --shell-only)
+          python3 scripts/live/op13_live_patch.py direct "${D[@]}" --probe init \
+            -o "$O/op13-direct-probe-init.img"
+          python3 scripts/live/op13_live_patch.py direct "${D[@]}" \
+            --first-stage-modules "$L/modules/vendor_boot" -o "$O/op13-direct-shell.img"
+          # Without carried modules: the ones the bootloader takes from the
+          # phone's own vendor_boot (they fit only the same LineageOS build).
+          python3 scripts/live/op13_live_patch.py direct "${D[@]}" -o "$O/op13-direct-shell-flashed.img"
+          cp "$A/op13-direct-base.cpio" "$O/"
           cp "$RUNNER_TEMP/qcom-tools/op13-qcom-tools.tar.gz" "$O/"
           cp "$A/op13-live-template.img" "$L/firmware-reference.txt" "$L/super-layout.txt" "$L/kernel.config" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
           source "$RUNNER_TEMP/lineage-zip/lineage-build.env"

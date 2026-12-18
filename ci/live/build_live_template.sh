@@ -172,6 +172,30 @@ done
 "${KMAKE[@]}" -j"$JOBS" Image
 cp -- "$OUT/.config" "$ARTIFACT_DIR/stage1-kernel.config"
 
+# The ramdisk of a direct boot (no stage 1, scripts/live/op13_live_patch.py
+# direct): the same stage 2 tree as stage 1 hands to kexec, init at /init
+# (switch_root needs it there). Uncompressed newc; the patch tool adds the
+# modules and meta.env.
+cat > "$STAGE1/direct-base.list" <<LIST
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /tmp 0755 0 0
+dir /run 0755 0 0
+dir /bin 0755 0 0
+dir /op13 0755 0 0
+file /init $HERE/stage2/init 0755 0 0
+file /bin/busybox $TOOLS/busybox/busybox 0755 0 0
+file /bin/op13-reboot $TOOLS/op13-reboot 0755 0 0
+file /bin/op13-drm-test $TOOLS/op13-drm-test 0755 0 0
+file /bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755 0 0
+file /op13/modules.block $STAGE1/modules.block 0644 0 0
+file /op13/build.id $STAGE1/build.id 0644 0 0
+LIST
+"$OUT/usr/gen_init_cpio" "$STAGE1/direct-base.list" > "$ARTIFACT_DIR/op13-direct-base.cpio"
+[ "$(head -c 6 "$ARTIFACT_DIR/op13-direct-base.cpio")" = 070701 ] || { echo "[!] op13-direct-base.cpio is not a newc cpio" >&2; exit 1; }
+
 echo "[*] boot.img (header v4, kernel only)"
 python3 "$TOOLS/mkbootimg/mkbootimg.py" --header_version 4 \
     --kernel "$OUT/arch/arm64/boot/Image" -o "$ARTIFACT_DIR/op13-live-template.img"
@@ -197,5 +221,5 @@ storage_drivers=none
 device_tested=no
 flashable=no
 INFO
-(cd "$ARTIFACT_DIR" && sha256sum op13-live-template.img stage1-kernel.config BUILD_INFO.txt > SHA256SUMS)
+(cd "$ARTIFACT_DIR" && sha256sum op13-live-template.img op13-direct-base.cpio stage1-kernel.config BUILD_INFO.txt > SHA256SUMS)
 echo "[+] Built op13-live-template.img ($BOOT_IMG_BYTES bytes)."
