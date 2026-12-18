@@ -339,12 +339,30 @@ class InstallerBackEndTests(unittest.TestCase):
     def test_ui_buttons_and_power_menu(self) -> None:
         c = (UI / "op13-ui.c").read_text()
         for want in ("KEY_POWER", "KEY_VOLUMEUP", "EVIOCGBIT(EV_KEY", "#define IDLE_MS 15000",
-                     "#define LONG_MS 500", "lv_display_get_inactive_time(NULL) >= IDLE_MS",
+                     "#define LONG_MS 500", "lv_display_get_inactive_time(NULL)", "idle >= IDLE_MS",
                      'BACKEND, "power", how', '"off"', '"reboot"', '"bootloader"',
                      "EVIOCSCLOCKID", "data->timestamp = e.ms", "set_text(sb_ip"):
             self.assertIn(want, c)
         # touches while the screen is off go nowhere
         self.assertIn("if (!screen_on) {  // off: nothing on the glass counts", c)
+
+    def test_ui_fades_out_and_checks_touch_times(self) -> None:
+        c = (UI / "op13-ui.c").read_text()
+        timer = c[c.index("static void keys_timer(lv_timer_t *t)"):]
+        timer = timer[:timer.index("\n}\n")]
+        # 15 s untouched starts a fade, not the dark screen; it ends in
+        # screen_sleep, and activity on the way stops it.
+        self.assertIn("#define FADE_MS", c)
+        self.assertLess(timer.index("idle >= IDLE_MS"), timer.index("fading = 1"))
+        self.assertIn("el >= FADE_MS", timer)
+        self.assertIn("fading && idle < IDLE_MS", timer)
+        self.assertIn("fade_stop(1);", c[c.index("static void screen_wake(void)"):])
+        # the brightness the fade starts from is the one that comes back
+        sb = c[c.index("static void set_backlight(int on)"):]
+        sb = sb[:sb.index("\n}\n")]
+        self.assertIn("if (!bl_have_saved)", sb)
+        # a kernel time far off LVGL's clock is not used for a touch
+        self.assertIn("if (!tq.mono || off > 1000)", c)
 
     def test_networkmanager_waits_for_the_supplicant(self) -> None:
         s = (ROOT / "scripts/arch/op13-netd.sh").read_text()

@@ -282,6 +282,7 @@ static struct {
     struct tev { int x, y, down; uint32_t ms; } q[256];  // ms: when, on LVGL's clock
     int head, tail;   // q[tail..head) waits for LVGL
     int mono;         // the event times are CLOCK_MONOTONIC
+    int warned, logged;
     int last_x, last_y, last_down;
 } tq = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = -1};
 
@@ -370,11 +371,29 @@ static void *touch_thread(void *p)
                     // The kernel's time of the event (CLOCK_MONOTONIC, as LVGL's
                     // tick): LVGL weighs a fling by it, and events read in
                     // one go must not count as one instant.
+                    // A time more than a second off LVGL's clock is not
+                    // used (2026-12-18: touch did nothing on the phone with
+                    // the kernel's times taken as they came): a press dated
+                    // far off would count as long ago or not yet, and LVGL
+                    // then misreads it. The time of reading stands in.
+                    struct timespec ts;
+                    clock_gettime(CLOCK_MONOTONIC, &ts);
+                    uint32_t now = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
                     uint32_t ms = (uint32_t)(e->input_event_sec * 1000 + e->input_event_usec / 1000);
-                    if (!tq.mono) {  // the clock could not be set: the time of reading
-                        struct timespec ts;
-                        clock_gettime(CLOCK_MONOTONIC, &ts);
-                        ms = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+                    uint32_t off = now - ms;  // how long ago, if on the same clock
+                    if (!tq.mono || off > 1000) {
+                        if (tq.mono && !tq.warned) {
+                            tq.warned = 1;
+                            printf("op13-ui: touch times off LVGL's clock by %d ms; the time of reading is used\n",
+                                   (int)off);
+                        }
+                        ms = now;
+                    }
+                    if (tq.logged < 6) {  // the first touches in the log, for "touch does nothing"
+                        tq.logged++;
+                        printf("op13-ui: touch %s at %d,%d (screen %s)\n", down ? "down" : "up", (int)sx, (int)sy,
+                               screen_on ? "on" : "off");
+                        fflush(stdout);
                     }
                     tq_push((int)sx, (int)sy, down, ms ? ms : 1);
                 }
@@ -3464,7 +3483,6 @@ static void build_ui(void)
 // display_power for why DPMS is off by default).
 
 static uint32_t dpms_prop;
-static char bl_saved[16][16];
 
 static void set_dpms(uint64_t v)
 {
@@ -3498,46 +3516,91 @@ static void set_dpms(uint64_t v)
         fprintf(stderr, "op13-ui: DPMS %llu: %s\n", (unsigned long long)v, strerror(errno));
 }
 
-static void set_backlight(int on)
+// Every backlight's brightness is saved before the screen goes dark (the
+// fade starts from it) and put back when it comes on.
+static int bl_n, bl_have_saved;
+static char bl_path[16][300];
+static int bl_level[16];
+
+static int bl_read(const char *p)
 {
+    char v[16] = "";
+    FILE *f = fopen(p, "r");
+    if (f) {
+        if (!fgets(v, sizeof(v), f))
+            v[0] = 0;
+        fclose(f);
+    }
+    return atoi(v);
+}
+
+static void bl_write(int i, int v)
+{
+    FILE *f = fopen(bl_path[i], "w");
+    if (f) {
+        fprintf(f, "%d", v);
+        fclose(f);
+    }
+}
+
+static void bl_find(void)
+{
+    if (bl_n)
+        return;
     DIR *d = opendir("/sys/class/backlight");
     if (!d)
         return;
     struct dirent *e;
-    int i = 0;
-    char p[300], v[32];
-    while ((e = readdir(d)) && i < 16) {
+    while ((e = readdir(d)) && bl_n < 16) {
         if (e->d_name[0] == '.')
             continue;
-        snprintf(p, sizeof(p), "/sys/class/backlight/%s/brightness", e->d_name);
-        FILE *f;
-        if (!on) {
-            if ((f = fopen(p, "r"))) {
-                if (!fgets(bl_saved[i], sizeof(bl_saved[i]), f))
-                    bl_saved[i][0] = 0;
-                fclose(f);
-            }
-            snprintf(v, sizeof(v), "0");
-        } else {
-            snprintf(v, sizeof(v), "%.15s", atoi(bl_saved[i]) > 0 ? bl_saved[i] : "");
-            if (!v[0]) {  // nothing saved: half of the maximum
-                char mp[300], mv[16] = "";
-                snprintf(mp, sizeof(mp), "/sys/class/backlight/%s/max_brightness", e->d_name);
-                if ((f = fopen(mp, "r"))) {
-                    if (!fgets(mv, sizeof(mv), f))
-                        mv[0] = 0;
-                    fclose(f);
-                }
-                snprintf(v, sizeof(v), "%d", atoi(mv) / 2 > 0 ? atoi(mv) / 2 : 1);
-            }
-        }
-        if ((f = fopen(p, "w"))) {
-            fputs(v, f);
-            fclose(f);
-        }
-        i++;
+        snprintf(bl_path[bl_n], sizeof(bl_path[0]), "/sys/class/backlight/%.200s/brightness", e->d_name);
+        bl_n++;
     }
     closedir(d);
+}
+
+static void bl_save(void)  // the brightness to come back to
+{
+    bl_find();
+    for (int i = 0; i < bl_n; i++) {
+        int v = bl_read(bl_path[i]);
+        if (v <= 0) {  // already dark or unreadable: half of the maximum
+            char mp[300];
+            snprintf(mp, sizeof(mp), "%.*s/max_brightness", (int)(strlen(bl_path[i]) - strlen("/brightness")),
+                     bl_path[i]);
+            v = bl_read(mp) / 2;
+            if (v <= 0)
+                v = 1;
+        }
+        bl_level[i] = v;
+    }
+    bl_have_saved = 1;
+}
+
+// FRAC in thousandths of the saved brightness (0: dark, 1000: as it was).
+static void bl_set(int frac)
+{
+    if (!bl_have_saved)
+        bl_save();
+    for (int i = 0; i < bl_n; i++) {
+        int v = (int)((long)bl_level[i] * frac / 1000);
+        if (frac > 0 && v < 1)
+            v = 1;  // 0 is off on some panels; the fade ends with off itself
+        bl_write(i, v);
+    }
+}
+
+static void set_backlight(int on)
+{
+    if (on) {
+        bl_set(1000);
+        bl_have_saved = 0;  // the next dark saves it again: the user may change it
+    } else {
+        if (!bl_have_saved)  // a fade has saved it already
+            bl_save();
+        bl_set(0);
+    }
 }
 
 // 2026-12-18 on the phone: after DPMS off and on, the AA569 command-mode
@@ -3580,12 +3643,26 @@ static void display_power(int on)
 
 #define IDLE_MS 15000
 #define LONG_MS 500
+#define FADE_MS 1200  // the screen fades out over this before it goes off
+
+static int fading;           // the backlight is going down after 15 s untouched
+static uint32_t fade_t;      // when it started
 
 static lv_obj_t *pm, *pm_card, *pm_ssh, *pm_usb, *pm_tiles, *pm_busy;
 static int pm_open;
 
+static void fade_stop(int restore)  // a touch or a key during the fade: back as it was
+{
+    if (!fading)
+        return;
+    fading = 0;
+    if (restore && !dump_mode)
+        bl_set(1000);
+}
+
 static void screen_wake(void)
 {
+    fade_stop(1);
     if (!screen_on)
         display_power(1);
     lv_display_trigger_activity(NULL);
@@ -3594,6 +3671,7 @@ static void screen_wake(void)
 static void power_menu_close(void);
 static void screen_sleep(void)
 {
+    fade_stop(0);  // the brightness saved when it began is the one to come back to
     power_menu_close();
     if (screen_on)
         display_power(0);
@@ -3755,8 +3833,31 @@ static void keys_timer(lv_timer_t *t)
         screen_wake();
         power_menu_open();
     }
-    if (screen_on && !pw_down && lv_display_get_inactive_time(NULL) >= IDLE_MS)
-        screen_sleep();
+    // 15 s untouched: the backlight goes down over FADE_MS (most of the drop
+    // at the start, as the eye sees brightness), then the screen is off. A
+    // touch or a key on the way brings it back.
+    if (screen_on && !pw_down) {
+        uint32_t idle = lv_display_get_inactive_time(NULL);
+        if (fading && idle < IDLE_MS) {
+            fade_stop(1);
+        } else if (!fading && idle >= IDLE_MS) {
+            if (dump_mode) {
+                screen_sleep();
+            } else {
+                bl_save();
+                fading = 1, fade_t = lv_tick_get();
+            }
+        }
+        if (fading) {
+            uint32_t el = lv_tick_elaps(fade_t);
+            if (el >= FADE_MS) {
+                screen_sleep();
+            } else {
+                long left = 1000 - (long)el * 1000 / FADE_MS;  // 1000 .. 0
+                bl_set((int)(left * left / 1000));
+            }
+        }
+    }
     if (!keys_have_power) {  // the power key's driver may come later
         static uint32_t looked;
         if (lv_tick_elaps(looked) >= 3000) {
