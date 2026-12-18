@@ -407,7 +407,7 @@ user() {
     printf '%s\n' "$name" > /etc/op13/user
     : > /etc/op13/ssh-password
     # The SSH server restarts and lets this account in (busybox init respawns it).
-    pkill -f '^/usr/bin/sshd -D' 2>/dev/null || true
+    pkill -f '^(sshd: )?/usr/bin/sshd -D' 2>/dev/null || true
     echo "user $name: password and key login, sudo"
 }
 
@@ -453,7 +453,7 @@ password() {
     : > /etc/op13/ssh-password
     : > /etc/op13/root-password
     # The SSH server restarts with password login (busybox init respawns it).
-    pkill -f '^/usr/bin/sshd -D' 2>/dev/null || true
+    pkill -f '^(sshd: )?/usr/bin/sshd -D' 2>/dev/null || true
     echo "password login on for root"
 }
 

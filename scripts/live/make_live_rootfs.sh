@@ -226,6 +226,11 @@ fakeroot -- bash -Eeuo pipefail -c '
     chmod 0700 "$root/root/.ssh"
     cp -- "$SSH_PUBKEY" "$root/root/.ssh/authorized_keys"
     chmod 0600 "$root/root/.ssh/authorized_keys"
+    # Password login on in sshd_config itself; accounts stay locked with "*"
+    # until a password is set on the screen (or by op13-installer password).
+    sed -i "s/^#*PasswordAuthentication .*/PasswordAuthentication yes/" "$root/etc/ssh/sshd_config"
+    grep -q "^PasswordAuthentication yes" "$root/etc/ssh/sshd_config" ||
+        echo "PasswordAuthentication yes" >> "$root/etc/ssh/sshd_config"
     cat > "$root/usr/lib/op13-live/sshd-run" <<RUN
 #!/bin/sh
 # Started by the live boot (busybox init, PID 1) inside this root.
@@ -233,14 +238,14 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
 mkdir -p /run/sshd
 ssh-keygen -A >/dev/null 2>&1
 # Over USB and Wi-Fi alike: root, and your own account once it was made on
-# the screen (op13-installer user). Key login always; password login only
-# once a password was set; root by password only after op13-installer password.
+# the screen (op13-installer user). Key login always; password login
+# (PasswordAuthentication yes in sshd_config) once an account has a password;
+# root by password only after op13-installer password.
 users=root
 [ -s /etc/op13/user ] && users="root \$(head -n 1 /etc/op13/user)"
-pa=no; rl=prohibit-password
-[ -e /etc/op13/ssh-password ] && pa=yes
+rl=prohibit-password
 [ -e /etc/op13/root-password ] && rl=yes
-exec /usr/bin/sshd -D -e -o "AllowUsers \$users" -o PasswordAuthentication=\$pa -o PermitRootLogin=\$rl
+exec /usr/bin/sshd -D -e -o "AllowUsers \$users" -o PermitRootLogin=\$rl
 RUN
     chmod 0755 "$root/usr/lib/op13-live/sshd-run"
     # No password works until one is set on the screen: the tarball ships

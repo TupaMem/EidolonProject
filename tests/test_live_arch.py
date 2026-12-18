@@ -422,7 +422,8 @@ class MicroSystemTests(unittest.TestCase):
         for want in ('"respawn /usr/local/bin/op13-klog"', '"once /usr/local/bin/op13-firstboot"',
                      "op13-firstboot.service", "op13-klog.service", "Storage=volatile",
                      "usr/lib/op13/release.build", "IgnorePkg = linux-aarch64 linux-firmware",
-                     "-zlz4hc,12 -C65536 -Eztailpacking"):
+                     "-zlz4hc,12 -C65536 -Eztailpacking",
+                     "s/^#*PasswordAuthentication .*/PasswordAuthentication yes/"):
             self.assertIn(want, s)
         arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
         rs = arch[arch.index("RS_SHA="):arch.index("QCOM_TOOLS=")]

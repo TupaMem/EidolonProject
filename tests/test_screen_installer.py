@@ -299,13 +299,15 @@ class InstallerBackEndTests(unittest.TestCase):
         for want in ('useradd -m -G "$USER_GROUPS" -s /bin/bash "$name"', "chpasswd",
                      "/root/.ssh/authorized_keys", "%%wheel ALL=(ALL:ALL) ALL",
                      "chmod 0440 /etc/sudoers.d/10-op13-wheel", "/etc/op13/user",
-                     ": > /etc/op13/ssh-password"):
+                     ": > /etc/op13/ssh-password",
+                     "pkill -f '^(sshd: )?/usr/bin/sshd -D' 2>/dev/null || true"):
             self.assertIn(want, u)
         self.assertNotIn("root-password", u)  # root stays key only
         self.assertIn('[ -s /etc/op13/user ] && pkgs="${pkgs:+$pkgs }sudo"', s)
         self.assertIn('kv user "$(head -n 1 /etc/op13/user 2>/dev/null)"', s)
         p = s[s.index("\npassword() {"):]
         self.assertIn(": > /etc/op13/root-password", p)
+        self.assertIn("pkill -f '^(sshd: )?/usr/bin/sshd -D' 2>/dev/null || true", p)
 
     def test_password_and_safety(self) -> None:
         s = INSTALLER.read_text()
@@ -406,13 +408,15 @@ class InstallerBackEndTests(unittest.TestCase):
 class InstallerImageTests(unittest.TestCase):
     def test_root_parts(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
-        for want in ('-o "AllowUsers \\$users" -o PasswordAuthentication=\\$pa -o PermitRootLogin=\\$rl',
-                     "pa=no; rl=prohibit-password", "[ -e /etc/op13/ssh-password ] && pa=yes",
-                     "[ -e /etc/op13/root-password ] && rl=yes", "s/^root:[^:]*:/root:*:/",
+        for want in ('-o "AllowUsers \\$users" -o PermitRootLogin=\\$rl',
+                     'sed -i "s/^#*PasswordAuthentication .*/PasswordAuthentication yes/" "$root/etc/ssh/sshd_config"',
+                     "rl=prohibit-password", "[ -e /etc/op13/root-password ] && rl=yes",
+                     "s/^root:[^:]*:/root:*:/",
                      "/usr/lib/op13-live/screen-run", '"once /usr/local/bin/op13-modem-auto"',
                      "op13-installer op13-modem-auto", "usr/lib/op13/install.profiles",
                      "usr/lib/op13/installer.on"):
             self.assertIn(want, s)
+        self.assertNotIn("PasswordAuthentication=\\$pa", s)
         run = s[s.index("usr/lib/op13-live/sshd-run"):s.index("usr/lib/op13-live/screen-run")]
         self.assertNotIn("ListenAddress", run)
 
