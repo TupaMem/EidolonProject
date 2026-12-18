@@ -77,6 +77,31 @@ class Op13TestScriptTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("not empty", r.stderr)
 
+    def test_fetch_downloads_each_artifact_and_resumes(self):
+        gh = self.t / "fake-gh"
+        calls = self.t / "gh-calls"
+        gh.write_text(
+            "#!/bin/sh\n"
+            f"echo \"$*\" >> {calls}\n"
+            "case \"$1 $2\" in\n"
+            "  'api repos/'*) echo '11 op13-qcom-tools-40-1 100'; echo '12 op13-live-lineage-40-1 200' ;;\n"
+            "  'auth token') exit 1 ;;\n"
+            "  'run download')\n"
+            "    while [ $# -gt 0 ]; do case \"$1\" in -n) n=$2; shift ;; -D) d=$2; shift ;; esac; shift; done\n"
+            f"    [ \"$n\" = op13-live-lineage-40-1 ] && [ ! -e {calls}.fail ] && {{ : > {calls}.fail; exit 1; }}\n"
+            "    mkdir -p \"$d\"; echo img > \"$d/$n.img\"; (cd \"$d\" && sha256sum \"$n.img\" > SHA256SUMS) ;;\n"
+            "esac\n")
+        gh.chmod(0o755)
+        d = self.t / "dl"
+        r = self.run_it("fetch", "50203526550", str(d), OP13_GH=str(gh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("run the same command again", r.stderr)
+        r = self.run_it("fetch", "50203526550", str(d), OP13_GH=str(gh))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("op13-qcom-tools-40-1 already here", r.stderr)
+        self.assertIn("op13-live-lineage-40-1/op13-live-lineage-40-1.img", r.stdout)
+        self.assertEqual(calls.read_text().count("-n op13-qcom-tools-40-1"), 1)
+
     def test_unknown_command_shows_usage(self):
         r = self.run_it("nope")
         self.assertEqual(r.returncode, 2)

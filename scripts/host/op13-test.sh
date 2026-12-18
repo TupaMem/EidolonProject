@@ -2,7 +2,7 @@
 # One PC-side script for trial runs on the OnePlus 13: download images, boot
 # them, watch the USB port, collect logs, back up and install.
 #
-#   bash scripts/host/op13-test.sh fetch RUN_ID [DIR]      download a CI run's artifacts into a new folder, check SHA256SUMS
+#   bash scripts/host/op13-test.sh fetch RUN_ID [DIR]      download a CI run's artifacts into a new folder (with progress; run again to resume), check SHA256SUMS
 #   bash scripts/host/op13-test.sh state                   what the phone is on USB right now
 #   bash scripts/host/op13-test.sh watch [SECONDS]         log every USB change and read the serial port (default: until Ctrl-C)
 #   bash scripts/host/op13-test.sh boot IMAGE [SECONDS]    fastboot boot IMAGE (never flash), then watch (default 1000 s)
@@ -135,9 +135,37 @@ case "$cmd" in
     fetch)
         run="${1:-}"; dir="${2:-./op13-run-${1:-}}"
         case "$run" in ''|*[!0-9]*) die "usage: op13-test.sh fetch RUN_ID [DIR]" ;; esac
-        if [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then die "$dir is not empty; pick a new folder"; fi
-        mkdir -p "$dir"
-        "$GH" run download "$run" -R "$GH_REPO" -D "$dir"
+        # A folder this command started for the same run is resumed: finished
+        # artifacts are skipped, the rest downloaded again.
+        if [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ] && [ ! -e "$dir/.op13-fetch-$run" ]; then
+            die "$dir is not empty; pick a new folder"
+        fi
+        mkdir -p "$dir"; : > "$dir/.op13-fetch-$run"
+        arts="$("$GH" api "repos/$GH_REPO/actions/runs/$run/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.name) \(.size_in_bytes)"')" \
+            || die "could not list the artifacts of run $run (gh auth login?)"
+        [ -n "$arts" ] || die "run $run has no artifacts (still running, or expired)"
+        token="$("$GH" auth token 2>/dev/null || true)"
+        while read -r id name size; do
+            case "$id$name" in *[!A-Za-z0-9._-]*) die "unexpected artifact entry: $id $name" ;; esac
+            if [ -e "$dir/$name/.complete" ]; then say "$name already here"; continue; fi
+            say "downloading $name ($((size / 1048576)) MiB)"
+            rm -rf -- "${dir:?}/$name" "$dir/$name.zip"
+            if [ -n "$token" ] && command -v curl >/dev/null && command -v unzip >/dev/null; then
+                # curl shows progress and retries; it does not send the token on
+                # to the storage host GitHub redirects to.
+                curl -fL --retry 5 --retry-delay 3 --connect-timeout 30 --progress-bar \
+                    -H "Authorization: Bearer $token" -o "$dir/$name.zip" \
+                    "https://api.github.com/repos/$GH_REPO/actions/artifacts/$id/zip" \
+                    || die "download of $name failed; run the same command again to retry"
+                unzip -q -o "$dir/$name.zip" -d "$dir/$name" || die "$name.zip did not unpack; run the same command again"
+                rm -f -- "$dir/$name.zip"
+            else
+                "$GH" run download "$run" -R "$GH_REPO" -n "$name" -D "$dir/$name" \
+                    || die "download of $name failed; run the same command again to retry"
+            fi
+            : > "$dir/$name/.complete"
+        done <<< "$arts"
         while IFS= read -r sums; do
             say "checking $sums"
             (cd "$(dirname "$sums")" && sha256sum -c SHA256SUMS)
