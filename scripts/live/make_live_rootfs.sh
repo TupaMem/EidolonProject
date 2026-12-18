@@ -304,7 +304,8 @@ MARK
     # each line inside this root ("once" or "respawn", then the command).
     printf "%s\n" "# kind command (stage 2 runs these in this root under busybox init)" \
         "respawn /usr/local/bin/op13-klog" "respawn /usr/local/bin/op13-netd udev" \
-        "respawn /usr/local/bin/op13-netd dbus" "respawn /usr/local/bin/op13-netd nm" \
+        "respawn /usr/local/bin/op13-netd dbus" "respawn /usr/local/bin/op13-netd wpa" \
+        "respawn /usr/local/bin/op13-netd nm" \
         "once /usr/local/bin/op13-firstboot" "once /usr/local/bin/op13-modem-auto" \
         > "$root/usr/lib/op13/inittab"
     # The on-screen installer: package sets (ID, ticked or not, title,

@@ -7,6 +7,9 @@
 #                    compositors read devices from udev), then a trigger of
 #                    the network devices only
 #   op13-netd dbus   the system D-Bus
+#   op13-netd wpa    wpa_supplicant on D-Bus for NetworkManager: Arch's D-Bus
+#                    file starts it only through systemd, so without
+#                    systemd NetworkManager shows Wi-Fi as "unavailable"
 #   op13-netd nm     NetworkManager, once op13-firstboot has installed it
 #
 # Under systemd the same three are ordinary units and this is not used.
@@ -42,10 +45,14 @@ case "${1:-}" in
         dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null
         dbus-uuidgen --ensure 2>/dev/null
         exec /usr/bin/dbus-daemon --system --nofork --nopidfile ;;
+    wpa)
+        [ -x /usr/bin/wpa_supplicant ] || { sleep 30; exit 0; }
+        wait_for /run/dbus/system_bus_socket 30 || exit 0
+        exec /usr/bin/wpa_supplicant -u -s -O /run/wpa_supplicant ;;
     nm)
         # Until op13-firstboot has installed it, look again every 30 s.
         [ -x /usr/bin/NetworkManager ] || { sleep 30; exit 0; }
         wait_for /run/dbus/system_bus_socket 30 || exit 0
         exec /usr/bin/NetworkManager --no-daemon ;;
-    *) echo "usage: op13-netd udev|dbus|nm" >&2; sleep 5; exit 2 ;;
+    *) echo "usage: op13-netd udev|dbus|wpa|nm" >&2; sleep 5; exit 2 ;;
 esac
