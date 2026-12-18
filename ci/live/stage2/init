@@ -805,10 +805,14 @@ smmu_kick() {
 smmu_first() {
     release_held
     i=0
-    while [ $i -lt 25 ]; do
+    # 15 s in all, not more: the kernel's deferred-probe timeout runs out
+    # about 30 s after the last module loaded, and USB has to be probed
+    # again before that; with a 25 s wait the next boot gave flash code 10
+    # (QMP PHY unbound), most likely for that reason.
+    while [ $i -lt 15 ]; do
         if is_bound "$APPS_SMMU"; then log "apps-smmu bound ${i} s after the camera CRM/RSC"; return 0; fi
-        if [ $i -eq 10 ]; then
-            log "apps-smmu still unbound after 10 s; probing it again"
+        if [ $i -eq 7 ]; then
+            log "apps-smmu still unbound after 7 s; probing it again"
             smmu_why
             smmu_kick
         fi
@@ -817,7 +821,7 @@ smmu_first() {
     smmu_why
     f="/sys/bus/platform/devices/$APPS_SMMU/driver_override"
     [ -w "$f" ] && echo op13-hold > "$f"
-    log "apps-smmu still unbound after 25 s; held, so devices start without it (Wi-Fi stays off: op13-modem-start)"
+    log "apps-smmu still unbound after 15 s; held, so devices start without it (Wi-Fi stays off: op13-modem-start)"
     return 1
 }
 if [ "$SMMU" = early ] && ! has_flag op13.qemu; then
