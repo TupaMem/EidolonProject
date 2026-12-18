@@ -145,6 +145,9 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
 if ! grep -qw devtmpfs /proc/filesystems; then
     mdev -s
+    # mdev makes the standard nodes 0660 root:root; a non-root SSH user needs
+    # /dev/null, /dev/tty and friends (ssh kitten failed on /dev/null).
+    chmod 0666 /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/tty /dev/ptmx 2>/dev/null || true
     mdev -d 2>/dev/null || echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
 fi
 cmdline="$(cat /proc/cmdline)"

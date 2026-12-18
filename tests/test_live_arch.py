@@ -325,6 +325,14 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn("ln -s /proc/self/fd /dev/fd", init)
         self.assertIn("    write_release /newroot/etc/op13-release\n    clock_floor\n    guard_block_devices", init)
 
+    def test_standard_dev_nodes_are_world_writable(self) -> None:
+        # mdev creates /dev/null and friends 0660 root:root; a non-root SSH
+        # shell could not even redirect to /dev/null (ssh kitten failed).
+        init = (ROOT / "ci/live/stage2/init").read_text()
+        want = "chmod 0666 /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/tty /dev/ptmx"
+        self.assertIn(want, init)
+        self.assertLess(init.index("mdev -s"), init.index(want))
+
     def test_mirror_pick_ranks_and_refreshes_the_list(self) -> None:
         # 2026-12-18: via a VPN the geo mirror led to va.us and pacman -Syu
         # stopped on "Operation too slow"; the three fastest regional mirrors
