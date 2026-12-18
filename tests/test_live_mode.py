@@ -175,6 +175,11 @@ class PatcherTests(unittest.TestCase):
             patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True, None, "halt; x")
         c = (LIVE / "tools/op13-reboot.c").read_text()
         self.assertIn("LINUX_REBOOT_CMD_POWER_OFF", c)
+        restart2 = c.index("LINUX_REBOOT_CMD_RESTART2")
+        restart = c.index("LINUX_REBOOT_CMD_RESTART,")
+        self.assertLess(restart2, restart)
+        self.assertIn("perror(\"op13-reboot: restart2\")", c[restart2:restart])
+        self.assertIn("return 1;", c[restart2:restart])
 
     def test_cli_refuses_to_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

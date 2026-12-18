@@ -465,8 +465,8 @@ if [ "$SKIP_BOOT" = 1 ]; then
 elif ! fastboot devices 2>/dev/null | grep -q fastboot; then
     if live_running; then
         # Still in a live boot: ask its shell on the USB serial port to
-        # restart. This phone's PMIC may drop the "bootloader" reason and
-        # start Android instead; adb then takes it to the bootloader.
+        # restart. If the PMIC drops the "bootloader" reason and Android
+        # starts instead, adb takes it to the bootloader.
         say "the phone is still in a live boot; restarting it from its serial shell"
         tty="$(ls /dev/ttyACM* 2>/dev/null | head -n 1)"
         [ -n "$tty" ] || die "No /dev/ttyACM* for the live shell; hold Power + Volume down instead."
