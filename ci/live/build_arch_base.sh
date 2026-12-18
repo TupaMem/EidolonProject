@@ -48,8 +48,13 @@ rm -f alarm.tar.gz
 
 cleanup() {
     for m in dev/pts dev proc sys; do mountpoint -q "$R/$m" && umount -l "$R/$m"; done
+    mountpoint -q "$R" && umount -l "$R"
 }
 trap cleanup EXIT
+# The root has to be a mount point of its own (as arch-chroot does it):
+# pacman's free space check looks the cache folder up in /proc/mounts and
+# stops with "could not determine cachedir mount point" otherwise.
+mount --bind "$R" "$R"
 mount -t proc proc "$R/proc"
 mount -t sysfs sys "$R/sys"
 mount --bind /dev "$R/dev"

@@ -365,7 +365,7 @@ class InstallerImageTests(unittest.TestCase):
         b = (ROOT / "ci/live/build_arch_base.sh").read_text()
         for want in ("68B3537F39A313B3E574D06777193F152BDBE6A6", "VALIDSIG",
                      'EXTRA_PKGS="networkmanager wpa_supplicant iw"', '"$R/etc/pacman.d/gnupg"',
-                     "--numeric-owner -cpf"):
+                     "--numeric-owner -cpf", 'mount --bind "$R" "$R"'):
             self.assertIn(want, b)
 
     def test_host_script_takes_the_base_and_reads_efs_by_default(self) -> None:
