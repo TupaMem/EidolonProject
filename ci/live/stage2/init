@@ -573,6 +573,24 @@ ExecStart=/usr/lib/op13-live/governor
 WantedBy=multi-user.target
 UNIT
     ln -sf ../op13-governor.service "$u/multi-user.target.wants/op13-governor.service"
+    # udev's coldplug is off (systemd-udev-trigger masked), so the network
+    # devices that already exist need one trigger, as op13-netd does under
+    # busybox, before NetworkManager can see them.
+    cat > "$u/op13-net-trigger.service" <<'UNIT'
+[Unit]
+Description=Trigger udev for existing network devices (op13 live boot)
+After=systemd-udevd.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/udevadm trigger --subsystem-match=net --action=add
+ExecStart=/usr/bin/udevadm settle -t 20
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../op13-net-trigger.service "$u/multi-user.target.wants/op13-net-trigger.service"
     # The panel comes on by itself once SSH is up (build 37: the bootloader's
     # panel from the command line, colour bars by op13-drm-test).
     cat > "$u/op13-display.service" <<'UNIT'
@@ -637,8 +655,10 @@ ExecStart=
 ExecStart=-/usr/bin/agetty --autologin root --noclear --keep-baud 115200 - $TERM
 UNIT
     ln -sf /usr/lib/systemd/system/serial-getty@.service "$u/getty.target.wants/serial-getty@ttyGS0.service"
+    # Arch's own sshd.service and getty@tty1.service are enabled in the base
+    # tarball; the live boot has its own sshd-run (account rules) and no VT.
     for unit in systemd-udev-trigger.service systemd-firstboot.service systemd-networkd.service \
-            systemd-networkd.socket; do
+            systemd-networkd.socket sshd.service getty@tty1.service; do
         ln -sf /dev/null "$u/$unit"
     done
     ln -sf /usr/lib/systemd/system/multi-user.target "$u/default.target"
