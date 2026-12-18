@@ -214,7 +214,7 @@ class SmmuOrderTests(unittest.TestCase):
 
     def test_smmu_before_usb(self) -> None:
         init = INIT.read_text()
-        call = init.index("\n    if smmu_first; then\n")
+        call = init.index("\n    smmu_first\n")
         self.assertLess(init.index("\nis_bound() {"), call)
         self.assertLess(init.index('probe_restart "first-stage modules loaded"'), call)
         self.assertLess(call, init.index("\nreprobe_usb_chain\n"))
@@ -391,16 +391,19 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn("pacman_retry pacman -Syy --noconfirm", s)
         self.assertIn("pacman_retry pacman -S --needed --noconfirm archlinuxarm-keyring", s)
 
-    def test_touch_controller_rebound_after_gpi_dma(self) -> None:
+    def test_touch_spi_driver_waits_for_gpi_dma(self) -> None:
         # 2026-12-18: touch probed on spi0 before GPI DMA bound and failed
-        # for good ("Failed to get tx DMA ch 0"); stage 2 rebinds the
-        # controller in the background once GPI DMA is up.
+        # for good ("Failed to get tx DMA ch 0"); rebinding the controller
+        # by hand reset the phone. The SPI driver now loads after GPI DMA.
         init = (ROOT / "ci/live/stage2/init").read_text()
-        self.assertIn("TOUCH_SPI=a90000.spi", init)
-        self.assertIn("    if smmu_first; then\n        has_flag op13.no_touch_fix || touch_watch &\n    fi", init)
-        w = init[init.index("touch_watch() {"):]
-        self.assertLess(w.index("gpi_bound"), w.index('/unbind"'))
-        self.assertLess(w.index('/unbind"'), w.index('/bind"'))
+        self.assertNotIn("/unbind", init[init.index("late_modules() {"):init.index("late_modules() {") + 1500])
+        self.assertIn('LATE_MODULES="spi-msm-geni"', init)
+        self.assertIn('[ "$LATE_HELD" = 1 ] && for b in $LATE_MODULES', init)
+        self.assertLess(init.index("\nLATE_HELD=1\n"), init.index("\nload_list /lib/modules\n"))
+        self.assertLess(init.index("\n    smmu_first\n"), init.index("\nlate_modules\n"))
+        self.assertLess(init.index("\nlate_modules\n"), init.index("reprobe_usb_chain\nsleep 2"))
+        w = init[init.index("late_modules() {"):]
+        self.assertLess(w.index("gpi_bound"), w.index("LATE_HELD=0"))
 
     def test_doctor_runs_on_this_machine(self) -> None:
         r = subprocess.run(["bash", str(ROOT / "scripts/arch/op13-doctor.sh"), "--env"],

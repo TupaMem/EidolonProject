@@ -254,6 +254,7 @@ is_blocked() {
         *ufs*|*rpmb*|*sdhci*|*mmc*) return 0 ;;
     esac
     for b in $DEBUG_BLOCK; do [ "$1" = "$b" ] && return 0; done
+    [ "$LATE_HELD" = 1 ] && for b in $LATE_MODULES; do [ "$1" = "$b" ] && return 0; done
     [ -r /op13/modules.block ] && grep -qx "$1" /op13/modules.block && return 0
     return 1
 }
@@ -290,6 +291,11 @@ DEBUG_BLOCK=""
 DEBUG_BIND="rpmh-regulator"
 DEBUG_SKIP_RAIL="ldob5"
 DEBUG_LATE_RAIL="ldob5"
+# Held out of the early lists until the SMMU and GPI DMA are bound
+# (late_modules): the touch SPI controller must not start before GPI DMA.
+LATE_MODULES="spi-msm-geni"
+LATE_HELD=1
+has_flag op13.no_late_spi && LATE_HELD=0
 # Retry passes per list; 0 means until a pass loads nothing new.
 LOAD_PASSES=0
 # The modules the single-retry loader of builds up to 14 never reached, in
@@ -873,10 +879,10 @@ smmu_first() {
 # the SMMU: "spi_geni a90000.spi: Failed to get tx DMA ch 0", "Couldn't
 # select mode -22", "syna_dev_probe: Fail to connect to the device", and no
 # touchpanel input. On the boot where touch worked GPI DMA joined its IOMMU
-# group 3 ms before the probe. The controller keeps that first failed DMA
-# setup, so in the background: once GPI DMA is bound, rebind the controller
-# (its touch device is created again and probed), at most twice.
-TOUCH_SPI=a90000.spi
+# group 3 ms before the probe. Rebinding the controller later reset the
+# phone (by hand, same day), so instead the SPI driver (spi-msm-geni) is
+# held out of the early module lists and loaded only once the SMMU and every
+# GPI DMA engine are bound (late_modules, after smmu_first).
 has_touch() { grep -qi touchpanel /sys/class/input/*/device/name 2>/dev/null; }
 gpi_bound() {  # every GPI DMA engine, not just one
     n=0
@@ -887,43 +893,28 @@ gpi_bound() {  # every GPI DMA engine, not just one
     done
     [ $n -gt 0 ]
 }
-touch_watch() {
-    i=0
-    while [ $i -lt 40 ]; do
-        has_touch && { log "touch: touchpanel input up after ${i} s"; return 0; }
-        # Give the driver's own probe (power on, reset: about 0.5 s) a chance.
-        [ $i -ge 6 ] && break
-        sleep 1; i=$((i + 1))
+late_modules() {
+    j=0
+    while ! gpi_bound && [ $j -lt 5 ]; do sleep 1; j=$((j + 1)); done
+    if gpi_bound; then log "GPI DMA bound; loading $LATE_MODULES"
+    else log "GPI DMA still unbound after 5 s; loading $LATE_MODULES anyway (touch will most likely fail)"; fi
+    LATE_HELD=0
+    for m in $LATE_MODULES; do
+        is_loaded "$m" && continue
+        [ -f "/lib/modules/$m.ko" ] || continue
+        insmod "/lib/modules/$m.ko" $(mod_opts "$m") 2>>/run/op13-modules.err || echo "failed: $m" >> /run/op13-modules.err
     done
-    t=0
-    for r in 1 2; do
-        j=0
-        while ! gpi_bound && [ $j -lt 15 ]; do sleep 1; j=$((j + 1)); done
-        gpi_bound || { log "touch: no touchpanel and GPI DMA never bound; left as is"; return 1; }
-        d="/sys/bus/platform/devices/$TOUCH_SPI"
-        [ -e "$d/driver" ] || { log "touch: $TOUCH_SPI has no driver; left as is"; return 1; }
-        drv="$(readlink -f "$d/driver")"
-        log "touch: no touchpanel input; rebinding $TOUCH_SPI (${drv##*/}), try $r"
-        echo "$TOUCH_SPI" > "$drv/unbind" 2>/dev/null
-        sleep 1
-        echo "$TOUCH_SPI" > "$drv/bind" 2>/dev/null
-        t=0
-        while [ $t -lt 5 ]; do
-            has_touch && { log "touch: touchpanel input up after the rebind"; return 0; }
-            sleep 1; t=$((t + 1))
-        done
-    done
-    log "touch: still no touchpanel input after two rebinds"
-    return 1
+    # Anything in the lists that needed them.
+    load_list /lib/modules
+    ( sleep 3; has_touch && log "touch: touchpanel input up" || log "touch: no touchpanel input 3 s after $LATE_MODULES" ) &
 }
 
 if [ "$SMMU" = early ] && ! has_flag op13.qemu; then
-    if smmu_first; then
-        has_flag op13.no_touch_fix || touch_watch &
-    fi
+    smmu_first
 else
     log "apps-smmu held (SMMU=$SMMU); the camera CRM/RSC wait for op13-camera-on"
 fi
+late_modules
 
 
 # --- USB link to the PC: NCM network + ACM serial shell ---------------------
