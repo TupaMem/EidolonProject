@@ -360,6 +360,12 @@ class MicroSystemTests(unittest.TestCase):
             self.assertIn(want, arch)
         # The fit check comes before fastboot boot, and kexec never embeds.
         self.assertLess(arch.index('build_image "$IMG_MONO" 1'), arch.index('fastboot boot "$IMG"'))
+        # A phone still in fastboot after the boot: the root goes over USB, or the run stops.
+        boot = arch[arch.index('fastboot boot "$IMG"'):]
+        self.assertIn("if still_in_fastboot; then", boot)
+        self.assertIn('IMG="$IMG_USB"', boot)
+        self.assertIn('IMG_USB="$IMG"; IMG="$IMG_MONO"; MONO=1', arch)
+        self.assertIn("fastboot devices 2>/dev/null | grep -q .", arch)
         kx = arch[arch.index('if [ "$BOOT_MODE" = kexec ]; then'):arch.index("MONO=0")]
         self.assertIn("ROOT_IN_IMAGE=0", kx)
 

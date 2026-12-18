@@ -391,6 +391,12 @@ esac
 build_image "$IMG" 0
 say "boot image $IMG (root $ROOT_SHA, served over USB)"
 
+# still_in_fastboot: true if the phone is in fastboot 10 s after a boot.
+still_in_fastboot() {
+    sleep "${OP13_FASTBOOT_SETTLE:-10}"
+    fastboot devices 2>/dev/null | grep -q .
+}
+
 # --- Boot ---------------------------------------------------------------------
 LOG="$WORK/serve-$(date +%Y%m%d-%H%M%S).log"
 HTTP_PORT="$PORT" bash "$REPO/scripts/live/serve_live.sh" "$ROOT" > "$LOG" 2>&1 &
@@ -486,7 +492,7 @@ if [ "$SKIP_BOOT" = 0 ]; then
         size="$(stat -c %s "$IMG_MONO")"
         say "one image with the root: $((size / 1048576)) MiB; bootloader buffer: ${max:+$((max / 1048576)) MiB}${max:-unknown}"
         if [ -n "$max" ] && [ "$size" -le "$max" ]; then
-            IMG="$IMG_MONO"; MONO=1
+            IMG_USB="$IMG"; IMG="$IMG_MONO"; MONO=1
         elif [ "$ROOT_IN_IMAGE" = 1 ]; then
             die "the image with the root does not fit the bootloader (${max:-unknown} bytes); run with OP13_ROOT_IN_IMAGE=0"
         else
@@ -496,6 +502,20 @@ if [ "$SKIP_BOOT" = 0 ]; then
     fi
     say "fastboot boot $IMG (booted from RAM, never flashed)"
     fastboot boot "$IMG"
+    # The bootloader can take the image and still stay in fastboot (it did
+    # with the root inside, 2026-12-18). Then the root goes over USB instead,
+    # or the run stops here rather than wait for a phone that never booted.
+    if still_in_fastboot; then
+        if [ "$MONO" = 1 ]; then
+            say "the phone is still in fastboot: the bootloader did not start the image with the root inside; booting the one without it (root over USB)"
+            IMG="$IMG_USB"
+            MONO=0
+            fastboot boot "$IMG"
+            still_in_fastboot && die "the phone is still in fastboot after fastboot boot; nothing was booted (screen shows the fastboot logo?)"
+        else
+            die "the phone is still in fastboot after fastboot boot; nothing was booted (screen shows the fastboot logo?)"
+        fi
+    fi
 fi
 
 # One status line, every 5 s: time since the boot, what the PC sees, and how
