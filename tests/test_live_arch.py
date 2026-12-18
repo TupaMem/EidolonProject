@@ -325,6 +325,64 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn("ln -s /proc/self/fd /dev/fd", init)
         self.assertIn("    write_release /newroot/etc/op13-release\n    clock_floor\n    guard_block_devices", init)
 
+    def test_mirror_pick_ranks_and_refreshes_the_list(self) -> None:
+        # 2026-12-18: via a VPN the geo mirror led to va.us and pacman -Syu
+        # stopped on "Operation too slow"; the three fastest regional mirrors
+        # that answer now go first, and a re-run replaces the block.
+        s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        block = s[s.index("# 2. Mirrors."):s.index("# 0, online:")]
+        with tempfile.TemporaryDirectory() as t:
+            ml = Path(t) / "mirrorlist"
+            ml.write_text("# old\n"
+                          "# op13-pacman-init: mirror.archlinuxarm.org did not resolve here\n"
+                          "Server = http://va.us.mirror.archlinuxarm.org/$arch/$repo\n"
+                          "Server = http://mirror.archlinuxarm.org/$arch/$repo\n")
+            block = block.replace("ML=/etc/pacman.d/mirrorlist", f"ML={ml}")
+            script = (
+                "set -Eeuo pipefail\n"
+                "say() { echo \"[*] $*\"; }\n"
+                "die() { echo \"[!] $*\" >&2; exit 1; }\n"
+                "resolves() { [ \"$1\" = mirror.archlinuxarm.org ]; }\n"
+                "probe_mirror() { case \"$1\" in "
+                "tw.*) echo 40 ;; de3.*) echo 10 ;; de.*) echo 30 ;; sg.*) echo 20 ;; "
+                "*) return 1 ;; esac; }\n"
+                + block
+            )
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            self.assertIn("mirror: de3.mirror.archlinuxarm.org sg.mirror.archlinuxarm.org "
+                          "de.mirror.archlinuxarm.org", r.stdout)
+            text = ml.read_text()
+            servers = [l for l in text.splitlines() if l.startswith("Server = ")]
+            self.assertEqual(servers, [
+                "Server = http://de3.mirror.archlinuxarm.org/$arch/$repo",
+                "Server = http://sg.mirror.archlinuxarm.org/$arch/$repo",
+                "Server = http://de.mirror.archlinuxarm.org/$arch/$repo",
+                "Server = http://mirror.archlinuxarm.org/$arch/$repo",
+            ])
+            subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            self.assertEqual(ml.read_text(), text)
+
+    def test_pacman_retry_tries_again_after_a_stall(self) -> None:
+        s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        fn = s[s.index("pacman_retry() {"):s.index("\n}\n", s.index("pacman_retry() {")) + 3]
+        with tempfile.TemporaryDirectory() as t:
+            counter = Path(t) / "n"
+            fake = Path(t) / "pacman"
+            fake.write_text("#!/bin/sh\n"
+                            f"echo x >> {counter}\n"
+                            f"[ \"$(wc -l < {counter})\" -ge 3 ]\n")
+            fake.chmod(0o755)
+            script = ("set -Eeuo pipefail\nsay() { echo \"[*] $*\"; }\nsleep() { :; }\n" + fn +
+                      f"\nPATH={t}:$PATH\npacman_retry pacman try\n")
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout.count("trying again"), 2)
+        fb = (ROOT / "scripts/arch/op13-firstboot.sh").read_text()
+        self.assertIn('PACMAN_TRIES="${OP13_PACMAN_TRIES:-4}"', fb)
+        self.assertIn('if pacman -Syu --needed --noconfirm $pkgs 2>&1 | tee -a "$LOG"; then', fb)
+        self.assertIn('say "pacman -Syu failed (try $attempt of $PACMAN_TRIES); trying again"', fb)
+        self.assertIn("pacman_retry pacman -Syy --noconfirm", s)
+        self.assertIn("pacman_retry pacman -S --needed --noconfirm archlinuxarm-keyring", s)
+
     def test_touch_controller_rebound_after_gpi_dma(self) -> None:
         # 2026-12-18: touch probed on spi0 before GPI DMA bound and failed
         # for good ("Failed to get tx DMA ch 0"); stage 2 rebinds the

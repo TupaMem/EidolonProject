@@ -39,6 +39,8 @@ LOG="$LOGDIR/firstboot.log"
 PKGS=/usr/lib/op13/firstboot.pkgs
 NET_WAIT="${OP13_NET_WAIT:-3600}"
 case "$NET_WAIT" in ''|*[!0-9]*) NET_WAIT=3600 ;; esac
+PACMAN_TRIES="${OP13_PACMAN_TRIES:-4}"
+case "$PACMAN_TRIES" in ''|*[!0-9]*|0) PACMAN_TRIES=4 ;; esac
 
 mkdir -p "$STATE" "$LOGDIR"
 say() {
@@ -63,12 +65,20 @@ online() {
     case "$extra" in *[!a-z0-9@._+\ -]*) say "bad package names in OP13_EXTRA_PKGS"; return 1 ;; esac
     pkgs="$pkgs $extra"
     say "pacman -Syu ${pkgs:+with $pkgs}"
-    # shellcheck disable=SC2086
-    pacman -Syu --needed --noconfirm $pkgs 2>&1 | tee -a "$LOG"
-    if [ "${PIPESTATUS[0]}" != 0 ]; then
-        say "pacman -Syu failed; see $LOG"
-        return 1
-    fi
+    attempt=1
+    while :; do
+        # shellcheck disable=SC2086
+        if pacman -Syu --needed --noconfirm $pkgs 2>&1 | tee -a "$LOG"; then
+            break
+        fi
+        if [ "$attempt" -ge "$PACMAN_TRIES" ]; then
+            say "pacman -Syu failed after $attempt try(s); see $LOG"
+            return 1
+        fi
+        say "pacman -Syu failed (try $attempt of $PACMAN_TRIES); trying again"
+        attempt=$((attempt + 1))
+        sleep 5
+    done
     # The live root lives in RAM: the downloaded packages only take room.
     [ -e /etc/op13-live ] && rm -f /var/cache/pacman/pkg/*.pkg.tar.*
     start_nm

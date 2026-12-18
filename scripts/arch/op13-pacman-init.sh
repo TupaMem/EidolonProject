@@ -5,14 +5,17 @@
 # stays in RAM.
 #
 #   1. DNS: /etc/resolv.conf gets public servers if names do not resolve.
-#   2. Mirror: if the geo name mirror.archlinuxarm.org does not resolve (seen
-#      through a VPN on the PC, 2026-12-17), the first regional mirror that
-#      does goes to the top of /etc/pacman.d/mirrorlist. OP13_MIRRORS sets
-#      the order to try (default: tw de3 de sg au, then the file's own list).
+#   2. Mirrors: the regional mirrors that answer an HTTP request from the
+#      phone go to the top of /etc/pacman.d/mirrorlist, fastest first (three
+#      kept), so pacman moves on when one stalls. The geo name is only the
+#      fallback: through a VPN on the PC it pointed to va.us and downloads
+#      stalled (2026-12-18). OP13_MIRRORS sets the names to try (default:
+#      tw de3 de sg au) before the file's own list.
 #   3. Keyring: pacman-key --init and --populate archlinuxarm, once.
 #   4. Sandbox: DisableSandbox in pacman.conf when the kernel has no Landlock
 #      (pacman 7 cannot download otherwise).
-#   5. pacman -Syy, then a fresh archlinuxarm-keyring.
+#   5. pacman -Syy, then a fresh archlinuxarm-keyring; each tried a few
+#      times, since a shared phone link can stall past pacman's 10 s limit.
 # 3 and 4 run first, since they need no network.
 #
 #   op13-pacman-init            all five
@@ -40,6 +43,37 @@ if [ -z "${OP13_PACMAN_INIT_LOCKED:-}" ] && command -v flock >/dev/null; then
 fi
 
 resolves() { getent hosts "$1" >/dev/null 2>&1; }
+
+# A mirror that answers with an HTTP status line for core.db in 4 s, and
+# how many ms it took. Bash's /dev/tcp: the base root has no curl yet.
+probe_mirror() {
+    local h="$1" t0 t1
+    t0="$(date +%s%N)"
+    if ! timeout 4 bash -c '
+        exec 3<>"/dev/tcp/$1/80" || exit 1
+        printf "GET /aarch64/core/core.db HTTP/1.0\r\nHost: %s\r\nRange: bytes=0-0\r\n\r\n" "$1" >&3
+        IFS= read -r line <&3 || exit 1
+        case "$line" in "HTTP/"?"."?" 2"*|"HTTP/"?"."?" 3"*) exit 0 ;; esac
+        exit 1
+    ' op13-probe "$h" 2>/dev/null; then
+        return 1
+    fi
+    t1="$(date +%s%N)"
+    echo $(( (t1 - t0) / 1000000 ))
+}
+
+# Run pacman a few times: downloads over the shared PC link can stall for
+# more than the 10 s low-speed limit; files already downloaded are cached.
+pacman_retry() {
+    local n=1 max="${OP13_PACMAN_TRIES:-4}"
+    case "$max" in ''|*[!0-9]*|0) max=4 ;; esac
+    until "$@"; do
+        if [ "$n" -ge "$max" ]; then return 1; fi
+        say "pacman failed (try $n of $max); trying again"
+        n=$((n + 1))
+        sleep 5
+    done
+}
 
 # 0. Clock: the phone starts in 1970 and stage 2 sets the root's build time
 # as a floor; gpg refuses keys that look made in the future. Here only the
@@ -95,28 +129,46 @@ if ! resolves archlinux.org; then
     resolves archlinux.org || die "still no DNS: share the PC's internet first (op13-live-arch.sh asks)"
 fi
 
-# 2. Mirror.
+# 2. Mirrors.
 ML=/etc/pacman.d/mirrorlist
 GEO=mirror.archlinuxarm.org
-if resolves "$GEO"; then
-    say "mirror: $GEO"
+cands="${OP13_MIRRORS:-tw de3 de sg au}"
+file_hosts="$(sed -n 's|^[# ]*Server *= *https\?://\([a-z0-9.-]*\.mirror\.archlinuxarm\.org\)/.*|\1|p' "$ML" 2>/dev/null | sort -u)"
+hosts="$( { for c in $cands; do echo "$c.$GEO"; done
+            printf '%s\n' $file_hosts; } | awk 'NF && !seen[$0]++' )"
+probe_dir="$(mktemp -d)"
+for h in $hosts; do
+    case "$h" in *[!a-z0-9.-]*|"$GEO") continue ;; esac
+    ( if ms="$(probe_mirror "$h")"; then printf '%s %s\n' "$ms" "$h" > "$probe_dir/$h"; fi ) &
+done
+wait
+ranked="$( { cat "$probe_dir"/* 2>/dev/null || true; } | sort -n -k1,1 |
+    awk '!seen[$2]++ { print $2 }' | head -n 3 | tr '\n' ' ' )"
+rm -rf -- "$probe_dir"
+ranked="${ranked% }"
+if [ -n "$ranked" ]; then
+    tmp="$(mktemp)"
+    {
+        echo "# op13-pacman-init: begin mirrors that answered from this phone, fastest first"
+        for h in $ranked; do echo "Server = http://$h/\$arch/\$repo"; done
+        echo "# op13-pacman-init: end"
+        if [ -r "$ML" ]; then
+            awk '
+                /^# op13-pacman-init: begin/ { skip = 1; next }
+                /^# op13-pacman-init: end$/  { skip = 0; next }
+                skip { next }
+                /^# op13-pacman-init: .* did not resolve here$/ { old = 1; next }
+                old && /^Server = / { old = 0; next }
+                { old = 0; print }
+            ' "$ML"
+        fi
+    } > "$tmp"
+    install -m 0644 "$tmp" "$ML"; rm -f -- "$tmp"
+    say "mirror: $ranked"
+elif resolves "$GEO"; then
+    say "mirror: $GEO (no regional mirror answered)"
 else
-    pick=""
-    cands="${OP13_MIRRORS:-tw de3 de sg au}"
-    file_hosts="$(sed -n 's|^[# ]*Server *= *https\?://\([a-z0-9.-]*\.mirror\.archlinuxarm\.org\)/.*|\1|p' "$ML" 2>/dev/null | sort -u)"
-    for h in $(for c in $cands; do echo "$c.$GEO"; done) $file_hosts; do
-        case "$h" in *[!a-z0-9.-]*|'') continue ;; esac
-        if resolves "$h"; then pick="$h"; break; fi
-    done
-    [ -n "$pick" ] || die "neither $GEO nor a regional mirror resolves"
-    if ! grep -q "^Server = http://$pick/" "$ML" 2>/dev/null; then
-        tmp="$(mktemp)"
-        { echo "# op13-pacman-init: $GEO did not resolve here"
-          echo "Server = http://$pick/\$arch/\$repo"
-          cat "$ML" 2>/dev/null; } > "$tmp"
-        install -m 0644 "$tmp" "$ML"; rm -f "$tmp"
-    fi
-    say "mirror: $pick ($GEO does not resolve)"
+    die "neither $GEO nor a regional mirror answers"
 fi
 
 # 0, online: the real time from an HTTPS answer's Date header (no NTP
@@ -135,6 +187,7 @@ net_time
 
 # 5. Package lists and a current keyring.
 say "pacman -Syy"
-pacman -Syy --noconfirm >/dev/null
-pacman -S --needed --noconfirm archlinuxarm-keyring >/dev/null
+pacman_retry pacman -Syy --noconfirm >/dev/null || die "pacman -Syy failed"
+pacman_retry pacman -S --needed --noconfirm archlinuxarm-keyring >/dev/null ||
+    die "archlinuxarm-keyring install failed"
 say "pacman is ready (try: pacman -S evtest)"
