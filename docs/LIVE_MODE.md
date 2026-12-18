@@ -70,7 +70,10 @@ we control, and it hands the bootloader's own DTB, command line and
 bootconfig to the LineageOS kernel. That kernel then sees almost exactly
 what it sees on a normal boot, minus Android's init.
 
-### Direct boot (header v3, no stage 1): untested
+### Direct boot (header v3, no stage 1)
+
+Tested up to USB on 2026-12-18; results, the lz4 pitfall and the plan are in
+`docs/DIRECT_BOOT.md`.
 
 Point 2 above has a reason in Qualcomm's ABL source (edk2 LinuxLoader,
 `QcomModulePkg/Library/BootLib/BootLinux.c`, CodeLinaro mirror of

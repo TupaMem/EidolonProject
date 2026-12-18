@@ -89,7 +89,8 @@ drivers. What is unknown is the order in which they can be started safely.
 3. Needs an unlocked bootloader that can `fastboot boot`.
    On Qualcomm ABLs a header v3 image may get the phone's own kernel
    started with the flashed `vendor_boot` and our ramdisk, with no second
-   kernel (`docs/LIVE_MODE.md`, "Direct boot"); the profiles stay the same.
+   kernel (`docs/DIRECT_BOOT.md`, works up to USB on the OnePlus 13); the
+   profiles stay the same.
 
 ## Other Qualcomm chips: checking before the phone
 
