@@ -81,11 +81,11 @@ with open(sys.argv[1], "w") as f:
         f.write("};\n")
 PY
 
-cflags=(-Os -std=gnu11 -ffunction-sections -fdata-sections -DLV_CONF_INCLUDE_SIMPLE
+cflags=(-O2 -std=gnu11 -ffunction-sections -fdata-sections -DLV_CONF_INCLUDE_SIMPLE
         -I"$here" -I"$lvgl" -I"$lvgl/include" -I"$lvgl/include/lvgl" -w)
 # LVGL objects are kept per lv_conf.h and compiler: a change in op13-ui.c alone
 # rebuilds only that file (seconds), so the screen is quick to iterate on.
-objs=$work/obj-$(cat "$here/lv_conf.h" <("$CC" -dumpmachine) | sha256sum | cut -c1-12)
+objs=$work/obj-$(cat "$here/lv_conf.h" <("$CC" -dumpmachine) <(echo "${cflags[*]}") | sha256sum | cut -c1-12)
 mkdir -p "$objs"
 # All LVGL C sources: what lv_conf.h leaves off compiles to nothing.
 mapfile -t srcs < <(cd "$lvgl" && find src -name '*.c' | sort)
@@ -107,7 +107,7 @@ for p in "${pids[@]}"; do wait "$p"; done
 
 ldflags=(-Wl,--gc-sections -pthread -lm)
 [ "$static" = 1 ] && ldflags=(-static "${ldflags[@]}")
-"$CC" -Os -std=gnu11 -Wall -Wno-unused-function -DLV_CONF_INCLUDE_SIMPLE \
+"$CC" -O2 -std=gnu11 -Wall -Wno-unused-function -DLV_CONF_INCLUDE_SIMPLE \
     -I"$here" -I"$lvgl" -I"$lvgl/include" -I"$lvgl/include/lvgl" \
     "$here/op13-ui.c" "$gen/op13_fonts.c" "$objs"/*.o -o "$out" "${ldflags[@]}"
 

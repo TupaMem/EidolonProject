@@ -281,6 +281,20 @@ class InstallerBackEndTests(unittest.TestCase):
             self.assertIn("no ':'", r.stderr)
             self.assertFalse((Path(t) / "calls").exists())
 
+    def test_power_calls_op13_reboot(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            b = Path(t) / "bin"
+            b.mkdir()
+            (b / "op13-reboot").write_text(f'#!/bin/sh\necho "[$*]" >> "{t}/calls"\n')
+            (b / "op13-reboot").chmod(0o755)
+            env = {"PATH": f"{b}:{os.environ['PATH']}"}
+            for how in ("off", "reboot", "bootloader"):
+                self.assertEqual(lib(f"power {how}", env).returncode, 0, how)
+            self.assertEqual((Path(t) / "calls").read_text(), "[poweroff]\n[]\n[bootloader]\n")
+            r = lib("power recovery", env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("usage", r.stderr)
+
     def test_user_account_parts(self) -> None:
         s = INSTALLER.read_text()
         u = s[s.index("\nuser() {"):s.index("\npassword() {")]
@@ -312,6 +326,16 @@ class InstallerBackEndTests(unittest.TestCase):
                      "pthread_create(&t, NULL, touch_thread", "lv_indev_set_scroll_limit"):
             self.assertIn(want, c)
         self.assertIn("#define LV_USE_EVDEV 0", (UI / "lv_conf.h").read_text())
+
+    def test_ui_buttons_and_power_menu(self) -> None:
+        c = (UI / "op13-ui.c").read_text()
+        for want in ("KEY_POWER", "KEY_VOLUMEUP", "EVIOCGBIT(EV_KEY", "#define IDLE_MS 15000",
+                     "#define LONG_MS 500", "lv_display_get_inactive_time(NULL) >= IDLE_MS",
+                     'BACKEND, "power", how', '"off"', '"reboot"', '"bootloader"',
+                     "EVIOCSCLOCKID", "data->timestamp = e.ms", "set_text(sb_ip"):
+            self.assertIn(want, c)
+        # touches while the screen is off go nowhere
+        self.assertIn("if (!screen_on) {  // off: nothing on the glass counts", c)
 
     def test_networkmanager_waits_for_the_supplicant(self) -> None:
         s = (ROOT / "scripts/arch/op13-netd.sh").read_text()

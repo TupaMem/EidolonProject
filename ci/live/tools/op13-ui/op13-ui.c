@@ -49,7 +49,7 @@ static struct {
     uint32_t crtc, conn, fb[2], pitch, w, h;
     uint8_t *map[2];
     size_t size;
-    int cur, flip;
+    int cur, flip, flip_fails;
     struct drm_mode_modeinfo mode;
 } drm = {.fd = -1, .flip = 1};
 
@@ -184,7 +184,7 @@ static int drm_setup(const char *dev)
 // controller sends one, so every new frame goes out as a page flip (or a
 // mode set where flips are refused).
 static int dump_mode;  // --dump/--shots: draw without a display, for checks on a PC
-static int screen_on = 1;  // off while someone is logged in over SSH (the last screen)
+static int screen_on = 1;  // off: the power key, 15 s untouched, or an SSH login on the last screen
 
 // Only what changed goes to the panel. The two scan-out buffers alternate, so
 // the back one also misses what changed in the frame before: both frames'
@@ -227,10 +227,16 @@ static void drm_present(void)
             if (poll(&p, 1, 200) > 0)
                 (void)!read(drm.fd, ev, sizeof(ev));
             drm.cur = back;
+            drm.flip_fails = 0;
             goto next;
         }
-        fprintf(stderr, "op13-ui: page flip refused (%s); mode set per frame\n", strerror(errno));
-        drm.flip = 0;
+        // A mode set per frame is slow on this panel: one refused flip (the
+        // panel just woke) gets a mode set for that frame only; ten in a row
+        // turn flips off.
+        if (++drm.flip_fails >= 10) {
+            fprintf(stderr, "op13-ui: page flip refused (%s); mode set per frame\n", strerror(errno));
+            drm.flip = 0;
+        }
     }
     struct drm_mode_crtc set = {.crtc_id = drm.crtc, .fb_id = drm.fb[back], .count_connectors = 1,
                                 .set_connectors_ptr = (uintptr_t)&drm.conn, .mode = drm.mode,
@@ -273,20 +279,25 @@ static lv_indev_t *touch;
 static struct {
     pthread_mutex_t lock;
     int fd, xmin, xmax, ymin, ymax;
-    struct tev { int x, y, down; } q[256];
+    struct tev { int x, y, down; uint32_t ms; } q[256];  // ms: when, on LVGL's clock
     int head, tail;   // q[tail..head) waits for LVGL
+    int mono;         // the event times are CLOCK_MONOTONIC
     int last_x, last_y, last_down;
 } tq = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = -1};
 
-static void tq_push(int x, int y, int down)
+static void tq_push(int x, int y, int down, uint32_t ms)
 {
     pthread_mutex_lock(&tq.lock);
     int n = (tq.head - tq.tail + 256) % 256;
     int prev = (tq.head + 255) % 256;
-    if (n > 0 && down && tq.q[prev].down)  // two moves in a row: the newer one is enough
-        tq.q[prev] = (struct tev){x, y, 1};
+    // Every move is kept: LVGL takes the step between two reads as the speed
+    // of a fling, so moves merged after a slow frame made one big step and a
+    // tap that moved a little sent the list four rows on. Merged only when
+    // LVGL is far behind.
+    if (n > 192 && down && tq.q[prev].down)
+        tq.q[prev] = (struct tev){x, y, 1, ms};
     else if (n < 255) {
-        tq.q[tq.head] = (struct tev){x, y, down};
+        tq.q[tq.head] = (struct tev){x, y, down, ms};
         tq.head = (tq.head + 1) % 256;
     }
     pthread_mutex_unlock(&tq.lock);
@@ -356,7 +367,16 @@ static void *touch_thread(void *p)
                         tq.last_x = (int)sx, tq.last_y = (int)sy;
                         pthread_mutex_unlock(&tq.lock);
                     }
-                    tq_push((int)sx, (int)sy, down);
+                    // The kernel's time of the event (CLOCK_MONOTONIC, as LVGL's
+                    // tick): LVGL weighs a fling by it, and events read in
+                    // one go must not count as one instant.
+                    uint32_t ms = (uint32_t)(e->input_event_sec * 1000 + e->input_event_usec / 1000);
+                    if (!tq.mono) {  // the clock could not be set: the time of reading
+                        struct timespec ts;
+                        clock_gettime(CLOCK_MONOTONIC, &ts);
+                        ms = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+                    }
+                    tq_push((int)sx, (int)sy, down, ms ? ms : 1);
                 }
                 was_down = down;
             }
@@ -370,12 +390,17 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
     pthread_mutex_lock(&tq.lock);
+    if (!screen_on) {  // off: nothing on the glass counts (the power key wakes)
+        tq.tail = tq.head;
+        tq.last_down = 0;
+    }
     if (tq.tail != tq.head) {
         struct tev e = tq.q[tq.tail];
         tq.tail = (tq.tail + 1) % 256;
         tq.last_down = e.down;
         data->point.x = e.x;
         data->point.y = e.y;
+        data->timestamp = e.ms;
         data->continue_reading = tq.tail != tq.head;
     } else {
         data->point.x = tq.last_x;
@@ -423,6 +448,10 @@ static void touch_find(void)
             close(fd);
             continue;
         }
+        int clk = CLOCK_MONOTONIC;  // event times on the clock LVGL's tick runs on
+        tq.mono = ioctl(fd, EVIOCSCLOCKID, &clk) == 0;
+        if (!tq.mono)
+            fprintf(stderr, "op13-ui: touch clock: %s\n", strerror(errno));
         tq.fd = fd;
         tq.xmin = ax.minimum, tq.xmax = ax.maximum, tq.ymin = ay.minimum, tq.ymax = ay.maximum;
         pthread_t t;
@@ -444,6 +473,116 @@ static void touch_find(void)
         break;
     }
     closedir(d);
+}
+
+// ------------------------------------------------------------ buttons ---
+//
+// Power and the volume keys (pwrkey, resin and gpio-keys on this phone): every
+// input device that has one of them, read in a thread into a queue that the
+// UI takes in its loop. Nobody else reads them under busybox (no logind).
+
+static struct {
+    pthread_mutex_t lock;
+    struct kev { int code, down; } q[64];
+    int head, tail, n_fds, fds[8];
+    char names[8][64];
+} kq = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static int test_bit(const unsigned long *b, int n) { return (b[n / (8 * sizeof(long))] >> (n % (8 * sizeof(long)))) & 1; }
+
+static void *key_thread(void *p)
+{
+    (void)p;
+    struct pollfd pf[8];
+    for (int i = 0; i < kq.n_fds; i++)
+        pf[i] = (struct pollfd){.fd = kq.fds[i], .events = POLLIN};
+    struct input_event ev[32];
+    for (;;) {
+        if (poll(pf, (nfds_t)kq.n_fds, -1) < 0) {
+            if (errno == EINTR)
+                continue;
+            return NULL;
+        }
+        for (int i = 0; i < kq.n_fds; i++) {
+            if (!(pf[i].revents & POLLIN))
+                continue;
+            ssize_t r = read(pf[i].fd, ev, sizeof(ev));
+            for (size_t k = 0; r > 0 && k < (size_t)r / sizeof(ev[0]); k++) {
+                int c = ev[k].code;
+                if (ev[k].type != EV_KEY || ev[k].value == 2 ||
+                    (c != KEY_POWER && c != KEY_VOLUMEUP && c != KEY_VOLUMEDOWN))
+                    continue;
+                pthread_mutex_lock(&kq.lock);
+                if ((kq.head + 1) % 64 != kq.tail) {
+                    kq.q[kq.head] = (struct kev){c, ev[k].value != 0};
+                    kq.head = (kq.head + 1) % 64;
+                }
+                pthread_mutex_unlock(&kq.lock);
+            }
+        }
+    }
+}
+
+static int key_pop(int *code, int *down)
+{
+    pthread_mutex_lock(&kq.lock);
+    int got = kq.tail != kq.head;
+    if (got) {
+        *code = kq.q[kq.tail].code;
+        *down = kq.q[kq.tail].down;
+        kq.tail = (kq.tail + 1) % 64;
+    }
+    pthread_mutex_unlock(&kq.lock);
+    return got;
+}
+
+static int keys_have_power;
+static void keys_find(void)  // once the power key is found, the thread runs
+{
+    if (keys_have_power)
+        return;
+    DIR *d = opendir("/dev/input");
+    if (!d)
+        return;
+    int fds[8], n = 0, power = 0;
+    char names[8][64];
+    struct dirent *e;
+    while ((e = readdir(d)) && n < 8) {
+        if (strncmp(e->d_name, "event", 5))
+            continue;
+        char path[300];
+        snprintf(path, sizeof(path), "/dev/input/%s", e->d_name);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        unsigned long bits[KEY_MAX / (8 * sizeof(long)) + 1];
+        memset(bits, 0, sizeof(bits));
+        if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) < 0 || test_bit(bits, BTN_TOUCH) ||
+            !(test_bit(bits, KEY_POWER) || test_bit(bits, KEY_VOLUMEUP) || test_bit(bits, KEY_VOLUMEDOWN))) {
+            close(fd);
+            continue;
+        }
+        power |= test_bit(bits, KEY_POWER);
+        names[n][0] = 0;
+        ioctl(fd, EVIOCGNAME(sizeof(names[n])), names[n]);
+        fds[n++] = fd;
+    }
+    closedir(d);
+    if (!power) {  // the power key's driver may come later: look again
+        for (int i = 0; i < n; i++)
+            close(fds[i]);
+        return;
+    }
+    kq.n_fds = n;
+    for (int i = 0; i < n; i++) {
+        kq.fds[i] = fds[i];
+        printf("op13-ui: buttons from %s\n", names[i]);
+    }
+    pthread_t t;
+    if (pthread_create(&t, NULL, key_thread, NULL) == 0) {
+        pthread_detach(t);
+        keys_have_power = 1;
+    }
 }
 
 // ---------------------------------------------------- back end calls ---
@@ -670,6 +809,10 @@ enum {
 #define I_GROUP "\xEE\x95\xB4"
 #define I_LANG "\xEE\xA2\x94"
 #define I_PERSON "\xEE\x9F\xBD"
+#define I_POWER "\xEE\xA2\xAC"
+#define I_RESTART "\xEF\x81\x93"
+#define I_CHIP "\xEE\x8C\xA2"
+#define I_SCREEN_OFF "\xEE\x88\x81"
 
 static lv_font_t *f_disp, *f_head, *f_title, *f_tm, *f_body, *f_bodys, *f_label, *f_small,
     *f_key, *f_pop, *f_ip, *i_hero, *i_xl, *i_l, *i_m, *i_s, *i_key;
@@ -738,6 +881,17 @@ static const char *const TR[][2] = {
     {"Вход по паролю или по ключу с ПК, sudo с тем же паролем",
      "Log in with the password or the PC's key, sudo with the same password"},
     {"Пароль для SSH", "Password for SSH"},
+    {"Выключить", "Power off"},
+    {"Перезагрузить", "Restart"},
+    {"Погасить экран", "Screen off"},
+    {"Запустится Android", "Android starts"},
+    {"Для загрузки с ПК", "To boot from the PC"},
+    {"Кнопкой питания включится снова", "The power key turns it on again"},
+    {"С кабелем USB включится снова", "With the USB cable in, it turns on again"},
+    {"Выключаю...", "Powering off..."},
+    {"Перезагружаю...", "Restarting..."},
+    {"Перехожу в fastboot...", "Going to fastboot..."},
+    {"Wi-Fi не подключён", "Wi-Fi is not connected"},
     {"Пароль пользователя root, чтобы войти без ПК. Ключ с ПК работает и без него.",
      "The root password, to log in without a PC. The PC's key works without it."},
     {"Ещё раз", "Once more"},
@@ -1228,7 +1382,7 @@ static void go(lv_obj_t *s, int forward)
 
 // --- status bar and snackbar, on the top layer above every screen
 
-static lv_obj_t *sb, *sb_time, *sb_bat_i, *sb_bat, *snack, *snack_l;
+static lv_obj_t *sb, *sb_time, *sb_ip_i, *sb_ip, *sb_bat_i, *sb_bat, *snack, *snack_l;
 static lv_timer_t *snack_t;
 
 static void status_bar(void)
@@ -1237,6 +1391,12 @@ static void status_bar(void)
     lv_obj_set_style_pad_hor(sb, DP(28), 0);
     lv_obj_set_y(sb, DP(12));
     sb_time = icon(sb, f_small, C_ON_SURFACE, "");
+    // The address for SSH, always in sight (Wi-Fi, else the USB cable's).
+    lv_obj_t *g = box(sb);
+    lv_obj_set_width(g, DP(10));
+    sb_ip_i = icon(sb, i_s, C_ON_SURFACE_VAR, I_WIFI);
+    sb_ip = icon(sb, f_small, C_ON_SURFACE_VAR, "");
+    lv_obj_set_hidden(sb_ip_i, true);
     lv_obj_t *sp = box(sb);
     lv_obj_set_flex_grow(sp, 1);
     sb_bat_i = icon(sb, i_m, C_ON_SURFACE, I_BAT);
@@ -3062,6 +3222,9 @@ static void done_check_anim(void)
 
 static lv_obj_t *d_body, *d_ip, *d_how, *d_usb;
 static void display_power(int on);
+static void screen_wake(void);
+static void screen_sleep(void);
+static void power_menu_text(void);
 
 static void d_shift(lv_timer_t *t)  // OLED: move the text a little every minute
 {
@@ -3122,6 +3285,7 @@ static const char *modem_ru(const char *s)
 static void done_go(lv_timer_t *t)
 {
     (void)t;
+    screen_wake();  // the address for SSH is on it
     lv_screen_load_anim(s_done, LV_SCREEN_LOAD_ANIM_FADE_IN, 900, 0, false);
     screen_entered(s_done);
 }
@@ -3219,6 +3383,10 @@ static void show_state(const char *t)
     set_text(d_how, how);
     snprintf(usb, sizeof(usb), "%s%s", st_usb[0] ? tr("По кабелю USB: ") : "", st_usb);
     set_text(d_usb, usb);
+    set_text(sb_ip, st_ip[0] ? st_ip : st_usb);
+    set_text(sb_ip_i, st_ip[0] ? I_WIFI : I_USB);
+    lv_obj_set_hidden(sb_ip_i, !st_ip[0] && !st_usb[0]);
+    power_menu_text();
 
     // where to be
     lv_obj_t *cur = lv_screen_active();
@@ -3232,15 +3400,15 @@ static void show_state(const char *t)
     }
     if (strcmp(inst, "done"))
         done_planned = 0;
-    // Off while someone is logged in over SSH, back on when nobody is.
+    // On the last screen: off when someone logs in over SSH, on again (for
+    // 15 s, like any wake) when the last one leaves.
+    int was_ssh = ssh_clients;
     ssh_clients = atoi(ssh);
     if (lv_screen_active() == s_done || cur == s_done) {
-        if (ssh_clients > 0 && screen_on)
-            display_power(0);
-        else if (ssh_clients == 0 && !screen_on)
-            display_power(1);
-    } else if (!screen_on) {
-        display_power(1);
+        if (ssh_clients > 0 && !was_ssh && screen_on)
+            screen_sleep();
+        else if (ssh_clients == 0 && was_ssh > 0 && !screen_on)
+            screen_wake();
     }
 }
 
@@ -3270,6 +3438,7 @@ static void open_net(lv_event_t *e)
     go(s_net, 1);
 }
 
+static void build_power(void);
 static void build_ui(void)
 {
     styles_init();
@@ -3285,6 +3454,7 @@ static void build_ui(void)
     status_bar();
     snackbar_make();
     kb_make();
+    build_power();
     lv_screen_load(s_welcome);
 }
 
@@ -3379,12 +3549,232 @@ static void display_power(int on)
         return;
     if (on) {
         set_dpms(0);
+        // the scan-out again, as before the panel went off
+        struct drm_mode_crtc set = {.crtc_id = drm.crtc, .fb_id = drm.fb[drm.cur], .count_connectors = 1,
+                                    .set_connectors_ptr = (uintptr_t)&drm.conn, .mode = drm.mode,
+                                    .mode_valid = 1};
+        if (drm.fd >= 0 && xioctl(DRM_IOCTL_MODE_SETCRTC, &set))
+            fprintf(stderr, "op13-ui: mode set after wake: %s\n", strerror(errno));
         set_backlight(1);
         full[0] = full[1] = 1;
         lv_obj_invalidate(lv_screen_active());
     } else {
         set_backlight(0);
         set_dpms(3);
+    }
+}
+
+// ------------------------------------------- waking, sleeping, power ---
+//
+// As on Android: a short press of the power key turns the screen off and on,
+// a long one (half a second) opens the power menu, and the screen goes off
+// by itself after 15 s untouched. Touch does not wake it (the panel's touch
+// sleeps with it); the power key does.
+
+#define IDLE_MS 15000
+#define LONG_MS 500
+
+static lv_obj_t *pm, *pm_card, *pm_ssh, *pm_usb, *pm_tiles, *pm_busy;
+static int pm_open;
+
+static void screen_wake(void)
+{
+    if (!screen_on)
+        display_power(1);
+    lv_display_trigger_activity(NULL);
+}
+
+static void power_menu_close(void);
+static void screen_sleep(void)
+{
+    power_menu_close();
+    if (screen_on)
+        display_power(0);
+}
+
+static void power_menu_text(void)
+{
+    if (!pm_ssh)
+        return;
+    char a[160], u[120];
+    if (st_ip[0])
+        snprintf(a, sizeof(a), "ssh %s@%s", st_user[0] ? st_user : "root", st_ip);
+    else
+        snprintf(a, sizeof(a), "%s", tr("Wi-Fi не подключён"));
+    set_text(pm_ssh, a);
+    snprintf(u, sizeof(u), "%s%s", st_usb[0] ? tr("По кабелю USB: ") : "", st_usb);
+    set_text(pm_usb, u);
+}
+
+static void power_menu_close(void)
+{
+    if (!pm_open)
+        return;
+    pm_open = 0;
+    lv_obj_set_hidden(pm, true);
+}
+
+static void power_menu_open(void)
+{
+    if (pm_open || !pm)
+        return;
+    pm_open = 1;
+    power_menu_text();
+    lv_obj_set_hidden(pm_tiles, false);
+    lv_obj_set_hidden(pm_busy, true);
+    lv_obj_set_hidden(pm, false);
+    lv_obj_move_foreground(pm);
+    anim(pm, ex_opa, 0, 255, 180, 0, NULL);
+    anim(pm_card, ex_ty, -DP(30), 0, 260, 0, lv_anim_path_ease_out);
+}
+
+static void pm_scrim(lv_event_t *e)  // a tap beside the card closes it
+{
+    if (lv_event_get_target(e) == pm)
+        power_menu_close();
+}
+
+// The back end powers off or restarts; this process may not see it return.
+static void power_run(const char *how)
+{
+    pid_t p = fork();
+    if (p == 0) {
+        setsid();
+        execlp("env", "env", op13_lang, BACKEND, "power", how, (char *)NULL);
+        _exit(127);
+    }
+}
+
+static void pm_tile(lv_event_t *e)
+{
+    const char *how = lv_event_get_user_data(e);
+    if (!strcmp(how, "screen")) {
+        screen_sleep();
+        return;
+    }
+    set_text(lv_obj_get_child(pm_busy, 1), !strcmp(how, "off")      ? "Выключаю..."
+                                           : !strcmp(how, "reboot") ? "Перезагружаю..."
+                                                                    : "Перехожу в fastboot...");
+    lv_obj_set_hidden(pm_tiles, true);
+    lv_obj_set_hidden(pm_busy, false);
+    lv_refr_now(NULL);  // seen before the phone goes
+    power_run(how);
+}
+
+static lv_obj_t *pm_make_tile(lv_obj_t *p, const char *glyph, const char *t, const char *sub, const char *how,
+                              uint32_t bg, uint32_t fg)
+{
+    lv_obj_t *b = col(p, DP(6));
+    lv_obj_set_width(b, lv_pct(48));
+    lv_obj_add_style(b, &st_row, 0);
+    lv_obj_add_style(b, &st_row_pr, LV_STATE_PRESSED);
+    lv_obj_set_style_radius(b, DP(20), 0);
+    lv_obj_set_style_pad_all(b, DP(16), 0);
+    lv_obj_set_style_bg_color(b, C(C_SC_HIGHEST), 0);
+    lv_obj_set_clickable(b, true);
+    lv_obj_add_event_cb(b, pm_tile, LV_EVENT_CLICKED, (void *)how);
+    icon_circle(b, DP(48), bg, fg, glyph, i_m);
+    lv_obj_t *l = text(b, f_label, C_ON_SURFACE, t);
+    lv_obj_set_style_pad_top(l, DP(6), 0);
+    text(b, f_small, C_ON_SURFACE_VAR, sub);
+    return b;
+}
+
+static void build_power(void)
+{
+    pm = box(lv_layer_top());
+    lv_obj_set_size(pm, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(pm, C(C_BLACK), 0);
+    lv_obj_set_style_bg_opa(pm, LV_OPA_60, 0);
+    lv_obj_set_clickable(pm, true);
+    lv_obj_add_event_cb(pm, pm_scrim, LV_EVENT_CLICKED, NULL);
+    pm_card = col(pm, DP(14));
+    lv_obj_set_width(pm_card, lv_pct(90));
+    lv_obj_set_align(pm_card, LV_ALIGN_CENTER);
+    lv_obj_set_style_bg_color(pm_card, C(C_SC_HIGH), 0);
+    lv_obj_set_style_bg_opa(pm_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(pm_card, DP(28), 0);
+    lv_obj_set_style_pad_all(pm_card, DP(22), 0);
+    lv_obj_set_clickable(pm_card, true);  // taps on the card stay on it
+    lv_obj_t *h = row(pm_card, DP(10));
+    icon(h, i_l, C_PRIMARY, I_TERMINAL);
+    lv_obj_t *hc = col(h, DP(2));
+    lv_obj_set_flex_grow(hc, 1);
+    pm_ssh = text(hc, f_tm, C_ON_SURFACE, "");
+    pm_usb = text(hc, f_small, C_ON_SURFACE_VAR, "");
+    pm_tiles = box(pm_card);
+    lv_obj_set_size(pm_tiles, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(pm_tiles, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(pm_tiles, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(pm_tiles, DP(10), 0);
+    pm_make_tile(pm_tiles, I_POWER, "Выключить", "С кабелем USB включится снова", "off", C_ERROR_CONT,
+                 C_ON_ERROR_CONT);
+    pm_make_tile(pm_tiles, I_RESTART, "Перезагрузить", "Запустится Android", "reboot", C_PRIMARY_CONT,
+                 C_ON_PRIMARY_CONT);
+    pm_make_tile(pm_tiles, I_CHIP, "Fastboot", "Для загрузки с ПК", "bootloader", C_SEC_CONT, C_ON_SEC_CONT);
+    pm_make_tile(pm_tiles, I_SCREEN_OFF, "Погасить экран", "Кнопкой питания включится снова", "screen",
+                 C_TER_CONT, C_ON_TER_CONT);
+    pm_busy = row(pm_card, DP(14));
+    lv_obj_set_style_pad_ver(pm_busy, DP(20), 0);
+    spinner(pm_busy, DP(36), DP(4), C_PRIMARY);
+    lv_obj_t *bl = text(pm_busy, f_body, C_ON_SURFACE, "");
+    lv_obj_set_width(bl, LV_SIZE_CONTENT);
+    lv_obj_set_hidden(pm_busy, true);
+    lv_obj_set_hidden(pm, true);
+}
+
+// Keys from the button thread, and the 15 s timeout.
+static void keys_timer(lv_timer_t *t)
+{
+    (void)t;
+    static int pw_down, pw_long, pw_woke;
+    static uint32_t pw_t;
+    int code, down;
+    while (key_pop(&code, &down)) {
+        if (code == KEY_POWER && down) {
+            pw_down = 1, pw_long = 0, pw_t = lv_tick_get();
+            pw_woke = !screen_on;  // Android wakes on the press
+            screen_wake();
+        } else if (code == KEY_POWER && pw_down) {
+            pw_down = 0;
+            if (!pw_long && !pw_woke)
+                screen_sleep();
+        } else if (screen_on) {
+            lv_display_trigger_activity(NULL);  // volume keys: no wake, but not idle either
+        }
+    }
+    if (pw_down && !pw_long && lv_tick_elaps(pw_t) >= LONG_MS) {
+        pw_long = 1;
+        screen_wake();
+        power_menu_open();
+    }
+    if (screen_on && !pw_down && lv_display_get_inactive_time(NULL) >= IDLE_MS)
+        screen_sleep();
+    if (!keys_have_power) {  // the power key's driver may come later
+        static uint32_t looked;
+        if (lv_tick_elaps(looked) >= 3000) {
+            looked = lv_tick_get();
+            keys_find();
+        }
+    }
+}
+
+// Frame times in the log every 30 s, for "the screen feels slow".
+static uint32_t fr_n, fr_sum, fr_max, fr_t;
+static void frame_note(uint32_t ms)
+{
+    if (ms >= 4) {  // a frame was drawn (an idle pass takes well under that)
+        fr_n++;
+        fr_sum += ms;
+        if (ms > fr_max)
+            fr_max = ms;
+    }
+    if (lv_tick_elaps(fr_t) >= 30000) {
+        if (fr_n)
+            printf("op13-ui: 30 s: %u frames, %u ms mean, %u ms slowest%s\n", fr_n, fr_sum / fr_n, fr_max,
+                   drm.flip ? "" : " (mode set per frame)");
+        fr_n = fr_sum = fr_max = 0;
+        fr_t = lv_tick_get();
     }
 }
 
@@ -3431,7 +3821,7 @@ static uint32_t tick_ms(void)
 //                                      size, for an animated preview
 // SCREEN: welcome (or main), net (wifi), netpass (pass), pkgs, own (the
 // search for extra packages, keyboard up), ownlist (its results, keyboard
-// down), rootpw, install, done. OP13_LANG=en draws them in English. Both use
+// down), rootpw, install, done, power (its menu). OP13_LANG=en draws them in English. Both use
 // the op13-installer found in PATH (a fake one on a PC).
 
 static void write_ppm(const char *file, int div)
@@ -3650,6 +4040,10 @@ static void dump(const char *file, const char *which)
     } else if (!strcmp(which, "install")) {
         go(s_install, 1);
         state_inst("running", 42, lang_en ? "Downloaded 312 of 740 MiB" : "Скачано 312 из 740 МиБ");
+    } else if (!strcmp(which, "power")) {
+        state_inst("idle", 0, "");
+        power_menu_open();
+        step(20);
     } else if (!strcmp(which, "done")) {
         state_inst("done", 100, "Система работает в памяти, SSH запущен");
         step(60);
@@ -3753,9 +4147,14 @@ int main(int argc, char **argv)
     touch_find();
     if (!touch)
         lv_timer_create(touch_timer, 3000, NULL);
+    keys_find();
+    lv_timer_create(keys_timer, 20, NULL);
+    lv_display_trigger_activity(NULL);
 
     for (;;) {
+        uint32_t t0 = tick_ms();
         uint32_t wait = lv_timer_handler();
+        frame_note(tick_ms() - t0);
         if (wait > 50)
             wait = 50;
         if (!screen_on && wait < 50)

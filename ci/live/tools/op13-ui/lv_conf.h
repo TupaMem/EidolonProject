@@ -22,7 +22,7 @@
 #define LV_USE_EVDEV 0  // op13-ui reads touch itself (see touch_thread)
 #define LV_USE_TINY_TTF 1               /* Roboto and Material Icons, built in */
 #define LV_TINY_TTF_FILE_SUPPORT 0
-#define LV_TINY_TTF_CACHE_GLYPH_CNT 256
+#define LV_TINY_TTF_CACHE_GLYPH_CNT 1024   /* many sizes; a miss re-renders a big glyph */
 #define LV_FONT_MONTSERRAT_14 1
 #define LV_FONT_DEFAULT &lv_font_montserrat_14
 #define LV_USE_THEME_DEFAULT 1

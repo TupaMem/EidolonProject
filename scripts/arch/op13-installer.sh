@@ -422,6 +422,21 @@ password() {
     echo "password login on for root"
 }
 
+# The power menu: off, restart (back to Android in live mode), or the
+# bootloader (fastboot). op13-reboot is the live mode's own (stage 2 puts it
+# in /usr/local/bin): busybox's reboot cannot pass "bootloader".
+power() {
+    case "${1:-}" in
+        off) set -- poweroff ;;
+        reboot) set -- ;;
+        bootloader) ;;
+        *) die "usage: op13-installer power off|reboot|bootloader" ;;
+    esac
+    command -v op13-reboot >/dev/null 2>&1 || die "power: no op13-reboot"
+    sync
+    exec op13-reboot "$@"
+}
+
 # OP13_INSTALLER_LIB=1: only the functions above (for tests).
 [ "${OP13_INSTALLER_LIB:-0}" = 1 ] && return 0 2>/dev/null
 
@@ -447,6 +462,7 @@ case "${1:-}" in
     --install-fg) shift; install_bg "$@" ;;
     user) shift; user "$@" ;;
     password) password ;;
+    power) shift; power "$@" ;;
     log) cat "$LOG" 2>/dev/null ;;
-    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|user NAME|password|log" >&2; exit 2 ;;
+    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|user NAME|password|power off|reboot|bootloader|log" >&2; exit 2 ;;
 esac
