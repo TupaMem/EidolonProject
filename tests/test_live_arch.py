@@ -301,7 +301,8 @@ class MicroSystemTests(unittest.TestCase):
     """First setup, logs, the health check and the trimmed root, both inits."""
 
     def test_scripts_parse(self) -> None:
-        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-pacman-init", "op13-coproc"):
+        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-pacman-init", "op13-coproc",
+                  "op13-netd", "op13-wifi"):
             subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
 
     def test_pacman_init_offline_part_first(self) -> None:
@@ -321,16 +322,31 @@ class MicroSystemTests(unittest.TestCase):
         for k in ("release", "init", "usb", "net", "adsp", "battery", "display", "firstboot"):
             self.assertIn(k, keys)
 
+    def test_network_stack_is_the_standard_one(self) -> None:
+        fb = (ROOT / "scripts/arch/op13-firstboot.sh").read_text()
+        self.assertIn('pacman -Syu --needed --noconfirm $pkgs', fb)
+        self.assertIn("systemctl enable --now NetworkManager.service", fb)
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        for want in ('"respawn /usr/local/bin/op13-netd udev"', '"respawn /usr/local/bin/op13-netd nm"',
+                     "networkmanager wpa_supplicant iw", "unmanaged-devices=interface-name:usb*",
+                     "80-drivers.rules", "99-default.link", "dns=none"):
+            self.assertIn(want, s)
+        s2 = (ROOT / "ci/live/stage2/init").read_text()
+        self.assertNotIn("NetworkManager.service", s2)
+        self.assertIn("mount --bind /ram/pacman /newroot/var/lib/pacman", s2)
+        wifi = (ROOT / "scripts/arch/op13-wifi.sh").read_text()
+        self.assertIn('nmcli --ask device wifi connect "$1"', wifi)
+
     def test_root_carries_them(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
-        for want in ('"respawn /usr/local/bin/op13-klog" "once /usr/local/bin/op13-firstboot"',
+        for want in ('"respawn /usr/local/bin/op13-klog"', '"once /usr/local/bin/op13-firstboot"',
                      "op13-firstboot.service", "op13-klog.service", "Storage=volatile",
                      "usr/lib/op13/release.build", "IgnorePkg = linux-aarch64 linux-firmware",
                      "-zlz4hc,12 -C262144 -Eztailpacking,fragments,dedupe"):
             self.assertIn(want, s)
         arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
         rs = arch[arch.index("RS_SHA="):arch.index("QCOM_TOOLS=")]
-        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor"):
+        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-netd", "op13-wifi"):
             self.assertIn(f"scripts/arch/{n}.sh", rs)
         for want in ('--stage2 "$REPO/ci/live/stage2/init"', "op13-firstboot --now", "op13-logs -",
                      "max-download-size", "--no-coproc", '--root "$ROOT"'):

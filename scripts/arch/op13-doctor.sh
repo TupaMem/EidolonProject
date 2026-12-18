@@ -73,7 +73,11 @@ for i in /sys/class/input/event*; do
 done
 row touch "$([ -n "$tp" ] && echo ok || echo none)" "${tp:-no $TOUCH_NAME input}"
 row gpu "$([ -e "$GPU_NODE" ] && echo ok || echo none)" "$GPU_NODE"
-row wifi "$([ -d "/sys/class/net/$WIFI_IF" ] && echo ok || echo none)" "$WIFI_IF"
+row wifi "$([ -d "/sys/class/net/$WIFI_IF" ] && echo ok || echo none)" "$WIFI_IF $(rd "/sys/class/net/$WIFI_IF/operstate")"
+if ! command -v nmcli >/dev/null; then row networkmanager none "not installed yet (op13-firstboot adds it)"
+elif nmcli -t -f RUNNING general 2>/dev/null | grep -q running; then
+    row networkmanager ok "running; $(nmcli -t -f DEVICE,STATE device 2>/dev/null | grep "^$WIFI_IF:" | cut -d: -f2-)"
+else row networkmanager fail "installed, not running"; fi
 
 hot=""; hv=0
 for z in /sys/class/thermal/thermal_zone*; do

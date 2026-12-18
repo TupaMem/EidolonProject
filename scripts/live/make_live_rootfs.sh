@@ -49,6 +49,10 @@ case "$OP13_ROOT_TRIM" in 0|1) ;; *) die "OP13_ROOT_TRIM must be 0 or 1." ;; esa
 # gain comes from big clusters, tail packing, fragments and dedupe, which
 # 6.6 reads.
 EROFS_OPTS="${OP13_EROFS_OPTS:--zlz4hc,12 -C262144 -Eztailpacking,fragments,dedupe}"
+# Packages op13-firstboot adds at its first pacman -Syu on the phone (the
+# root is built from the tarball without network, so nothing is added here).
+FIRSTBOOT_PKGS="${OP13_FIRSTBOOT_PKGS:-networkmanager wpa_supplicant iw}"
+case "$FIRSTBOOT_PKGS" in *[!a-z0-9@._+\ -]*) die "OP13_FIRSTBOOT_PKGS: package names only." ;; esac
 
 hex64() { case "$1" in *[!0-9a-fA-F]*|'') return 1 ;; esac; [ "${#1}" -eq 64 ]; }
 hex64 "$ARCH_TARBALL_SHA256" || die "ARCH_TARBALL_SHA256 must be 64 hex characters."
@@ -97,7 +101,7 @@ MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 OP13_SETUP="$ARCH_SCRIPTS/op13-setup.sh"
 for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh op13-pacman-init.sh \
-         op13-firstboot.sh op13-logs.sh op13-klog.sh op13-doctor.sh; do
+         op13-firstboot.sh op13-logs.sh op13-klog.sh op13-doctor.sh op13-netd.sh op13-wifi.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
 # Where this root came from, for /etc/op13-release (stage 2 adds the boot's
@@ -109,7 +113,7 @@ OP13_ROOT_BUILT=$(date -u +%FT%TZ)
 OP13_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
 OP13_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
 OP13_ROOT_TRIMMED=$OP13_ROOT_TRIM"
-export RELEASE_BUILD OP13_ROOT_TRIM EROFS_OPTS
+export RELEASE_BUILD OP13_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS
 export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS
 
 fakeroot -- bash -Eeuo pipefail -c '
@@ -235,7 +239,7 @@ MARK
     install -D -m 0755 "$ARCH_SCRIPTS/op13-modem-start.sh" "$root/usr/local/bin/op13-modem-start"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-pacman-init.sh" "$root/usr/local/bin/op13-pacman-init"
     # First setup, logs and the health check, the same under both inits.
-    for t in op13-firstboot op13-logs op13-klog op13-doctor; do
+    for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
     mkdir -p "$root/var/log/op13" "$root/var/lib/op13" "$root/usr/lib/op13"
@@ -243,8 +247,25 @@ MARK
     # busybox init (stock LineageOS kernel): stage 2 reads this list and runs
     # each line inside this root ("once" or "respawn", then the command).
     printf "%s\n" "# kind command (stage 2 runs these in this root under busybox init)" \
-        "respawn /usr/local/bin/op13-klog" "once /usr/local/bin/op13-firstboot" \
+        "respawn /usr/local/bin/op13-klog" "respawn /usr/local/bin/op13-netd udev" \
+        "respawn /usr/local/bin/op13-netd dbus" "respawn /usr/local/bin/op13-netd nm" \
+        "once /usr/local/bin/op13-firstboot" \
         > "$root/usr/lib/op13/inittab"
+    # The first upgrade (op13-firstboot) adds these: the standard network
+    # stack, so nmcli, nmtui and a desktop network menu all work.
+    printf "%s\n" "# packages op13-firstboot adds at its pacman -Syu" $FIRSTBOOT_PKGS \
+        > "$root/usr/lib/op13/firstboot.pkgs"
+    # NetworkManager leaves the USB link alone (SSH runs over it) and the
+    # modem data links to ModemManager later. DNS stays the public servers
+    # of op13-pacman-init, which work over USB and Wi-Fi alike.
+    mkdir -p "$root/etc/NetworkManager/conf.d"
+    printf "[main]\ndns=none\n\n[keyfile]\nunmanaged-devices=interface-name:usb*;interface-name:ncm*;interface-name:rndis*;interface-name:eth0;interface-name:rmnet*;interface-name:dummy*\n" \
+        > "$root/etc/NetworkManager/conf.d/op13.conf"
+    # Stage 2 loads the modules, not udev, and interfaces keep the kernel
+    # names (wlan0, usb0) that the scripts and the gadget use.
+    mkdir -p "$root/etc/udev/rules.d" "$root/etc/systemd/network"
+    ln -sf /dev/null "$root/etc/udev/rules.d/80-drivers.rules"
+    ln -sf /dev/null "$root/etc/systemd/network/99-default.link"
     # systemd (rebuilt kernel): the same two as units, and the journal in RAM.
     u="$root/etc/systemd/system"
     mkdir -p "$u/multi-user.target.wants" "$root/etc/systemd/journald.conf.d"
@@ -283,7 +304,8 @@ driver; its lines are in dmesg. The modem only by hand: op13-modem-start
 op13-dmesg: dmesg -w without the lines that repeat for ever.
 op13-doctor: what came up (USB, net, DSPs, battery, screen, touch, GPU, Wi-Fi).
 op13-logs: every log of this boot in one archive (the PC script pulls it).
-pacman sets itself up once there is internet (op13-firstboot --status).
+pacman sets itself up once there is internet: a full pacman -Syu plus
+NetworkManager (op13-firstboot --status). Wi-Fi: op13-wifi, op13-wifi NAME.
 Kernel log: /var/log/op13/kernel.log. Release: /etc/op13-release.
 With OP13_SMMU=hold: op13-camera-on.
 MOTD

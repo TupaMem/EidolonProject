@@ -95,7 +95,9 @@ small but complete Arch with pacman, its first setup and its own logs.
 
 | Part | Where | What it does |
 |---|---|---|
-| First setup | `op13-firstboot` (busybox inittab `once`, systemd unit) | offline part at once (`op13-pacman-init --offline`: keyring, pacman without sandbox), then waits for a default route and runs DNS, mirror, `pacman -Syy` and the keyring update; marker `/var/lib/op13/firstboot.done`, log `/var/log/op13/firstboot.log`; `op13-firstboot --status`, `--now` |
+| First setup | `op13-firstboot` (busybox inittab `once`, systemd unit) | offline part at once (`op13-pacman-init --offline`: keyring, pacman without sandbox), then waits for a default route: DNS, mirror, keyring, then a full `pacman -Syu` together with `/usr/lib/op13/firstboot.pkgs` (networkmanager, wpa_supplicant, iw). A full upgrade, because `-Syy` on an old root breaks the next `pacman -S` (wpa_supplicant wanted libssl.so.4, 2026-12-18). Marker `/var/lib/op13/firstboot.done`, log `/var/log/op13/firstboot.log`; `op13-firstboot --status`, `--now` |
+| Network | NetworkManager; under busybox `op13-netd udev|dbus|nm` (inittab `respawn`), under systemd its units | the standard stack, so nmcli, nmtui and a desktop network menu all work; USB (`usb*`), `eth0` and modem links (`rmnet*`) are left alone, DNS stays the public servers (`dns=none`); udev does not load modules (`80-drivers.rules` masked) and keeps kernel names (`99-default.link` masked) |
+| Wi-Fi | `op13-wifi` | lists networks; `op13-wifi NAME` connects with `nmcli --ask`, the password typed on the phone; needs the modem's MAC (`op13-modem-start`). First connection by hand on 2026-12-18: wpa_supplicant + dhcpcd, lease from the home router |
 | Kernel log | `op13-klog` (respawn) | `dmesg -w` without known noise into `/var/log/op13/kernel.log`, rotated at 16 MiB |
 | System log | busybox `syslogd` (busybox init) / journald in RAM, 64 MiB (systemd) | `/var/log/messages` |
 | Log bundle | `op13-logs` | tar.gz of `/var/log`, `/run/op13-live`, dmesg, journal, `op13-doctor`, mounts, memory, processes, network; `op13-logs -` writes to stdout |

@@ -610,7 +610,7 @@ ExecStart=-/usr/bin/agetty --autologin root --noclear --keep-baud 115200 - $TERM
 UNIT
     ln -sf /usr/lib/systemd/system/serial-getty@.service "$u/getty.target.wants/serial-getty@ttyGS0.service"
     for unit in systemd-udev-trigger.service systemd-firstboot.service systemd-networkd.service \
-            systemd-networkd.socket NetworkManager.service; do
+            systemd-networkd.socket; do
         ln -sf /dev/null "$u/$unit"
     done
     ln -sf /usr/lib/systemd/system/multi-user.target "$u/default.target"
@@ -1074,6 +1074,14 @@ if [ "$STAY" = 0 ]; then
        mount -t overlay overlay -o lowerdir=/ram/lower,upperdir=/ram/rw/upper,workdir=/ram/rw/work /newroot &&
        [ -f /newroot/etc/op13-live ]; then
         log "Arch root mounted on a RAM overlay"
+        # With a tmpfs upper the pacman database at least lives in plain
+        # RAM, so pacman can drop the entries of the versions it replaces.
+        if [ ! -e /ram/rw.img ] && [ -d /newroot/var/lib/pacman ]; then
+            mkdir -p /ram/pacman &&
+                cp -a /newroot/var/lib/pacman/. /ram/pacman/ &&
+                mount --bind /ram/pacman /newroot/var/lib/pacman &&
+                log "pacman database on plain RAM (tmpfs upper)"
+        fi
     else
         stop_here "root image did not mount or is not an op13 live root"
     fi

@@ -3,6 +3,8 @@
 # outlives the kernel's ring buffer, which the lines below fill in seconds.
 # Started at boot (systemd: op13-klog.service; busybox init: respawn). Lines
 # that repeat for ever in live mode are left out; dmesg still has them.
+# busybox init starts this with a short PATH.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:${PATH:-}"
 set -Euo pipefail
 
 # profile: kernel lines that repeat for ever on this phone in live mode: the
