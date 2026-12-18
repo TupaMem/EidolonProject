@@ -76,8 +76,8 @@ class LinuxKernelBuildTests(unittest.TestCase):
         for key in ("KERNEL_COMMIT", "KERNEL_MODULES_COMMIT", "DEVICE_TREE_COMMIT",
                     "DEVICE_COMMON_COMMIT", "DEVICE_DODGE_COMMIT"):
             self.assertRegex(pins[key], r"^[0-9a-f]{40}$")
-        # The official build's kernel release is 6.6.144-4k-g01ee97578159.
-        self.assertTrue(pins["KERNEL_COMMIT"].startswith("01ee97578159"))
+        # The official build's kernel release is 6.6.164-4k-g2d6daf0b0524.
+        self.assertTrue(pins["KERNEL_COMMIT"].startswith("2d6daf0b0524"))
         self.assertRegex(pins["LINEAGE_BUILD_FILE"], r"^lineage-24\.0-\d{8}-nightly-dodge-signed\.zip$")
 
     def test_fragment_covers_what_lineage_kernel_lacks(self) -> None:
