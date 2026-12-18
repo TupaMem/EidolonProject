@@ -20,7 +20,13 @@
 # next pacman -S (2026-12-18: wpa_supplicant wanted libssl.so.4). In the live
 # boot that download happens at every boot (Isaac's choice).
 #
+# With the on-screen installer (/usr/lib/op13/installer.on) the boot service
+# does only the offline part: the online part waits for the installer
+# (op13-installer install), which runs --now with the chosen package sets.
+#
 # OP13_NET_WAIT: seconds to wait for a route (default 3600).
+# OP13_SKIP_INIT=1: --now without op13-pacman-init (the installer ran it).
+# OP13_EXTRA_PKGS: more packages for this -Syu (the installer's sets).
 # busybox init starts this with a short PATH.
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:${PATH:-}"
 set -Euo pipefail
@@ -44,13 +50,18 @@ say() {
 have_route() { ip -4 route show default 2>/dev/null | grep -q .; }
 
 online() {
-    if [ -e "$DONE" ]; then say "already done ($(cat "$DONE"))"; return 0; fi
-    say "online part: op13-pacman-init"
-    if ! op13-pacman-init 2>&1 | tee -a "$LOG"; then
-        say "op13-pacman-init failed; see $LOG"
-        return 1
+    if [ -e "$DONE" ] && [ -z "${OP13_EXTRA_PKGS:-}" ]; then say "already done ($(cat "$DONE"))"; return 0; fi
+    if [ "${OP13_SKIP_INIT:-0}" != 1 ]; then
+        say "online part: op13-pacman-init"
+        if ! op13-pacman-init 2>&1 | tee -a "$LOG"; then
+            say "op13-pacman-init failed; see $LOG"
+            return 1
+        fi
     fi
     pkgs="$(grep -v '^#' "$PKGS" 2>/dev/null | tr -s ' \n' ' ')"
+    extra="${OP13_EXTRA_PKGS:-}"
+    case "$extra" in *[!a-z0-9@._+\ -]*) say "bad package names in OP13_EXTRA_PKGS"; return 1 ;; esac
+    pkgs="$pkgs $extra"
     say "pacman -Syu ${pkgs:+with $pkgs}"
     # shellcheck disable=SC2086
     pacman -Syu --needed --noconfirm $pkgs 2>&1 | tee -a "$LOG"
@@ -91,6 +102,10 @@ esac
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 say "boot: offline part"
 op13-pacman-init --offline 2>&1 | tee -a "$LOG" || say "offline part failed"
+if [ -e /usr/lib/op13/installer.on ]; then
+    say "the online part waits for the installer (screen, or op13-installer install)"
+    exit 0
+fi
 waited=0
 until [ -e "$DONE" ]; do
     if have_route; then

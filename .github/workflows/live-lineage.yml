@@ -52,9 +52,35 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  arch-base:
+    name: Arch Linux ARM base with NetworkManager (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Signed tarball, no kernel or firmware, pacman -Syu + NetworkManager
+        run: sudo -E bash ci/live/build_arch_base.sh
+        env:
+          BASE_WORKSPACE: ${{ runner.temp }}/arch-base
+          ARTIFACT_DIR: ${{ runner.temp }}/arch-base-out
+
+      - name: Hand over to the live job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: op13-arch-base-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/arch-base-out/op13-arch-base.tar.gz
+            ${{ runner.temp }}/arch-base-out/op13-arch-base.txt
+          if-no-files-found: error
+          retention-days: 1
+
   live:
     name: LineageOS parts + live template + QEMU chain test (host only)
-    needs: qcom-tools
+    needs: [qcom-tools, arch-base]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -115,6 +141,12 @@ jobs:
           name: op13-qcom-tools-${{ github.run_number }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qcom-tools
 
+      - name: Take the Arch base from the arm64 job
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: op13-arch-base-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/arch-base
+
       - name: Put the LineageOS kernel and modules into the template (shell-only image)
         run: |
           set -euo pipefail
@@ -143,6 +175,8 @@ jobs:
           python3 scripts/live/op13_live_patch.py direct "${D[@]}" -o "$O/op13-direct-shell-flashed.img"
           cp "$A/op13-direct-base.cpio" "$O/"
           cp "$RUNNER_TEMP/qcom-tools/op13-qcom-tools.tar.gz" "$O/"
+          cp "$RUNNER_TEMP/arch-base/op13-arch-base.tar.gz" "$RUNNER_TEMP/arch-base/op13-arch-base.txt" "$O/"
+          cp "$A/op13-ui.licenses" "$O/"
           cp "$A/op13-live-template.img" "$L/firmware-reference.txt" "$L/super-layout.txt" "$L/kernel.config" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
           source "$RUNNER_TEMP/lineage-zip/lineage-build.env"
           {

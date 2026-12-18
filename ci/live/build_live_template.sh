@@ -100,7 +100,11 @@ cc -O2 -Wall -Wextra -o "$TOOLS/op13-bootconfig-host" "$HERE/tools/op13-bootconf
 "${CROSS_COMPILE}strip" "$TOOLS/op13-reboot"
 "${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/op13-drm-test" "$HERE/tools/op13-drm-test.c"
 "${CROSS_COMPILE}strip" "$TOOLS/op13-drm-test"
-for bin in "$TOOLS/busybox/busybox" "$TOOLS/kexec-tools/build/sbin/kexec" "$TOOLS/op13-bootconfig" "$TOOLS/op13-reboot" "$TOOLS/op13-drm-test"; do
+# The on-screen installer (LVGL + DejaVu Sans, pinned in its build.sh).
+CROSS_COMPILE="$CROSS_COMPILE" bash "$HERE/tools/op13-ui/build.sh" "$TOOLS/op13-ui" "$TOOLS/op13-ui-work"
+"${CROSS_COMPILE}strip" "$TOOLS/op13-ui"
+cp "$TOOLS/op13-ui.licenses" "$ARTIFACT_DIR/op13-ui.licenses"
+for bin in "$TOOLS/busybox/busybox" "$TOOLS/kexec-tools/build/sbin/kexec" "$TOOLS/op13-bootconfig" "$TOOLS/op13-reboot" "$TOOLS/op13-drm-test" "$TOOLS/op13-ui"; do
     case "$(file -b "$bin")" in
         *"ARM aarch64"*"statically linked"*) ;;
         *) echo "[!] not a static aarch64 binary: $bin" >&2; exit 1 ;;
@@ -149,6 +153,8 @@ file /op13/stage2/init $HERE/stage2/init 0755 0 0
 file /op13/stage2/bin/busybox $TOOLS/busybox/busybox 0755 0 0
 file /op13/stage2/bin/op13-reboot $TOOLS/op13-reboot 0755 0 0
 file /op13/stage2/bin/op13-drm-test $TOOLS/op13-drm-test 0755 0 0
+file /op13/stage2/bin/op13-ui $TOOLS/op13-ui 0755 0 0
+file /op13/stage2/bin/op13-ui.licenses $TOOLS/op13-ui.licenses 0644 0 0
 file /op13/stage2/bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755 0 0
 file /op13/stage2/op13/modules.block $STAGE1/modules.block 0644 0 0
 file /op13/stage2/op13/build.id $STAGE1/build.id 0644 0 0
@@ -189,6 +195,8 @@ file /init $HERE/stage2/init 0755 0 0
 file /bin/busybox $TOOLS/busybox/busybox 0755 0 0
 file /bin/op13-reboot $TOOLS/op13-reboot 0755 0 0
 file /bin/op13-drm-test $TOOLS/op13-drm-test 0755 0 0
+file /bin/op13-ui $TOOLS/op13-ui 0755 0 0
+file /bin/op13-ui.licenses $TOOLS/op13-ui.licenses 0644 0 0
 file /bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755 0 0
 file /op13/modules.block $STAGE1/modules.block 0644 0 0
 file /op13/build.id $STAGE1/build.id 0644 0 0

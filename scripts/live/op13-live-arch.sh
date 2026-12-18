@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The whole Arch live boot in one command, on your PC.
 #
+#   bash scripts/live/op13-live-arch.sh [RUN_ID]
 #   bash scripts/live/op13-live-arch.sh ArchLinuxARM-aarch64-latest.tar.gz [RUN_ID]
 #
 # It downloads the live image artifact of a live-lineage.yml run (the newest
@@ -14,8 +15,11 @@
 # the root lives in RAM. Tested on a phone: direct boot with the root over
 # USB (2026-12-18); the root inside the image is not tested yet.
 #
-# The Arch tarball needs its .sig next to it; the signature is checked
-# against the Arch Linux ARM build key. Work files go to ./op13-live-work
+# The Arch root comes from the run's op13-arch-base.tar.gz (the signed Arch
+# Linux ARM tarball, brought up to date with NetworkManager by the run, so the
+# phone can join Wi-Fi from its own screen). A tarball you give instead needs
+# its .sig next to it; the signature is checked against the Arch Linux ARM
+# build key, and that root has no NetworkManager (Wi-Fi by hand, op13-wifi). Work files go to ./op13-live-work
 # (OP13_WORK); a second run reuses the downloads and the root.
 set -Eeuo pipefail
 
@@ -37,11 +41,16 @@ case "$PORT" in *[!0-9]*) echo "[!] OP13_PORT must be a number." >&2; exit 1 ;; 
 say() { echo "[*] $*" >&2; }
 die() { echo "[!] $*" >&2; exit 1; }
 
-TARBALL="${1:-}"
-RUN_ID="${2:-}"
-[ -n "$TARBALL" ] || die "Usage: op13-live-arch.sh ArchLinuxARM-aarch64-latest.tar.gz [RUN_ID]"
-[ -f "$TARBALL" ] || die "No tarball $TARBALL"
-[ -f "$TARBALL.sig" ] || die "No $TARBALL.sig next to the tarball (download it from the same place)."
+TARBALL=""; RUN_ID=""
+case "${1:-}" in
+    "") ;;
+    *[!0-9]*) TARBALL="$1"; RUN_ID="${2:-}" ;;
+    *) RUN_ID="$1" ;;
+esac
+if [ -n "$TARBALL" ]; then
+    [ -f "$TARBALL" ] || die "No tarball $TARBALL"
+    [ -f "$TARBALL.sig" ] || die "No $TARBALL.sig next to the tarball (download it from the same place)."
+fi
 case "$RUN_ID" in *[!0-9]*) die "RUN_ID must be a number." ;; esac
 # --- This repository up to date ---------------------------------------------
 # A changed script starts again from the new copy (once).
@@ -83,20 +92,21 @@ if [ -n "$missing" ]; then
 fi
 [ -f "$SSH_PUBKEY" ] || die "No SSH public key $SSH_PUBKEY (make one with ssh-keygen -t ed25519, or set SSH_PUBKEY)."
 
-# --- Arch Linux ARM signature -------------------------------------------------
-say "checking the Arch Linux ARM signature"
-gpg --list-keys "$ALARM_KEY" >/dev/null 2>&1 ||
-    gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys "$ALARM_KEY" >/dev/null 2>&1 ||
-    die "Could not get the Arch Linux ARM build key $ALARM_KEY."
-status="$(gpg --status-fd 1 --verify "$TARBALL.sig" "$TARBALL" 2>/dev/null || true)"
-echo "$status" | grep -q "^\[GNUPG:\] GOODSIG " &&
-    echo "$status" | grep -Eq "^\[GNUPG:\] VALIDSIG .*$ALARM_KEY" ||
-    die "$TARBALL is not signed by the Arch Linux ARM build key; not using it."
-ARCH_SHA="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
+# --- Arch Linux ARM signature (a tarball you gave) ----------------------------
+if [ -n "$TARBALL" ]; then
+    say "checking the Arch Linux ARM signature"
+    gpg --list-keys "$ALARM_KEY" >/dev/null 2>&1 ||
+        gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys "$ALARM_KEY" >/dev/null 2>&1 ||
+        die "Could not get the Arch Linux ARM build key $ALARM_KEY."
+    status="$(gpg --status-fd 1 --verify "$TARBALL.sig" "$TARBALL" 2>/dev/null || true)"
+    echo "$status" | grep -q "^\[GNUPG:\] GOODSIG " &&
+        echo "$status" | grep -Eq "^\[GNUPG:\] VALIDSIG .*$ALARM_KEY" ||
+        die "$TARBALL is not signed by the Arch Linux ARM build key; not using it."
+    TARBALL="$(readlink -f "$TARBALL")"
+fi
 
 mkdir -p "$WORK"
 WORK="$(cd "$WORK" && pwd)"
-TARBALL="$(readlink -f "$TARBALL")"
 
 # --- Live image artifact --------------------------------------------------------
 if [ -z "$RUN_ID" ]; then
@@ -113,6 +123,16 @@ if [ ! -f "$LIVE/SHA256SUMS" ]; then
     gh run download "$RUN_ID" -R "$GH_REPO" -n "$ART" -D "$LIVE"
 fi
 (cd "$LIVE" && sha256sum --quiet -c SHA256SUMS) || die "$ART does not match its SHA256SUMS."
+# The run's Arch base (checked with SHA256SUMS above) unless you gave a tarball.
+if [ -z "$TARBALL" ]; then
+    [ -f "$LIVE/op13-arch-base.tar.gz" ] ||
+        die "Run $RUN_ID has no op13-arch-base.tar.gz (older build): give the Arch Linux ARM tarball as the first argument."
+    TARBALL="$LIVE/op13-arch-base.tar.gz"
+    say "Arch root: the run's base with NetworkManager ($(sed -n 's/^built=//p' "$LIVE/op13-arch-base.txt" 2>/dev/null))"
+else
+    say "Arch root: your tarball (no NetworkManager: Wi-Fi only by hand)"
+fi
+ARCH_SHA="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
 LINEAGE_FILE="$(sed -n 's/^lineage_file=//p' "$LIVE/BUILD_INFO.txt")"
 case "$LINEAGE_FILE" in lineage-*-dodge-signed.zip) ;; *) die "No LineageOS file name in $LIVE/BUILD_INFO.txt" ;; esac
 
@@ -221,7 +241,8 @@ RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-
     "$REPO/scripts/arch/op13-pacman-init.sh" "$REPO/scripts/arch/op13-firstboot.sh" \
     "$REPO/scripts/arch/op13-logs.sh" "$REPO/scripts/arch/op13-klog.sh" \
     "$REPO/scripts/arch/op13-doctor.sh" "$REPO/scripts/arch/op13-netd.sh" \
-    "$REPO/scripts/arch/op13-wifi.sh" | sha256sum | cut -c1-8)"
+    "$REPO/scripts/arch/op13-wifi.sh" "$REPO/scripts/arch/op13-installer.sh" \
+    "$REPO/scripts/arch/op13-modem-auto.sh" "$REPO/scripts/arch/install.profiles" | sha256sum | cut -c1-8)"
 # qrtr, pd-mapper, rmtfs, tqftpserv: built by the same live-lineage run.
 QCOM_TOOLS=""; QTAG=""
 if [ -f "$LIVE/op13-qcom-tools.tar.gz" ]; then
@@ -268,11 +289,12 @@ rm -f -- "$IMG" "$IMG_MONO"
 # binding it first (the default) stops the phone before USB comes up.
 SMMU_MODE="${OP13_SMMU:-early}"
 case "$SMMU_MODE" in early|hold) ;; *) die "OP13_SMMU must be early or hold." ;; esac
-# OP13_EFS=1: op13-modem-start may read the modem's EFS partitions from this
-# phone (UFS driver by hand, every disk read-only, copies in RAM). Without it
-# the boot carries no storage driver at all, as before.
+# OP13_EFS=1 (default): op13-modem-start may read the modem's EFS partitions
+# from this phone (UFS driver by hand, every disk read-only, copies in RAM),
+# and op13-modem-auto starts the modem at boot, so Wi-Fi gets its MAC with no
+# PC. OP13_EFS=0: no storage driver at all, the modem only by hand.
 EFS_ARGS=()
-case "${OP13_EFS:-0}" in
+case "${OP13_EFS:-1}" in
     1) EFS_ARGS=(--efs); say "EFS mode: op13-modem-start can read the modem EFS read-only" ;;
     0) ;;
     *) die "OP13_EFS must be 0 or 1." ;;
@@ -365,7 +387,7 @@ live_iface() {
 # image and its SSH answers, there is nothing to boot.
 WANT_TAG="op13-live-$RUN_ID-${ROOT_SHA:0:12}"
 [ "$SMMU_MODE" = hold ] && WANT_TAG="$WANT_TAG-hold"
-[ "${OP13_EFS:-0}" = 1 ] && WANT_TAG="$WANT_TAG-efs"
+[ "${OP13_EFS:-1}" = 1 ] && WANT_TAG="$WANT_TAG-efs"
 [ "$BOOT_MODE" = direct ] && WANT_TAG="$WANT_TAG-direct"
 live_serial() {
     local d

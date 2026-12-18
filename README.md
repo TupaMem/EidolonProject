@@ -30,6 +30,8 @@ yet**.
 | First setup, logs, health check | not on hardware yet: `op13-firstboot` (keyring, mirror, full `pacman -Syu`, NetworkManager), logs in `/var/log/op13` pulled to the PC, `op13-doctor`, `/etc/op13-release`, rescue shell with Volume down held. |
 | One image with the root inside | not on hardware yet: used when it fits the bootloader's buffer (768 MiB on the test phone), otherwise the root goes over USB (`OP13_ROOT_IN_IMAGE`). |
 | Touch, buttons | not checked on this path yet. |
+| On-screen installer | not on hardware yet: `op13-ui` on the panel (touch, screen keyboard): pick a Wi-Fi network, type its password, pick package sets, and the phone updates Arch in RAM from the mirrors itself; then `ssh root@ADDRESS` over Wi-Fi. Back end `op13-installer`, the same steps over SSH. |
+| Modem without the PC | not on hardware yet: `op13-modem-auto` reads the phone's own EFS partitions read-only into RAM at boot (`OP13_EFS=1`, the default now), so Wi-Fi gets its MAC with no backup on the PC. |
 
 ### Seen only on the rebuilt kernel (the kexec path)
 
@@ -52,14 +54,17 @@ bootloader, or in Android with USB debugging:
 ```bash
 git clone https://github.com/TupaMem/oneplus13-headless-linux-sm8750
 cd oneplus13-headless-linux-sm8750
-# put the Arch Linux ARM aarch64 tarball and its .sig next to it
-bash scripts/live/op13-live-arch.sh ArchLinuxARM-aarch64-latest.tar.gz [RUN_ID]
+bash scripts/live/op13-live-arch.sh [RUN_ID]
 ```
 
 `RUN_ID` is a run of the `live-lineage.yml` workflow (the newest successful
-one without it). The script checks every download, builds the Arch root on
-the PC with your SSH key, builds the boot image, `fastboot boot`s it and
-opens SSH. It asks before it shares the PC's internet with the phone or
+one without it). The Arch root comes from that run's `op13-arch-base.tar.gz`:
+the signed Arch Linux ARM tarball, checked and brought up to date with
+NetworkManager by the run. A tarball of your own still works as the first
+argument (with its `.sig` next to it), but it has no NetworkManager, so no
+Wi-Fi from the screen. The script checks every download, builds the Arch
+root on the PC with your SSH key, builds the boot image, `fastboot boot`s it
+and opens SSH. It asks before it shares the PC's internet with the phone or
 opens a firewall port.
 
 Optional switches:
@@ -70,22 +75,27 @@ Optional switches:
 | `OP13_ROOT_IN_IMAGE` | `auto` (default), `1` or `0`: the root inside the image or over USB |
 | `OP13_KERNEL=rebuilt` | the rebuilt kernel instead of LineageOS's (not tried with direct boot) |
 | `OP13_COPROC=0` | do not start the DSPs at boot |
-| `OP13_EFS=1` | let `op13-modem-start` read the phone's EFS partitions, read-only |
+| `OP13_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |
 | `OP13_ROOT_TRIM=0`, `OP13_EROFS_OPTS` | keep the root whole; other erofs options |
 
-On the phone: `op13-doctor` (what came up), `op13-firstboot --status`,
+On the phone's screen: the installer (Wi-Fi, packages, root password for
+SSH). Over SSH: `op13-installer state|scan|join|install|password|log`,
+`op13-doctor` (what came up), `op13-firstboot --status`,
 `op13-wifi` and `op13-wifi NAME`, `op13-modem-start DIR`, `op13-logs`.
 Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 
 ## Safety
 
 - The image is booted with `fastboot boot`, never flashed.
-- No storage driver loads in the live boot. With `OP13_EFS=1` the UFS driver
-  loads and every disk is set read-only before anything reads it.
+- With `OP13_EFS=1` (the default) the UFS driver loads and every disk is set
+  read-only before anything reads it; only the modem's EFS partitions are
+  read, into RAM. With `OP13_EFS=0` no storage driver loads at all.
 - The modem's EFS comes from your own backup
   (`scripts/host/backup_partitions.sh`) or a read-only copy, lives in RAM,
   and the modem's writes stay there.
-- Every change in Arch is in RAM and gone after a reboot.
+- Every change in Arch is in RAM and gone after a reboot, the installer's
+  too: it installs into the running system in RAM, never to storage.
+- SSH takes your PC's key only, until you set a root password on the screen.
 
 ## Limits of the stock kernel
 

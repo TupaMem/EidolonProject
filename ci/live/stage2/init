@@ -489,6 +489,11 @@ copy_efs_modules() {
         cp "/lib/modules/$m.ko" "$d/" && echo "$m" >> "$d/modules.load"
     done
     log "EFS mode: $(grep -c . "$d/modules.load") UFS modules ready for op13-modem-start (not loaded): $(tr '\n' ' ' < "$d/modules.load")"
+    # udev runs under busybox too (op13-netd): any disk it sees is made
+    # read-only first, besides op13-modem-start's own pass.
+    mkdir -p /newroot/etc/udev/rules.d
+    echo 'SUBSYSTEM=="block", KERNEL=="sd*", RUN+="/usr/bin/blockdev --setro /dev/%k"' \
+        > /newroot/etc/udev/rules.d/00-op13-efs-readonly.rules
 }
 
 # systemd as PID 1 of the Arch root (INIT=systemd, rebuilt kernel only).
@@ -1093,6 +1098,9 @@ if [ "$STAY" = 0 ]; then
     write_display_on /newroot/usr/local/bin/op13-display-on
     write_governor /newroot/usr/lib/op13-live/governor
     cp /bin/op13-drm-test /newroot/usr/local/bin/ 2>/dev/null || log "no op13-drm-test"
+    # The on-screen installer (LVGL, DRM + touch), in this ramdisk since 2026-12-18.
+    [ -x /bin/op13-ui ] && cp /bin/op13-ui /newroot/usr/local/bin/ 2>/dev/null
+    [ -f /bin/op13-ui.licenses ] && mkdir -p /newroot/usr/share/licenses/op13-ui && cp /bin/op13-ui.licenses /newroot/usr/share/licenses/op13-ui/LICENSES 2>/dev/null
     write_power_tools /newroot/usr/local/bin
     # dmesg -w without the lines that repeat for ever in live mode: the
     # charger driver's retries (about 30 a second), the IPA asking for its
@@ -1145,8 +1153,13 @@ fi
         echo "::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/sshd-run"
         [ -x /newroot/usr/lib/op13-live/governor ] &&
             echo "::once:/bin/busybox chroot /newroot /usr/lib/op13-live/governor"
-        [ -x /newroot/usr/local/bin/op13-display-on ] &&
+        # The screen: the installer UI when the root has its starter (it turns
+        # the panel on and falls back to the black frame), else the black frame.
+        if [ -x /newroot/usr/lib/op13-live/screen-run ]; then
+            echo "::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/screen-run"
+        elif [ -x /newroot/usr/local/bin/op13-display-on ]; then
             echo "::once:/bin/busybox chroot /newroot /bin/sh -c \"/usr/local/bin/op13-display-on; exec /usr/local/bin/op13-drm-test hold\""
+        fi
         [ -x /newroot/usr/local/bin/op13-coproc ] && [ "$COPROC" = 1 ] &&
             echo "::once:/bin/busybox chroot /newroot /usr/local/bin/op13-coproc"
         # The root's own boot list (/usr/lib/op13/inittab): "once" or

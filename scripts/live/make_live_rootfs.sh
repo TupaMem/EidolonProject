@@ -219,9 +219,36 @@ fakeroot -- bash -Eeuo pipefail -c '
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
 mkdir -p /run/sshd
 ssh-keygen -A >/dev/null 2>&1
-exec /usr/bin/sshd -D -e -o PasswordAuthentication=no -o ListenAddress=172.16.42.1
+# Over USB and Wi-Fi alike; root only. Key login always; password login only
+# once a root password was set on the screen (op13-installer password).
+pw="-o PasswordAuthentication=no -o PermitRootLogin=prohibit-password"
+[ -e /etc/op13/ssh-password ] && pw="-o PasswordAuthentication=yes -o PermitRootLogin=yes"
+exec /usr/bin/sshd -D -e -o AllowUsers=root \$pw
 RUN
     chmod 0755 "$root/usr/lib/op13-live/sshd-run"
+    # No password works until one is set on the screen: the tarball ships
+    # root/root and alarm/alarm, and SSH now listens on Wi-Fi too. "*" and not
+    # "!": sshd refuses even key logins for an account locked with "!".
+    sed -i -e "s/^root:[^:]*:/root:*:/" -e "s/^alarm:[^:]*:/alarm:*:/" "$root/etc/shadow"
+    # The screen (busybox init respawns this): the installer UI, which turns
+    # the panel on; without it, or if it cannot start, the black frame that
+    # keeps touch alive.
+    cat > "$root/usr/lib/op13-live/screen-run" <<RUN
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+if [ ! -e /run/op13-display.done ]; then
+    [ -x /usr/local/bin/op13-display-on ] && /usr/local/bin/op13-display-on
+    : > /run/op13-display.done
+fi
+# Five tries for the UI (busybox init starts this again each time it ends).
+n=\$(cat /run/op13-ui.tries 2>/dev/null || echo 0)
+if [ -x /usr/local/bin/op13-ui ] && [ "\$n" -lt 5 ]; then
+    echo \$((n + 1)) > /run/op13-ui.tries
+    exec /usr/local/bin/op13-ui 2>> /var/log/op13/ui.log
+fi
+exec /usr/local/bin/op13-drm-test hold
+RUN
+    chmod 0755 "$root/usr/lib/op13-live/screen-run"
     cat > "$root/etc/op13-live" <<MARK
 OnePlus 13 live (RAM-only) root. Changes are lost on reboot.
 stock_kernel=$(cat "$STOCK_DIR/kernel-release")
@@ -239,7 +266,7 @@ MARK
     install -D -m 0755 "$ARCH_SCRIPTS/op13-modem-start.sh" "$root/usr/local/bin/op13-modem-start"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-pacman-init.sh" "$root/usr/local/bin/op13-pacman-init"
     # First setup, logs and the health check, the same under both inits.
-    for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi; do
+    for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi op13-installer op13-modem-auto; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
     mkdir -p "$root/var/log/op13" "$root/var/lib/op13" "$root/usr/lib/op13"
@@ -249,8 +276,12 @@ MARK
     printf "%s\n" "# kind command (stage 2 runs these in this root under busybox init)" \
         "respawn /usr/local/bin/op13-klog" "respawn /usr/local/bin/op13-netd udev" \
         "respawn /usr/local/bin/op13-netd dbus" "respawn /usr/local/bin/op13-netd nm" \
-        "once /usr/local/bin/op13-firstboot" \
+        "once /usr/local/bin/op13-firstboot" "once /usr/local/bin/op13-modem-auto" \
         > "$root/usr/lib/op13/inittab"
+    # The on-screen installer: package sets (ID, ticked or not, title,
+    # packages), and the marker that makes op13-firstboot wait for it.
+    install -D -m 0644 "$ARCH_SCRIPTS/install.profiles" "$root/usr/lib/op13/install.profiles"
+    : > "$root/usr/lib/op13/installer.on"
     # The first upgrade (op13-firstboot) adds these: the standard network
     # stack, so nmcli, nmtui and a desktop network menu all work.
     printf "%s\n" "# packages op13-firstboot adds at its pacman -Syu" $FIRSTBOOT_PKGS \

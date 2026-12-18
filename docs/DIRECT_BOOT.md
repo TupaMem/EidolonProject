@@ -147,6 +147,29 @@ stage 1 path is `OP13_BOOT=kexec`). The two switches below need it.
   hand one at a time, for example while the PC runs
   `ssh root@172.16.42.1 dmesg -w`).
 
+## On-screen installer (branch installer-ui, not yet tried on the phone)
+
+Isaac's first installer stage (2026-12-18): a touch UI on the panel, pick a
+Wi-Fi network, type its password, and the phone downloads Arch Linux ARM
+itself and installs it into RAM; afterwards SSH works over Wi-Fi with no PC.
+Reading the modem EFS from the phone's own partitions was allowed read-only
+("Да, только чтение"); nothing is written to storage.
+
+| Part | Where | What it does |
+|---|---|---|
+| Screen | `op13-ui` (`ci/live/tools/op13-ui`, LVGL 9.6.1 + DejaVu Sans, one static binary in the ramdisk) | legacy DRM like `op13-drm-test` (dumb buffers, page flip per frame, mode set if flips are refused), touch from the first evdev device named "touch" with its multi-touch range, a screen keyboard; screens: status (modem, Wi-Fi, address, USB), Wi-Fi list, password, package sets with progress, root password for SSH. `op13-ui --dump FILE.ppm [main\|wifi\|pass\|pkgs\|rootpw]` draws a screen on a PC |
+| Start | `screen-run` (busybox `respawn` from stage 2) | `op13-display-on` once, then `op13-ui` up to 5 times (log `/var/log/op13/ui.log`), else `op13-drm-test hold` as before |
+| Back end | `op13-installer state\|scan\|join\|profiles\|install\|password\|log` | the same steps over SSH. `join` writes a NetworkManager key file (mode 600, in RAM) and brings it up; the password comes on stdin, never on a command line. `install` runs `op13-pacman-init`, then `op13-firstboot --now` with the chosen sets (`/usr/lib/op13/install.profiles`): a full `pacman -Syu`, progress from the package cache and pacman's lines |
+| Modem at boot | `op13-modem-auto` (inittab `once`) | after `op13-coproc`, `op13-modem-start` with the phone's own EFS (UFS read-only, `OP13_EFS=1`, the default now), so `wlan0` gets its MAC |
+| SSH | `sshd-run` | listens on every interface (USB and Wi-Fi). Key only (`root:*`, password login off) until a root password is set on the screen (`/etc/op13/ssh-password`) |
+| First setup | `/usr/lib/op13/installer.on` | `op13-firstboot` at boot does only the offline part; the online part is the installer's button |
+| Arch base | `ci/live/build_arch_base.sh` (job `arch-base`, arm64 runner) | the signed Arch Linux ARM tarball without linux-aarch64 and linux-firmware, `pacman -Syu` with NetworkManager, wpa_supplicant and iw, the keyring removed (each phone makes its own); `op13-arch-base.tar.gz` in the run's artifact, used by `op13-live-arch.sh` when no tarball is given |
+
+"Into RAM" means the running system: the image already holds a whole Arch
+root, and the install brings it up to date from the mirrors and adds the
+chosen sets. A separate clean root (pacstrap) comes with installing to
+storage, which is a later step and waits for Isaac's yes.
+
 ## Kernel: what one final rebuild would fix
 
 The stock kernel works; a single rebuild of LineageOS's kernel is acceptable
