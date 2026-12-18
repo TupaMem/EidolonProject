@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <math.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -832,6 +833,7 @@ enum {
 #define I_RESTART "\xEF\x81\x93"
 #define I_CHIP "\xEE\x8C\xA2"
 #define I_SCREEN_OFF "\xEE\x88\x81"
+#define I_CLOCK "\xEE\xA2\xB5"
 
 static lv_font_t *f_disp, *f_head, *f_title, *f_tm, *f_body, *f_bodys, *f_label, *f_small,
     *f_key, *f_pop, *f_ip, *i_hero, *i_xl, *i_l, *i_m, *i_s, *i_key;
@@ -853,7 +855,13 @@ static const char *const TR[][2] = {
     {"В пароле Wi-Fi от 8 до 63 символов", "A Wi-Fi password has 8 to 63 characters"},
     {"Сети с логином (802.1X) пока не поддерживаются", "Networks with a user name (802.1X) are not supported yet"},
     {"Wi-Fi ещё нет: ждём модем", "No Wi-Fi yet: waiting for the modem"},
-    {"Не меньше 6 символов", "At least 6 characters"},
+    {"Введите пароль", "Type a password"},
+    {"Часовой пояс", "Time zone"},
+    {"Выбрано: %s (UTC%s)", "Selected: %s (UTC%s)"},
+    {"Город или регион, например: Vladivostok", "A city or a region, e.g. Vladivostok"},
+    {"Загружаю часовые пояса…", "Loading time zones…"},
+    {"Список поясов недоступен: остаётся UTC", "No list of time zones: UTC stays"},
+    {"Любой", "Any"},
     {"Нет списков пакетов: проверьте интернет", "No package lists: check the internet connection"},
     {"Только латинские буквы, цифры и @._+-", "Latin letters, digits and @._+- only"},
     {"Установка уже идёт", "An install is already running"},
@@ -1326,7 +1334,7 @@ static void sweep(lv_obj_t *t, int on)
 // --- screens: status bar on top, header, content, the Back/Next row
 
 #define TOP DP(66)  // below the status bar and the camera
-static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_own, *s_rootpw, *s_install, *s_done;
+static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_own, *s_tz, *s_rootpw, *s_install, *s_done;
 
 static lv_obj_t *screen(int black)
 {
@@ -2069,8 +2077,8 @@ static const char *ru(const char *e)
         return "Это имя занято";
     if (strstr(e, "name too long"))
         return "Имя длиннее 32 символов";
-    if (strstr(e, "at least 6"))
-        return "Не меньше 6 символов";
+    if (strstr(e, "a password"))
+        return "Введите пароль";
     if (strstr(e, "no package lists"))
         return "Нет списков пакетов: проверьте интернет";
     if (strstr(e, "search: letters"))
@@ -2461,6 +2469,7 @@ static lv_obj_t *k_list, *k_spin, *k_next, *k_own, *k_own_sub;
 static void open_own(lv_event_t *e);
 static void profiles_done(int rc, char *out);
 static void open_rootpw(lv_event_t *e);
+static void open_tz(lv_event_t *e);
 
 static const char *pkg_icon(const char *id)
 {
@@ -2604,7 +2613,7 @@ static void build_pkgs(void)
     lv_obj_t *t = text(info, f_bodys, C_ON_SURFACE_VAR,
                        "Пакеты ставятся в оперативную память и живут до перезагрузки.");
     lv_obj_set_flex_grow(t, 1);
-    nav(s_pkgs, NULL, "Назад", pkgs_back, &k_next, "Далее", NULL, open_rootpw);
+    nav(s_pkgs, NULL, "Назад", pkgs_back, &k_next, "Далее", NULL, open_tz);
 }
 
 // --- extra packages: search the repositories, tap to add (archinstall's
@@ -2905,13 +2914,14 @@ static void own_done(int rc, char *out)
 }
 
 static void ex_padb(void *o, int32_t v) { lv_obj_set_style_pad_bottom(o, v, 0); }
-static void kb_room(int up)  // the picker's list and buttons stay above the keyboard
+static void kb_room(int up)  // a picker's list and buttons stay above the keyboard
 {
-    if (!s_own)
+    lv_obj_t *s = lv_screen_active();
+    if (!s || (s != s_own && s != s_tz))
         return;
-    int32_t from = lv_obj_get_style_pad_bottom(s_own, 0), to = up ? kb_h + DP(6) : DP(20);
+    int32_t from = lv_obj_get_style_pad_bottom(s, 0), to = up ? kb_h + DP(6) : DP(20);
     if (from != to)
-        anim(s_own, ex_padb, from, to, up ? 360 : 260, 0, lv_anim_path_ease_out);
+        anim(s, ex_padb, from, to, up ? 360 : 260, 0, lv_anim_path_ease_out);
 }
 
 static void own_click(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), own_enter); }
@@ -2958,6 +2968,253 @@ static void build_own(void)
     own_note("Начните вводить имя или описание пакета.");
     nav(s_own, NULL, "Очистить", own_clear, NULL, "Готово", NULL, own_close);
     own_summary();
+}
+
+// --- the time zone: the back end lists the zones (zone1970.tab, with
+// their offsets now), the search filters them here, the pick goes to the
+// back end on Next (/etc/localtime) and to this process (TZ).
+
+static struct field fl_tz;
+static lv_obj_t *z_list, *z_pick_l, *z_next;
+static char *z_buf;            // the back end's lines, kept: rows point into it
+static char *z_name[600], *z_off[600];
+static int z_n, z_loaded, z_loading;
+static char z_pick[64] = "UTC", z_pick_off[16] = "+00:00";
+
+static void tz_list(void);
+static void tz_label(void)
+{
+    char t[120];
+    snprintf(t, sizeof(t), tr("Выбрано: %s (UTC%s)"), z_pick, z_pick_off);
+    set_text(z_pick_l, t);
+}
+
+static void tz_row_click(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= z_n)
+        return;
+    snprintf(z_pick, sizeof(z_pick), "%s", z_name[i]);
+    snprintf(z_pick_off, sizeof(z_pick_off), "%s", z_off[i]);
+    tz_label();
+    kb_detach();
+    tz_list();
+}
+
+// "Asia/Vladivostok" shows as "Vladivostok", with "Asia" under it.
+static void tz_row(int i)
+{
+    const char *z = z_name[i], *sl = strrchr(z, '/');
+    char city[64], area[64];
+    snprintf(city, sizeof(city), "%s", sl ? sl + 1 : z);
+    for (char *c = city; *c; c++)
+        if (*c == '_')
+            *c = ' ';
+    snprintf(area, sizeof(area), "%.*s", sl ? (int)(sl - z) : 0, z);
+    for (char *c = area; *c; c++)
+        if (*c == '_')
+            *c = ' ';
+    lv_obj_t *r = row(z_list, DP(14));
+    lv_obj_add_style(r, &st_row, 0);
+    lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
+    lv_obj_set_clickable(r, true);
+    lv_obj_add_event_cb(r, tz_row_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    int on = !strcmp(z, z_pick);
+    icon_circle(r, DP(40), on ? C_PRIMARY : C_SEC_CONT, on ? C_ON_PRIMARY : C_ON_SEC_CONT, on ? I_CHECK : I_CLOCK,
+                i_s);
+    lv_obj_t *tc = col(r, DP(2));
+    lv_obj_set_flex_grow(tc, 1);
+    text(tc, f_tm, C_ON_SURFACE, city);
+    char meta[100];
+    snprintf(meta, sizeof(meta), area[0] ? "UTC%s \xC2\xB7 %s" : "UTC%s", z_off[i], area);
+    text(tc, f_bodys, on ? C_PRIMARY : C_ON_SURFACE_VAR, meta);
+}
+
+static int tz_match(const char *z, const char *q)  // every word of Q in Z, any case, _ as space
+{
+    char zz[64], w[64];
+    snprintf(zz, sizeof(zz), "%s", z);
+    for (char *c = zz; *c; c++)
+        *c = *c == '_' ? ' ' : (char)tolower((unsigned char)*c);
+    for (const char *p = q; *p;) {
+        while (*p == ' ')
+            p++;
+        size_t k = 0;
+        while (*p && *p != ' ' && k + 1 < sizeof(w))
+            w[k++] = (char)(*p == '_' ? ' ' : tolower((unsigned char)*p)), p++;
+        w[k] = 0;
+        if (k && !strstr(zz, w))
+            return 0;
+    }
+    return 1;
+}
+
+static void tz_note(const char *t)
+{
+    lv_obj_t *l = text(z_list, f_body, C_ON_SURFACE_VAR, t);
+    lv_obj_set_style_pad_ver(l, DP(16), 0);
+    lv_obj_set_style_pad_hor(l, DP(8), 0);
+}
+
+static void tz_list(void)
+{
+    lv_obj_clean(z_list);
+    if (!z_loaded) {
+        tz_note(z_loading || act.busy ? "Загружаю часовые пояса…" : "Список поясов недоступен: остаётся UTC");
+        return;
+    }
+    const char *q = lv_textarea_get_text(fl_tz.ta);
+    int shown = 0, more = 0;
+    // The pick first, when the search is empty.
+    if (!q[0])
+        for (int i = 0; i < z_n; i++)
+            if (!strcmp(z_name[i], z_pick)) {
+                tz_row(i);
+                shown++;
+            }
+    for (int i = 0; i < z_n; i++) {
+        if (!q[0] && !strcmp(z_name[i], z_pick))
+            continue;
+        if (!tz_match(z_name[i], q))
+            continue;
+        if (shown >= 40) {
+            more++;
+            continue;
+        }
+        tz_row(i);
+        shown++;
+    }
+    char t[160];
+    if (!shown) {
+        snprintf(t, sizeof(t), tr("Ничего не нашлось по «%s»"), q);
+        tz_note(t);
+    } else {
+        lv_obj_set_style_radius(lv_obj_get_child(z_list, 0), DP(20), 0);
+        lv_obj_set_style_radius(lv_obj_get_child(z_list, -1), DP(20), 0);
+        if (more) {
+            snprintf(t, sizeof(t), tr("Ещё %d. Уточните запрос, чтобы увидеть их."), more);
+            tz_note(t);
+        }
+    }
+    lv_obj_scroll_to_y(z_list, 0, LV_ANIM_OFF);
+}
+
+static void tz_loaded(int rc, char *out)
+{
+    z_loading = 0;
+    if (rc == 0) {
+        free(z_buf);
+        z_buf = strdup(out);
+        z_n = 0;
+        for (char *l = z_buf, *nl; l && *l; l = nl) {
+            nl = strchr(l, '\n');
+            if (nl)
+                *nl++ = 0;
+            char *tab = strchr(l, '\t');
+            if (!tab)
+                continue;
+            *tab = 0;
+            if (!strcmp(l, "#current")) {  // the zone the system has now
+                char *o = strchr(tab + 1, '\t');
+                if (o)
+                    *o++ = 0;
+                snprintf(z_pick, sizeof(z_pick), "%s", tab + 1);
+                snprintf(z_pick_off, sizeof(z_pick_off), "%s", o ? o : "+00:00");
+                continue;
+            }
+            if (z_n < 600)
+                z_name[z_n] = l, z_off[z_n] = tab + 1, z_n++;
+        }
+        z_loaded = z_n > 0;
+    }
+    tz_label();
+    tz_list();
+}
+
+static void tz_load(void);
+static void tz_retry(lv_timer_t *t)
+{
+    (void)t;
+    tz_load();
+    tz_list();
+}
+
+static void tz_load(void)
+{
+    if (z_loaded || z_loading)
+        return;
+    if (act_start(tz_loaded, NULL, "zones", NULL) == 0) {
+        z_loading = 1;
+    } else if (lv_screen_active() == s_tz) {  // another call runs: a little later
+        lv_timer_t *t = lv_timer_create(tz_retry, 400, NULL);
+        lv_timer_set_repeat_count(t, 1);
+        z_loading = 0;
+    }
+}
+
+static void tz_typed(void) { tz_list(); }
+static void tz_enter(void) { kb_detach(); }
+static void tz_click(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), tz_enter); }
+
+static void open_tz(lv_event_t *e)
+{
+    (void)e;
+    go(s_tz, 1);
+    tz_load();
+    tz_list();
+}
+
+static void open_rootpw(lv_event_t *e);
+static void tz_done(int rc, char *out)
+{
+    lv_obj_set_state(z_next, LV_STATE_DISABLED, false);
+    if (rc != 0) {
+        snackbar(ru(short_err(out)));
+        return;
+    }
+    // This process's clock (the status bar) follows at once.
+    char tz[80];
+    snprintf(tz, sizeof(tz), ":%s", z_pick);
+    setenv("TZ", tz, 1);
+    tzset();
+    open_rootpw(NULL);
+}
+
+static void tz_next(lv_event_t *e)
+{
+    (void)e;
+    kb_detach();
+    if (!z_loaded) {  // nothing to set: UTC stays
+        open_rootpw(NULL);
+        return;
+    }
+    if (act_start(tz_done, NULL, "timezone", z_pick, NULL) == 0)
+        lv_obj_set_state(z_next, LV_STATE_DISABLED, true);
+}
+
+static void tz_back(lv_event_t *e)
+{
+    (void)e;
+    kb_detach();
+    go(s_pkgs, 0);
+}
+
+static void build_tz(void)
+{
+    s_tz = screen(0);
+    lv_obj_t *h = col(s_tz, DP(6));
+    lv_obj_set_style_pad_top(h, DP(12), 0);
+    text(h, f_head, C_ON_SURFACE, "Часовой пояс");
+    z_pick_l = text(h, f_body, C_PRIMARY, "");
+    field_make_search(&fl_tz, s_tz, "Поиск", "Город или регион, например: Vladivostok", tz_click);
+    fl_tz.changed = tz_typed;
+    z_list = col(s_tz, DP(3));
+    lv_obj_set_flex_grow(z_list, 1);
+    lv_obj_set_scrollable(z_list, true);
+    lv_obj_set_scroll_dir(z_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(z_list, LV_SCROLLBAR_MODE_OFF);
+    nav(s_tz, NULL, "Назад", tz_back, &z_next, "Далее", NULL, tz_next);
+    tz_label();
 }
 
 // --- your account (name and password), then the install. Skipped: root with
@@ -3044,8 +3301,8 @@ static void rootpw_submit(void)
         kb_attach(&fl_name, rootpw_next);
         return;
     }
-    if (strlen(a) < 6) {
-        field_error(&fl_pw1, "Не меньше 6 символов");
+    if (!a[0]) {  // any password but an empty one
+        field_error(&fl_pw1, "Введите пароль");
         kb_attach(&fl_pw1, rootpw_next);
         return;
     }
@@ -3079,7 +3336,7 @@ static void build_rootpw(void)
     lv_obj_set_scrollbar_mode(c, LV_SCROLLBAR_MODE_OFF);
     kb_scroller = c;
     field_make_text(&fl_name, c, "Имя пользователя", "Латинские буквы, цифры, _ и -", rootpw_click0);
-    field_make(&fl_pw1, c, "Пароль", "Не меньше 6 символов", rootpw_click1);
+    field_make(&fl_pw1, c, "Пароль", "Любой", rootpw_click1);
     field_make(&fl_pw2, c, "Ещё раз", "Повторите пароль", rootpw_click2);
     nav(s_rootpw, NULL, "Пропустить", rootpw_skip, &r_go, "Установить", NULL, rootpw_go);
     r_spin = spinner(r_go, DP(22), DP(3), C_ON_SURFACE_VAR);
@@ -3467,6 +3724,7 @@ static void build_ui(void)
     build_netpass();
     build_pkgs();
     build_own();
+    build_tz();
     build_rootpw();
     build_install();
     build_done();
@@ -3578,13 +3836,15 @@ static void bl_save(void)  // the brightness to come back to
     bl_have_saved = 1;
 }
 
-// FRAC in thousandths of the saved brightness (0: dark, 1000: as it was).
+// FRAC in ten-thousandths of the saved brightness (0: dark, 10000: as it was).
+static int bl_frac = 10000;  // what is set now
 static void bl_set(int frac)
 {
     if (!bl_have_saved)
         bl_save();
+    bl_frac = frac;
     for (int i = 0; i < bl_n; i++) {
-        int v = (int)((long)bl_level[i] * frac / 1000);
+        int v = (int)((long)bl_level[i] * frac / 10000);
         if (frac > 0 && v < 1)
             v = 1;  // 0 is off on some panels; the fade ends with off itself
         bl_write(i, v);
@@ -3594,7 +3854,7 @@ static void bl_set(int frac)
 static void set_backlight(int on)
 {
     if (on) {
-        bl_set(1000);
+        bl_set(10000);
         bl_have_saved = 0;  // the next dark saves it again: the user may change it
     } else {
         if (!bl_have_saved)  // a fade has saved it already
@@ -3643,21 +3903,52 @@ static void display_power(int on)
 
 #define IDLE_MS 15000
 #define LONG_MS 500
-#define FADE_MS 1200  // the screen fades out over this before it goes off
+// As on Android: 3 s before the screen goes off it dims, smoothly, to a
+// fifth of its brightness; at 15 s it fades out. A short press of the power
+// key fades it out too, faster. A touch or a key on the way brings the
+// brightness back at once.
+#define DIM_AT_MS (IDLE_MS - 3000)
+#define DIM_MS 1000      // down to DIM_FRAC
+#define DIM_FRAC 2000    // of 10000
+#define OFF_MS 1600      // from there to dark, after 15 s
+#define PW_OFF_MS 450    // the power key
 
-static int fading;           // the backlight is going down after 15 s untouched
-static uint32_t fade_t;      // when it started
+enum { F_NONE, F_DIM, F_OFF };
+static int fade;                  // F_DIM: dimming or dimmed; F_OFF: going dark
+static int fade_from, fade_to;    // ten-thousandths
+static uint32_t fade_t, fade_ms;  // when it started, how long it takes
+static uint32_t fade_act;         // the last activity when it started
+
+static void fade_go(int kind, int to, uint32_t ms)
+{
+    if (!fade)
+        bl_save();  // the brightness to come back to
+    fade = kind, fade_from = bl_frac, fade_to = to, fade_t = lv_tick_get(), fade_ms = ms;
+    fade_act = lv_tick_get() - lv_display_get_inactive_time(NULL);
+}
+
+// The level after EL ms: eased in and out, and even to the eye (the step
+// is taken on brightness to the power 1/2.2, as the eye sees it).
+static int fade_level(uint32_t el)
+{
+    if (el >= fade_ms)
+        return fade_to;
+    float p = (float)el / (float)fade_ms;
+    p = p * p * (3 - 2 * p);
+    float a = powf(fade_from / 10000.f, 1 / 2.2f), b = powf(fade_to / 10000.f, 1 / 2.2f);
+    return (int)(10000.f * powf(a + (b - a) * p, 2.2f) + 0.5f);
+}
 
 static lv_obj_t *pm, *pm_card, *pm_ssh, *pm_usb, *pm_tiles, *pm_busy;
 static int pm_open;
 
 static void fade_stop(int restore)  // a touch or a key during the fade: back as it was
 {
-    if (!fading)
+    if (!fade)
         return;
-    fading = 0;
+    fade = F_NONE;
     if (restore && !dump_mode)
-        bl_set(1000);
+        bl_set(10000);
 }
 
 static void screen_wake(void)
@@ -3818,12 +4109,18 @@ static void keys_timer(lv_timer_t *t)
     while (key_pop(&code, &down)) {
         if (code == KEY_POWER && down) {
             pw_down = 1, pw_long = 0, pw_t = lv_tick_get();
-            pw_woke = !screen_on;  // Android wakes on the press
+            pw_woke = !screen_on || fade == F_OFF;  // Android wakes on the press
             screen_wake();
         } else if (code == KEY_POWER && pw_down) {
             pw_down = 0;
-            if (!pw_long && !pw_woke)
-                screen_sleep();
+            if (!pw_long && !pw_woke) {
+                if (dump_mode) {
+                    screen_sleep();
+                } else {
+                    power_menu_close();
+                    fade_go(F_OFF, 0, PW_OFF_MS);
+                }
+            }
         } else if (screen_on) {
             lv_display_trigger_activity(NULL);  // volume keys: no wake, but not idle either
         }
@@ -3833,28 +4130,33 @@ static void keys_timer(lv_timer_t *t)
         screen_wake();
         power_menu_open();
     }
-    // 15 s untouched: the backlight goes down over FADE_MS (most of the drop
-    // at the start, as the eye sees brightness), then the screen is off. A
-    // touch or a key on the way brings it back.
+    // 12 s untouched: dim; 15 s: fade out, then the screen is off. Activity
+    // since a fade began (a touch, a key) brings the brightness back.
     if (screen_on && !pw_down) {
         uint32_t idle = lv_display_get_inactive_time(NULL);
-        if (fading && idle < IDLE_MS) {
+        if (fade && (int32_t)(lv_tick_get() - idle - fade_act) > 5) {
             fade_stop(1);
-        } else if (!fading && idle >= IDLE_MS) {
-            if (dump_mode) {
+        } else if (dump_mode) {
+            if (idle >= IDLE_MS)
                 screen_sleep();
-            } else {
-                bl_save();
-                fading = 1, fade_t = lv_tick_get();
-            }
+        } else if (!fade && idle >= DIM_AT_MS) {
+            fade_go(F_DIM, DIM_FRAC < bl_frac ? DIM_FRAC : bl_frac, DIM_MS);
+        } else if (fade == F_DIM && idle >= IDLE_MS) {
+            fade_go(F_OFF, 0, OFF_MS);
         }
-        if (fading) {
+        if (fade) {
             uint32_t el = lv_tick_elaps(fade_t);
-            if (el >= FADE_MS) {
+            if (fade == F_OFF && el >= fade_ms) {
                 screen_sleep();
             } else {
-                long left = 1000 - (long)el * 1000 / FADE_MS;  // 1000 .. 0
-                bl_set((int)(left * left / 1000));
+                int v = fade_level(el);
+                if (v != bl_frac) {
+                    bl_set(v);
+                    // A frame with each step: the command-mode panel may
+                    // take a new brightness only with the next frame.
+                    if (sb_time)
+                        lv_obj_invalidate(sb_time);
+                }
             }
         }
     }
@@ -3927,7 +4229,7 @@ static uint32_t tick_ms(void)
 //   op13-ui --shots DIR                a scripted walk through every step,
 //                                      every second frame at a third of the
 //                                      size, for an animated preview
-// SCREEN: welcome (or main), net (wifi), netpass (pass), pkgs, own (the
+// SCREEN: welcome (or main), net (wifi), netpass (pass), pkgs, tz, own (the
 // search for extra packages, keyboard up), ownlist (its results, keyboard
 // down), rootpw, install, done, power (its menu). OP13_LANG=en draws them in English. Both use
 // the op13-installer found in PATH (a fake one on a PC).
@@ -4133,6 +4435,16 @@ static void dump(const char *file, const char *which)
         lv_obj_send_event(lv_obj_get_child(o_list, 2), LV_EVENT_CLICKED, NULL);
         if (!strcmp(which, "ownlist"))
             own_enter();
+    } else if (!strcmp(which, "tz")) {
+        open_tz(NULL);
+        step(10);
+        wait_action();
+        step(10);
+        lv_obj_send_event(lv_obj_get_child(z_list, 2), LV_EVENT_CLICKED, NULL);
+        step(10);
+        kb_attach(&fl_tz, tz_enter);
+        type("asia");
+        step(20);
     } else if (!strcmp(which, "rootpw")) {
         open_rootpw(NULL);
         step(15);

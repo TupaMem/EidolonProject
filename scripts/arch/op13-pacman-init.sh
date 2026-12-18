@@ -41,11 +41,40 @@ fi
 
 resolves() { getent hosts "$1" >/dev/null 2>&1; }
 
-# 3. Keyring.
-if [ ! -s /etc/pacman.d/gnupg/pubring.gpg ] && [ ! -s /etc/pacman.d/gnupg/pubring.kbx ]; then
+# 0. Clock: the phone starts in 1970 and stage 2 sets the root's build time
+# as a floor; gpg refuses keys that look made in the future. Here only the
+# same floor (the online part sets the real time).
+clock_floor() {
+    b="$(sed -n 's/^OP13_ROOT_BUILT=\(.*\)$/\1/p' /usr/lib/op13/release.build 2>/dev/null)"
+    [ -n "$b" ] || return 0
+    w="$(date -u -d "$b" +%s 2>/dev/null)" || return 0
+    if [ "$(date -u +%s)" -lt "$w" ]; then
+        date -u -s "@$w" >/dev/null && say "clock was before this root was built; set to $b"
+    fi
+}
+clock_floor
+
+# 3. Keyring. A marker says it was populated: a run that failed half way
+# (2026-12-18: the clock in 1970, no /dev/fd) leaves a keyring with only the
+# master key, and that must not count as done.
+KR=/etc/pacman.d/gnupg
+if [ ! -e "$KR/.op13-populated" ]; then
     say "pacman keyring (takes a few seconds)"
-    pacman-key --init >/dev/null
-    pacman-key --populate archlinuxarm >/dev/null
+    [ -d /dev/fd ] || ln -s /proc/self/fd /dev/fd 2>/dev/null || true
+    if [ -s "$KR/pubring.gpg" ] || [ -s "$KR/pubring.kbx" ]; then
+        if [ -e "$KR/.op13-failed" ]; then  # half made: start again
+            rm -rf "$KR"
+            pacman-key --init >/dev/null
+        fi
+    else
+        pacman-key --init >/dev/null
+    fi
+    if pacman-key --populate archlinuxarm >/dev/null; then
+        rm -f "$KR/.op13-failed"; : > "$KR/.op13-populated"
+    else
+        : > "$KR/.op13-failed"
+        die "pacman-key --populate failed (clock now $(date -u +%FT%TZ))"
+    fi
 fi
 
 # 4. Sandbox.
@@ -89,6 +118,20 @@ else
     fi
     say "mirror: $pick ($GEO does not resolve)"
 fi
+
+# 0, online: the real time from an HTTPS answer's Date header (no NTP
+# client in this root), when it is more than a minute off.
+net_time() {
+    command -v curl >/dev/null || return 0
+    d="$(curl -fsSI --max-time 10 https://archlinux.org/ 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: *//p' | head -1)"
+    [ -n "$d" ] || { say "clock: no Date from the network; kept $(date -u +%FT%TZ)"; return 0; }
+    t="$(date -u -d "$d" +%s 2>/dev/null)" || return 0
+    now="$(date -u +%s)"
+    if [ $((t - now)) -gt 60 ] || [ $((now - t)) -gt 60 ]; then
+        date -u -s "@$t" >/dev/null && say "clock set from the network: $(date -u +%FT%TZ)"
+    fi
+}
+net_time
 
 # 5. Package lists and a current keyring.
 say "pacman -Syy"

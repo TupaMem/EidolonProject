@@ -31,6 +31,9 @@
 #                                   password or key. root keeps key login only.
 #   op13-installer password         root password for SSH from stdin (one
 #                                   line); turns password login on for root
+#   op13-installer zones            time zones: ZONE<TAB>OFFSET now, after a
+#                                   first line #current<TAB>ZONE<TAB>OFFSET
+#   op13-installer timezone ZONE    sets /etc/localtime (Asia/Vladivostok)
 #   op13-installer log              the install log
 #
 # OP13_LANG=en (set by op13-ui) gives the screen's texts in English, else
@@ -379,8 +382,9 @@ user() {
     case "$name" in root|bin|daemon|mail|ftp|http|nobody|dbus|systemd-*|alpm|polkitd|sshd)
         die "user: name is taken" ;; esac
     IFS= read -r pw || true
-    [ "${#pw}" -ge 6 ] || die "at least 6 characters"
-    case "$pw" in *[![:print:]]*|*:*) die "letters, digits and signs only, no ':'" ;; esac
+    # Any password but an empty one (Isaac, 2026-12-18: no limits); chpasswd
+    # takes everything after the first ':' as the password.
+    [ -n "$pw" ] || die "a password"
     if uid="$(id -u "$name" 2>/dev/null)"; then
         # An account of the image (alarm) or of an earlier try: taken over.
         [ "$uid" -ge 1000 ] || die "user: name is taken"
@@ -407,11 +411,42 @@ user() {
     echo "user $name: password and key login, sudo"
 }
 
+# zones: every zone of zone1970.tab and UTC, with its offset now, sorted;
+# first "#current<TAB>ZONE<TAB>OFFSET" for the zone /etc/localtime has.
+ZI=/usr/share/zoneinfo
+zones() {
+    local tab=$ZI/zone1970.tab cur z
+    [ -r "$tab" ] || tab=$ZI/zone.tab
+    [ -r "$tab" ] || die "no time zone data ($ZI)"
+    cur="$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p')"
+    [ -n "$cur" ] && [ -e "$ZI/$cur" ] || cur=UTC
+    printf '#current\t%s\t%s\n' "$cur" "$(TZ=":$cur" date +%:z)"
+    { echo UTC; echo "$cur"; grep -v '^#' "$tab" | cut -f3; } | sort -u | while IFS= read -r z; do
+        [ -n "$z" ] && [ -e "$ZI/$z" ] || continue
+        printf '%s\t%s\n' "$z" "$(TZ=":$z" date +%:z)"
+    done
+}
+
+# timezone ZONE: /etc/localtime for the system in RAM (and what is
+# installed later keeps it).
+timezone() {
+    local z="${1:-}"
+    case "$z" in
+        ""|*..*|/*|*[!A-Za-z0-9_/+-]*) die "timezone: a zone like Asia/Vladivostok" ;;
+    esac
+    [ -f "$ZI/$z" ] || die "timezone: no such zone: $z"
+    ln -sfn "../usr/share/zoneinfo/$z" /etc/localtime || die "timezone: cannot set /etc/localtime"
+    mkdir -p /etc/op13
+    printf '%s\n' "$z" > /etc/op13/timezone
+    echo "time zone $z ($(date +%Z%:z))"
+}
+
 password() {
     local pw
     IFS= read -r pw || true
-    [ "${#pw}" -ge 6 ] || die "at least 6 characters"
-    case "$pw" in *[![:print:]]*|*:*) die "letters, digits and signs only, no ':'" ;; esac
+    # Any password but an empty one (Isaac, 2026-12-18: no limits); chpasswd
+    # takes everything after the first ':' as the password.
+    [ -n "$pw" ] || die "a password"
     printf 'root:%s\n' "$pw" | chpasswd || die "chpasswd failed"
     pw=""
     mkdir -p /etc/op13
@@ -462,7 +497,9 @@ case "${1:-}" in
     --install-fg) shift; install_bg "$@" ;;
     user) shift; user "$@" ;;
     password) password ;;
+    zones) zones ;;
+    timezone) shift; timezone "$@" ;;
     power) shift; power "$@" ;;
     log) cat "$LOG" 2>/dev/null ;;
-    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|user NAME|password|power off|reboot|bootloader|log" >&2; exit 2 ;;
+    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|user NAME|password|zones|timezone ZONE|power off|reboot|bootloader|log" >&2; exit 2 ;;
 esac

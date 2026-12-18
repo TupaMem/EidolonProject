@@ -314,6 +314,17 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn("op13-pacman-init --offline", fb)
         self.assertIn('DONE="$STATE/firstboot.done"', fb)
 
+    def test_keyring_survives_the_phone_clock(self) -> None:
+        # 2026-12-18: the phone booted with its clock in 1970 and no /dev/fd,
+        # pacman-key failed half way and the keyring was never made again.
+        s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        self.assertLess(s.index("clock_floor\n"), s.index("# 3. Keyring."))
+        self.assertIn('if [ ! -e "$KR/.op13-populated" ]; then', s)
+        self.assertLess(s.index("net_time\n"), s.index("pacman -Syy --noconfirm"))
+        init = (ROOT / "ci/live/stage2/init").read_text()
+        self.assertIn("ln -s /proc/self/fd /dev/fd", init)
+        self.assertIn("    write_release /newroot/etc/op13-release\n    clock_floor\n    guard_block_devices", init)
+
     def test_doctor_runs_on_this_machine(self) -> None:
         r = subprocess.run(["bash", str(ROOT / "scripts/arch/op13-doctor.sh"), "--env"],
                            capture_output=True, text=True, timeout=60)

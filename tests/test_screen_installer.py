@@ -275,10 +275,8 @@ class InstallerBackEndTests(unittest.TestCase):
                 r = lib(f'user "{name}"', env, stdin="longenough\n")
                 self.assertNotEqual(r.returncode, 0, name)
                 self.assertIn(err, r.stderr, name)
-            r = lib("user isaac", env, stdin="short\n")
-            self.assertIn("at least 6", r.stderr)
-            r = lib("user isaac", env, stdin="has:colon\n")
-            self.assertIn("no ':'", r.stderr)
+            r = lib("user isaac", env, stdin="\n")
+            self.assertIn("a password", r.stderr)
             self.assertFalse((Path(t) / "calls").exists())
 
     def test_power_calls_op13_reboot(self) -> None:
@@ -350,12 +348,14 @@ class InstallerBackEndTests(unittest.TestCase):
         c = (UI / "op13-ui.c").read_text()
         timer = c[c.index("static void keys_timer(lv_timer_t *t)"):]
         timer = timer[:timer.index("\n}\n")]
-        # 15 s untouched starts a fade, not the dark screen; it ends in
-        # screen_sleep, and activity on the way stops it.
-        self.assertIn("#define FADE_MS", c)
-        self.assertLess(timer.index("idle >= IDLE_MS"), timer.index("fading = 1"))
-        self.assertIn("el >= FADE_MS", timer)
-        self.assertIn("fading && idle < IDLE_MS", timer)
+        # 12 s untouched dims, 15 s fades out and ends in screen_sleep; the
+        # power key fades out faster; activity on the way stops it.
+        self.assertIn("#define DIM_AT_MS (IDLE_MS - 3000)", c)
+        self.assertLess(timer.index("idle >= DIM_AT_MS"), timer.index("fade_go(F_DIM"))
+        self.assertLess(timer.index("idle >= IDLE_MS"), timer.index("fade_go(F_OFF, 0, OFF_MS)"))
+        self.assertIn("fade_go(F_OFF, 0, PW_OFF_MS)", timer)
+        self.assertIn("fade == F_OFF && el >= fade_ms", timer)
+        self.assertIn("fade_stop(1);", timer)
         self.assertIn("fade_stop(1);", c[c.index("static void screen_wake(void)"):])
         # the brightness the fade starts from is the one that comes back
         sb = c[c.index("static void set_backlight(int on)"):]
@@ -363,6 +363,21 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn("if (!bl_have_saved)", sb)
         # a kernel time far off LVGL's clock is not used for a touch
         self.assertIn("if (!tq.mono || off > 1000)", c)
+
+    def test_time_zone_step(self) -> None:
+        c = (UI / "op13-ui.c").read_text()
+        self.assertIn('"Далее", NULL, open_tz);', c)  # packages, then the zone
+        self.assertIn('act_start(tz_done, NULL, "timezone", z_pick, NULL)', c)
+        s = INSTALLER.read_text()
+        tz = s[s.index("timezone() {"):]
+        tz = tz[:tz.index("\n}\n")]
+        self.assertIn('*..*|/*|*[!A-Za-z0-9_/+-]*', tz)
+        self.assertIn('ln -sfn "../usr/share/zoneinfo/$z" /etc/localtime', tz)
+        with tempfile.TemporaryDirectory() as t:
+            r = subprocess.run(["bash", str(INSTALLER), "timezone", "../../etc/passwd"],
+                               capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("a zone like", r.stderr)
 
     def test_networkmanager_waits_for_the_supplicant(self) -> None:
         s = (ROOT / "scripts/arch/op13-netd.sh").read_text()
