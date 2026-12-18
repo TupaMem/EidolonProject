@@ -83,7 +83,8 @@ class LinuxKernelBuildTests(unittest.TestCase):
     def test_fragment_covers_what_lineage_kernel_lacks(self) -> None:
         lines = FRAGMENT.read_text(encoding="utf-8").splitlines()
         for option in ("FHANDLE", "DEVTMPFS", "AUTOFS_FS", "SYSVIPC", "POSIX_MQUEUE",
-                       "PID_NS", "IPC_NS", "USER_NS", "TMPFS_POSIX_ACL", "TMPFS_XATTR"):
+                       "PID_NS", "IPC_NS", "USER_NS", "TMPFS_POSIX_ACL", "TMPFS_XATTR",
+                       "EROFS_FS_ZIP_LZMA", "EROFS_FS_ZIP_DEFLATE"):
             self.assertIn(f"CONFIG_{option}=y", lines)
         self.assertIn('CONFIG_LOCALVERSION="-4k-op13"', lines)
 
