@@ -10,9 +10,9 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:${PATH:-}"
 RUN=/run/op13-live
 MSG="$RUN/modem-auto.msg"
 mkdir -p "$RUN" /var/log/op13
-# say RUSSIAN ENGLISH: the screen (op13-ui shows the last line of $MSG) is in
-# Russian, the kernel log in English.
-say() { echo "$1" >> "$MSG"; echo "op13-modem-auto: $2" > /dev/kmsg 2>/dev/null; }
+# say RUSSIAN ENGLISH: $MSG gets both (op13-installer state gives the screen
+# the last line in its language), the kernel log the English one.
+say() { printf '%s\t%s\n' "$1" "$2" >> "$MSG"; echo "op13-modem-auto: $2" > /dev/kmsg 2>/dev/null; }
 
 [ -r /usr/lib/op13-live/efs/modules.load ] || {
     say "в этой загрузке модем только вручную (op13-modem-start)" \

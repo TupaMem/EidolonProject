@@ -51,8 +51,9 @@ class InstallerBackEndTests(unittest.TestCase):
             if not line or line.startswith("#"):
                 continue
             f = line.split("\t")
-            self.assertEqual(len(f), 4, line)
+            self.assertEqual(len(f), 5, line)  # the fifth: the English title
             self.assertRegex(f[0], r"^[a-z0-9-]+$")
+            self.assertRegex(f[4], r"^[ -~]+$")
             self.assertIn(f[1], ("0", "1"))
             self.assertRegex(f[3], r"^[a-z0-9@._+-]+( [a-z0-9@._+-]+)*$")
             ids.append(f[0])
@@ -134,6 +135,131 @@ class InstallerBackEndTests(unittest.TestCase):
             r = lib("state", {"PATH": "/usr/bin:/bin", "PROC_NET": d})
             self.assertIn("ssh_clients=0", r.stdout.splitlines())
 
+    def test_check_own_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "bin").mkdir()
+            # A fake pacman: vim is a package, base-devel a group, sh a provision.
+            (d / "bin/pacman").write_text(
+                "#!/bin/sh\n"
+                'last=""; for a; do last=$a; done\n'
+                'case "$1:$last" in\n'
+                '  -Si:vim) printf "Repository      : extra\\nName            : vim\\nVersion         : 9.1-1\\n'
+                'Description     : Vi Improved\\n" ;;\n'
+                "  -Sgq:base-devel) printf 'gcc\\nmake\\n' ;;\n"
+                "  -Sp:sh) echo bash ;;\n"
+                "  -Ssq:vimm) echo vim ;;\n"
+                "  -Si:*|-Sgq:*|-Sp:*) exit 1 ;;\n"
+                "esac\n")
+            (d / "bin/pacman").chmod(0o755)
+            (d / "sync").mkdir()
+            (d / "sync/core.db").write_text("")
+            env = {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "OP13_PACMAN_SYNC": str(d / "sync")}
+            r = lib("check vim base-devel sh vimm", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.splitlines(), [
+                "vim\tok\textra 9.1-1: Vi Improved", "base-devel\tgroup\t2", "sh\tprovided\tbash",
+                "vimm\tmissing\tvim"])
+            for bad in ("-Syu", "a;b", "x/y", "../x", "Vim"):
+                r = lib(f"check '{bad}'", env)
+                self.assertNotEqual(r.returncode, 0, bad)
+                self.assertIn("bad package name", r.stderr)
+            r = lib("own_names " + " ".join(f"p{i}" for i in range(17)), env)
+            self.assertNotEqual(r.returncode, 0)
+
+    def test_profiles_in_english(self) -> None:
+        ru = lib("profiles").stdout.splitlines()
+        en = lib("profiles", {"OP13_LANG": "en"}).stdout.splitlines()
+        self.assertEqual(len(ru), len(en))
+        self.assertIn("base\t1\tBasics: sudo, nano, htop, curl", en)
+        self.assertNotEqual(ru, en)
+
+    def test_modem_message_in_the_screens_language(self) -> None:
+        msg = Path("/run/op13-live/modem-auto.msg")
+        code = (f'mkdir() {{ :; }}; RUN=$(mktemp -d); MSG="$RUN/m"; . /dev/stdin <<< "$(sed -n "/^say()/p" '
+                f'"{ROOT / "scripts/arch/op13-modem-auto.sh"}")"; say "жду DSP" "waiting for DSP"; cat "$MSG"')
+        r = subprocess.run(["bash", "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout, "жду DSP\twaiting for DSP\n", r.stderr)
+        src = INSTALLER.read_text()
+        self.assertIn(str(msg), src)
+
+    def test_search_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "bin").mkdir()
+            # A fake pacman -Ss: the regex words come as they are, escaped.
+            (d / "bin/pacman").write_text(
+                "#!/bin/sh\n"
+                'last=""; for a; do last=$a; done\n'
+                'echo "$*" >> "$(dirname "$0")/args"\n'
+                'case "$1:$last" in\n'
+                "  -Sgq:vim) exit 1 ;;\n"
+                "  -Sgq:base-devel) printf 'gcc\\nmake\\n' ;;\n"
+                "  -Ss:vim) printf 'extra/gvim 9.1-1\\n    Vi with a GUI\\n"
+                "extra/vim 9.1-1 [installed]\\n    Vi Improved\\n"
+                "extra/vim-runtime 9.1-1\\n    Runtime\\nextra/neovim 0.10-1\\n    Fork of vim\\n"
+                "community/a-tool 1-1\\n    Works with vim\\n' ;;\n"
+                "  -Ss:base-devel) printf 'core/base-devel 1-2\\n    Basic tools\\n' ;;\n"
+                "  -Ss:*) exit 1 ;;\n"
+                "esac\n")
+            (d / "bin/pacman").chmod(0o755)
+            (d / "sync").mkdir()
+            (d / "sync/core.db").write_text("")
+            env = {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "OP13_PACMAN_SYNC": str(d / "sync")}
+            r = lib("search Vim", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual([line.split("\t")[0] for line in r.stdout.splitlines()],
+                             ["vim", "vim-runtime", "gvim", "neovim", "a-tool"])
+            self.assertIn("vim\textra\t9.1-1\t1\tVi Improved", r.stdout.splitlines())
+            r = lib("search base-devel", env)
+            self.assertEqual(r.stdout.splitlines()[0], "base-devel\tgroup\t2\t0\t")
+            self.assertEqual(r.stdout.splitlines()[1], "base-devel\tcore\t1-2\t0\tBasic tools")
+            r = lib("search nothing-here", env)
+            self.assertEqual((r.returncode, r.stdout), (0, ""))
+            lib("search c++ 'qt5.base'", env)
+            self.assertIn("-Ss -- c\\+\\+ qt5\\.base", (d / "bin/args").read_text())
+            for bad in ("-Syu", "a;b", "x/y", "a b c d e", "", "$(id)"):
+                r = lib(f"search '{bad}'", env)
+                self.assertNotEqual(r.returncode, 0, bad)
+                self.assertIn("search:", r.stderr)
+
+    def test_search_says_how_many_more(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "bin").mkdir()
+            (d / "bin/pacman").write_text(
+                '#!/bin/sh\n[ "$1" = -Ss ] || exit 1\n'
+                'i=0; while [ $i -lt 45 ]; do echo "extra/py$i 1-1"; echo "    p"; i=$((i+1)); done\n')
+            (d / "bin/pacman").chmod(0o755)
+            (d / "sync").mkdir()
+            (d / "sync/core.db").write_text("")
+            r = lib("search py", {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "OP13_PACMAN_SYNC": str(d / "sync")})
+            lines = r.stdout.splitlines()
+            self.assertEqual(len(lines), 41)
+            self.assertEqual(lines[-1], "#more\t5")
+
+    def test_screen_texts_in_english(self) -> None:
+        r = lib('put() { echo "$3"; }; ST=/dev/null; put running 0 "$(L "Начинаю" "Starting")"',
+                {"OP13_LANG": "en"})
+        self.assertEqual(r.stdout.strip(), "Starting")
+        r = lib('echo "$(L "Начинаю" "Starting")"')
+        self.assertEqual(r.stdout.strip(), "Начинаю")
+
+    def test_every_russian_text_has_english(self) -> None:
+        c = re.sub(r'"\s*\n\s*"', "", (UI / "op13-ui.c").read_text())  # "a" "b" -> "ab"
+        table = c[c.index("static const char *const TR[][2] = {"):c.index("#define N_TR")]
+        ru = set(re.findall(r'\{"([^"]*)"', table))
+        body = c[c.index("#define N_TR"):c.index("drawing on a PC (checks)")]
+        for lit in re.findall(r'"((?:[^"\\\n]|\\.)*)"', body):
+            if re.search("[А-Яа-яЁё]", lit) and lit != "Русский":  # the language's own name stays
+                self.assertIn(lit, ru, lit)
+
+    def test_install_takes_own_packages_after_dashes(self) -> None:
+        s = INSTALLER.read_text()
+        self.assertIn('while [ "$#" -gt 0 ] && [ "$1" != -- ]; do ids+=("$1"); shift; done', s)
+        self.assertIn("'Нет в репозиториях' 'Not in the repositories'):$missing", s)
+        self.assertIn('pkgs="${pkgs:+$pkgs }${own[*]}"', s)
+
     def test_password_and_safety(self) -> None:
         s = INSTALLER.read_text()
         self.assertIn('[ "$(id -u)" = 0 ] || die "run as root"', s)
@@ -145,7 +271,11 @@ class InstallerBackEndTests(unittest.TestCase):
     def test_ui_calls_only_commands_the_back_end_has(self) -> None:
         c = (UI / "op13-ui.c").read_text()
         used = set(re.findall(r'act_start\([a-z_]+, [^,]+, "([a-z]+)"', c)) | {"state"}
-        self.assertTrue({"scan", "join", "profiles", "install", "password"} <= used, used)
+        # act_startv(done, input, LIST): the command is LIST's first entry.
+        for var in re.findall(r'act_startv\([a-z_]+, [^,]+, ([a-z_]+)\)', c):
+            used |= set(re.findall(var + r'\[\] = \{"([a-z]+)"', c))
+            used |= set(re.findall(var + r'\[n\+\+\] = "([a-z]+)";', c))
+        self.assertTrue({"scan", "join", "profiles", "search", "install", "password"} <= used, used)
         s = INSTALLER.read_text()
         main = s[s.rindex('case "${1:-}" in'):]
         for cmd in used:
@@ -261,11 +391,17 @@ class UiBuildTests(unittest.TestCase):
             out = Path(t) / "op13-ui"
             subprocess.run(["bash", str(UI / "build.sh"), str(out), os.environ["OP13_UI_WORK"]],
                            env=dict(os.environ, OP13_UI_STATIC="0"), check=True, capture_output=True, timeout=900)
-            for screen in ("welcome", "net", "netpass", "pkgs", "rootpw", "install", "done"):
-                ppm = Path(t) / f"{screen}.ppm"
-                r = subprocess.run([str(out), "--dump", str(ppm), screen], capture_output=True, timeout=120)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(ppm.read_bytes()[:17], b"P6\n1440 3168\n255\n")
+            screens = ("welcome", "net", "netpass", "pkgs", "own", "ownlist", "rootpw", "install", "done")
+            for lang in ("ru", "en"):
+                for screen in screens:
+                    ppm = Path(t) / f"{lang}-{screen}.ppm"
+                    r = subprocess.run([str(out), "--dump", str(ppm), screen], capture_output=True, timeout=120,
+                                       env=dict(os.environ, OP13_LANG=lang))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(ppm.read_bytes()[:17], b"P6\n1440 3168\n255\n")
+            # The languages differ on the screen (the English table is used).
+            self.assertNotEqual((Path(t) / "ru-welcome.ppm").read_bytes(),
+                                (Path(t) / "en-welcome.ppm").read_bytes())
 
 
 if __name__ == "__main__":

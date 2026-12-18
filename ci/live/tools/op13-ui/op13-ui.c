@@ -38,6 +38,9 @@ extern const unsigned char op13_roboto[], op13_roboto_medium[], op13_icons[];
 extern const unsigned int op13_roboto_len, op13_roboto_medium_len, op13_icons_len;
 
 #define BACKEND "op13-installer"
+// The screen's language for the back end's texts: every call runs as
+// "env OP13_LANG=xx op13-installer ..." (no setenv: the state thread forks).
+static const char *volatile op13_lang = "OP13_LANG=ru";
 
 // ---------------------------------------------------------------- DRM ---
 
@@ -354,8 +357,8 @@ typedef void (*done_fn)(int rc, char *out);
 static struct {
     pthread_mutex_t lock;
     int busy, ready, rc;
-    const char *argv[24];
-    char args[24][96];
+    const char *argv[40];
+    char args[40][96];
     char input[128];
     char out[16384];
     done_fn done;
@@ -376,23 +379,20 @@ static void *act_thread(void *p)
     return NULL;
 }
 
-// act_start(done, input, "join", ssid, sec, NULL)
-static int act_start(done_fn done, const char *input, ...)
+// act_startv(done, input, list): LIST is "cmd", args..., NULL.
+static int act_startv(done_fn done, const char *input, const char *const *list)
 {
     if (act.busy)
         return -1;
-    va_list ap;
-    va_start(ap, input);
     int n = 0;
+    act.argv[n++] = "env";
+    act.argv[n++] = op13_lang;
     act.argv[n++] = BACKEND;
-    const char *a;
-    while (n < 23 && (a = va_arg(ap, const char *))) {
-        snprintf(act.args[n], sizeof(act.args[n]), "%s", a);
+    for (; n < 39 && list && *list; list++, n++) {
+        snprintf(act.args[n], sizeof(act.args[n]), "%s", *list);
         act.argv[n] = act.args[n];
-        n++;
     }
     act.argv[n] = NULL;
-    va_end(ap);
     snprintf(act.input, sizeof(act.input), "%s", input ? input : "");
     act.done = done;
     act.busy = 1;
@@ -404,6 +404,21 @@ static int act_start(done_fn done, const char *input, ...)
     }
     pthread_detach(t);
     return 0;
+}
+
+// act_start(done, input, "join", ssid, sec, NULL)
+static int act_start(done_fn done, const char *input, ...)
+{
+    const char *list[40];
+    int n = 0;
+    va_list ap;
+    va_start(ap, input);
+    const char *a;
+    while (n < 39 && (a = va_arg(ap, const char *)))
+        list[n++] = a;
+    va_end(ap);
+    list[n] = NULL;
+    return act_startv(done, input, list);
 }
 
 static void act_poll(void)
@@ -430,8 +445,8 @@ static void *stat_thread(void *p)
 {
     (void)p;
     static char buf[4096];
-    const char *argv[] = {BACKEND, "state", NULL};
     for (;;) {
+        const char *argv[] = {"env", op13_lang, BACKEND, "state", NULL};
         run(argv, NULL, buf, sizeof(buf));
         pthread_mutex_lock(&stat.lock);
         memcpy(stat.text, buf, sizeof(buf));
@@ -512,11 +527,170 @@ enum {
 #define I_SHIELD "\xEE\xA7\xA0"
 #define I_KEY "\xEE\x9C\xBC"
 #define I_ARROW_FWD "\xEE\x97\x88"
+#define I_ADD "\xEE\x85\x85"
+#define I_CLOSE "\xEE\x97\x8D"
+#define I_SEARCH "\xEE\xA2\xB6"
+#define I_GROUP "\xEE\x95\xB4"
+#define I_LANG "\xEE\xA2\x94"
 
 static lv_font_t *f_disp, *f_head, *f_title, *f_tm, *f_body, *f_bodys, *f_label, *f_small,
     *f_key, *f_pop, *f_ip, *i_hero, *i_xl, *i_l, *i_m, *i_s, *i_key;
 
 static lv_style_transition_dsc_t tr_fast, tr_slow;
+
+// ------------------------------------------------------- the language ---
+//
+// The code writes Russian; with English chosen, every text that is in this
+// table shows in English. Labels remember their Russian text, so a switch on
+// the welcome screen changes them all in place. The back end's texts come in
+// the same language (OP13_LANG for every call).
+
+static int lang_en;
+static const char *const TR[][2] = {
+    {"пробел", "space"},
+    {"ошибка", "error"},
+    {"Пароль не подошёл", "Wrong password"},
+    {"В пароле Wi-Fi от 8 до 63 символов", "A Wi-Fi password has 8 to 63 characters"},
+    {"Сети с логином (802.1X) пока не поддерживаются", "Networks with a user name (802.1X) are not supported yet"},
+    {"Wi-Fi ещё нет: ждём модем", "No Wi-Fi yet: waiting for the modem"},
+    {"Не меньше 6 символов", "At least 6 characters"},
+    {"Нет списков пакетов: проверьте интернет", "No package lists: check the internet connection"},
+    {"Только латинские буквы, цифры и @._+-", "Latin letters, digits and @._+- only"},
+    {"Установка уже идёт", "An install is already running"},
+    {"Привет!", "Hi there!"},
+    {"Установим Arch Linux ARM на OnePlus 13", "Let's set up Arch Linux ARM on the OnePlus 13"},
+    {"Телефон сам скачает систему по Wi-Fi и запустит её в оперативной памяти. "
+     "На память телефона ничего не пишется.",
+     "The phone downloads the system over Wi-Fi by itself and runs it in RAM. "
+     "Nothing is written to the phone's storage."},
+    {"Начать", "Start"},
+    {"Подключено", "Connected"},
+    {"Открытая сеть", "Open network"},
+    {"Сетей не видно. Обновите список.", "No networks in sight. Refresh the list."},
+    {"Подключаюсь...", "Connecting..."},
+    {"%s. Введите пароль сети.", "%s. Enter the network password."},
+    {"Подключитесь к Wi-Fi", "Connect to Wi-Fi"},
+    {"Через эту сеть телефон скачает Arch Linux ARM.", "The phone downloads Arch Linux ARM over this network."},
+    {"Доступные сети", "Networks in range"},
+    {"Далее", "Next"},
+    {"Подключаю", "Connecting"},
+    {"Подключить", "Connect"},
+    {"Подождите, идёт другое действие", "One moment, something else is running"},
+    {"Подключено к «%s»", "Connected to \xE2\x80\x9C%s\xE2\x80\x9D"},
+    {"Пароль", "Password"},
+    {"От 8 до 63 символов", "8 to 63 characters"},
+    {"Отмена", "Cancel"},
+    {"Сначала подключите Wi-Fi", "Connect to Wi-Fi first"},
+    {"Что установить", "What to install"},
+    {"Arch Linux ARM, NetworkManager и SSH обновятся в любом случае. Остальное по выбору.",
+     "Arch Linux ARM, NetworkManager and SSH are updated anyway. The rest is up to you."},
+    {"Пакеты ставятся в оперативную память и живут до перезагрузки.",
+     "Packages go into RAM and stay until a reboot."},
+    {"Назад", "Back"},
+    {"Пароли не совпадают", "The passwords don't match"},
+    {"Пароль для SSH", "Password for SSH"},
+    {"Пароль пользователя root, чтобы войти без ПК. Ключ с ПК работает и без него.",
+     "The root password, to log in without a PC. The PC's key works without it."},
+    {"Ещё раз", "Once more"},
+    {"Повторите пароль", "Repeat the password"},
+    {"Пропустить", "Skip"},
+    {"Установить", "Install"},
+    {"Устанавливаю Arch Linux ARM", "Installing Arch Linux ARM"},
+    {"Ключи и зеркала", "Keys and mirrors"},
+    {"Скачивание пакетов", "Downloading packages"},
+    {"Установка в память", "Installing into RAM"},
+    {"Запуск SSH", "Starting SSH"},
+    {"Установка прервалась", "The install stopped"},
+    {"К пакетам", "To packages"},
+    {"Повторить", "Try again"},
+    {"Можно не ждать у экрана: когда всё будет готово, здесь появится адрес для SSH.",
+     "No need to wait by the screen: when it's done, the SSH address shows here."},
+    {"SSH запущен", "SSH is on"},
+    {"Подключитесь к устройству по его IP:", "Connect to the device at its IP:"},
+    {"Модем работает", "Modem on"},
+    {"Модем выключен", "Modem off"},
+    {"Модем: ждём DSP", "Modem: waiting for DSPs"},
+    {"Модем запускается", "Modem starting"},
+    {"Wi-Fi готов", "Wi-Fi ready"},
+    {"Wi-Fi ждёт модем", "Wi-Fi waits for the modem"},
+    {"Запускается NetworkManager", "NetworkManager is starting"},
+    {"Ждём модем: MAC-адрес Wi-Fi приходит от него", "Waiting for the modem: the Wi-Fi MAC address comes from it"},
+    {"Готово", "Done"},
+    {"нет адреса Wi-Fi", "no Wi-Fi address"},
+    {"Вход по паролю root или по ключу с ПК", "Log in with the root password or the PC's key"},
+    {"Вход по ключу с ПК", "Log in with the PC's key"},
+    {"По кабелю USB: ", "Over the USB cable: "},
+    {"Дополнительные пакеты", "Extra packages"},
+    {"Любые пакеты из репозиториев, как в archinstall", "Any packages from the repositories, as in archinstall"},
+    {"Найдите пакет по имени или описанию и нажмите на него, чтобы добавить.",
+     "Find a package by name or description and tap it to add it."},
+    {"Поиск", "Search"},
+    {"Например: vim, tmux, python", "For example: vim, tmux, python"},
+    {"Начните вводить имя или описание пакета.", "Start typing a package name or description."},
+    {"Ничего не нашлось по «%s»", "Nothing found for \xE2\x80\x9C%s\xE2\x80\x9D"},
+    {"Ещё %d. Уточните запрос, чтобы увидеть их.", "%d more. Narrow the search to see them."},
+    {"Группа, пакетов: %s", "Group of %s packages"},
+    {" \xC2\xB7 уже в системе", " \xC2\xB7 already installed"},
+    {"Выбрано %d из 16", "%d of 16 selected"},
+    {"Можно выбрать до 16 пакетов", "Up to 16 packages"},
+    {"Очистить", "Clear"},
+    {"Нажмите, чтобы убрать", "Tap to remove"},
+};
+#define N_TR (int)(sizeof(TR) / sizeof(TR[0]))
+
+static int tr_find(const char *s)  // the row of S (Russian or English), or -1
+{
+    if (!s || !*s || (unsigned char)*s < 0x20)
+        return -1;
+    for (int i = 0; i < N_TR; i++)
+        if (!strcmp(TR[i][0], s) || !strcmp(TR[i][1], s))
+            return i;
+    return -1;
+}
+
+static const char *tr(const char *s)
+{
+    int i = tr_find(s);
+    return i < 0 ? s : TR[i][lang_en];
+}
+
+// Which table row each label shows (-1: a text of its own).
+static struct {
+    lv_obj_t *o;
+    int row;
+} lbls[640];
+static int n_lbls;
+
+static void lbl_gone(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target(e);
+    for (int i = 0; i < n_lbls; i++)
+        if (lbls[i].o == o)
+            lbls[i].o = NULL;
+}
+
+static void lbl(lv_obj_t *l, const char *t)
+{
+    int row = tr_find(t), i;
+    for (i = 0; i < n_lbls && lbls[i].o != l; i++) {
+    }
+    if (i == n_lbls && row >= 0) {  // new: a free place, and forget it when it goes
+        for (i = 0; i < n_lbls && lbls[i].o; i++) {
+        }
+        if (i == n_lbls && n_lbls < (int)(sizeof(lbls) / sizeof(lbls[0])))
+            n_lbls++;
+        if (i < n_lbls) {
+            lbls[i].o = l;
+            lv_obj_add_event_cb(l, lbl_gone, LV_EVENT_DELETE, NULL);
+        }
+    }
+    if (i < n_lbls && lbls[i].o == l)
+        lbls[i].row = row;
+    if (row >= 0)
+        t = TR[row][lang_en];
+    if (strcmp(lv_label_get_text(l), t))
+        lv_label_set_text(l, t);
+}
 
 static lv_obj_t *box(lv_obj_t *p)
 {
@@ -554,7 +728,7 @@ static lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, uint32_t color, const cha
     lv_obj_set_style_text_color(l, C(color), 0);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_width(l, lv_pct(100));
-    lv_label_set_text(l, t);
+    lbl(l, t);
     return l;
 }
 
@@ -563,7 +737,7 @@ static lv_obj_t *icon(lv_obj_t *p, const lv_font_t *f, uint32_t color, const cha
     lv_obj_t *l = lv_label_create(p);
     lv_obj_set_style_text_font(l, f, 0);
     lv_obj_set_style_text_color(l, C(color), 0);
-    lv_label_set_text(l, glyph);
+    lbl(l, glyph);
     return l;
 }
 
@@ -582,8 +756,7 @@ static lv_obj_t *icon_circle(lv_obj_t *p, int32_t size, uint32_t bg, uint32_t fg
 
 static void set_text(lv_obj_t *l, const char *t)  // no redraw when nothing changed
 {
-    if (strcmp(lv_label_get_text(l), t))
-        lv_label_set_text(l, t);
+    lbl(l, t);
 }
 
 static lv_color_t mix(uint32_t over, uint32_t base, int pct)
@@ -745,7 +918,7 @@ static lv_obj_t *btn(lv_obj_t *p, int kind, const char *glyph, const char *t, lv
         lv_label_set_text(i, glyph);
     }
     lv_obj_t *l = lv_label_create(b);
-    lv_label_set_text(l, t);
+    lbl(l, t);
     if (cb)
         lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, data);
     return b;
@@ -831,7 +1004,7 @@ static void sweep(lv_obj_t *t, int on)
 // --- screens: status bar on top, header, content, the Back/Next row
 
 #define TOP DP(66)  // below the status bar and the camera
-static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_rootpw, *s_install, *s_done;
+static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_own, *s_rootpw, *s_install, *s_done;
 
 static lv_obj_t *screen(int black)
 {
@@ -921,20 +1094,49 @@ static void status_bar(void)
     sb_bat = icon(sb, f_small, C_ON_SURFACE, "");
 }
 
+static void snack_gone(lv_anim_t *a)
+{
+    (void)a;
+    if (!snack_t)
+        lv_obj_set_hidden(snack, true);  // nothing invisible left over the keys
+}
+
 static void snack_hide(lv_timer_t *t)
 {
     (void)t;
     snack_t = NULL;
-    anim(snack, ex_opa, 255, 0, 220, 0, NULL);
     anim(snack, ex_ty, 0, DP(20), 220, 0, NULL);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, snack);
+    lv_anim_set_exec_cb(&a, ex_opa);
+    lv_anim_set_values(&a, 255, 0);
+    lv_anim_set_duration(&a, 220);
+    lv_anim_set_completed_cb(&a, snack_gone);
+    lv_anim_start(&a);
 }
 
 static int32_t kb_h;
 static int kb_up;
+static void ex_y(void *o, int32_t v) { lv_obj_set_y(o, v); }
+// Above the keyboard and the buttons over it while it is up, above the
+// buttons when not; it moves
+// with the keyboard, and the keyboard always stays on top of the screen.
+static int32_t snack_y(void) { return -(kb_up ? kb_h + DP(80) : DP(100)); }  // over the buttons' row
+static void snack_follow(uint32_t ms)
+{
+    if (!snack || lv_obj_is_hidden(snack))
+        return;
+    int32_t to = snack_y();
+    if (lv_obj_get_y_aligned(snack) != to)
+        anim(snack, ex_y, lv_obj_get_y_aligned(snack), to, ms, 0, lv_anim_path_ease_out);
+}
 static void snackbar(const char *t)
 {
-    lv_label_set_text(snack_l, t);
-    lv_obj_align(snack, LV_ALIGN_BOTTOM_MID, 0, -(kb_up ? kb_h + DP(12) : DP(100)));
+    lbl(snack_l, t);
+    lv_anim_delete(snack, ex_y);
+    lv_obj_set_y(snack, snack_y());
+    lv_obj_set_hidden(snack, false);
     lv_obj_move_foreground(snack);
     anim(snack, ex_opa, 0, 255, 220, 0, NULL);
     anim(snack, ex_ty, DP(24), 0, 300, 0, NULL);
@@ -942,6 +1144,15 @@ static void snackbar(const char *t)
         lv_timer_delete(snack_t);
     snack_t = lv_timer_create(snack_hide, 3800, NULL);
     lv_timer_set_repeat_count(snack_t, 1);
+}
+
+static void snack_tap(lv_event_t *e)  // a tap puts it away at once
+{
+    (void)e;
+    if (snack_t) {
+        lv_timer_delete(snack_t);
+        snack_hide(NULL);
+    }
 }
 
 static void snackbar_make(void)
@@ -957,6 +1168,10 @@ static void snackbar_make(void)
     lv_obj_set_style_shadow_opa(snack, LV_OPA_50, 0);
     snack_l = text(snack, f_body, C_INV_ON, "");
     lv_obj_set_style_opa(snack, 0, 0);
+    lv_obj_set_align(snack, LV_ALIGN_BOTTOM_MID);
+    lv_obj_set_clickable(snack, true);
+    lv_obj_add_event_cb(snack, snack_tap, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_hidden(snack, true);
 }
 
 // ------------------------------------------------------- the keyboard ---
@@ -985,6 +1200,7 @@ struct field {
     lv_obj_t *wrap, *ta, *lbl, *eye, *help, *count;
     const char *hint;
     int min;
+    void (*changed)(void);  // after every change of the text
 };
 static void field_focus(struct field *f, int on);
 static void field_changed(struct field *f);
@@ -1185,7 +1401,7 @@ static kbkey_t *kb_key(lv_obj_t *r, int layout, int kind, char c, const char *la
         lv_obj_set_style_text_font(k->lbl, f_small, 0);
         lv_obj_set_style_text_color(k->lbl, C(C_ON_SURFACE_VAR), 0);
     }
-    lv_label_set_text(k->lbl, label ? label : k->lo);
+    lbl(k->lbl, label ? label : k->lo);
     lv_obj_center(k->lbl);
     lv_obj_add_event_cb(k->obj, key_event, LV_EVENT_ALL, k);
     return k;
@@ -1262,6 +1478,7 @@ static void kb_hidden_done(lv_anim_t *a)
         lv_obj_set_hidden(kb, true);
 }
 
+static void kb_room(int up);
 static void kb_attach(struct field *f, void (*enter_cb)(void))
 {
     if (kb_field && kb_field != f)
@@ -1276,6 +1493,8 @@ static void kb_attach(struct field *f, void (*enter_cb)(void))
         kb_set_layout(0);
         lv_obj_set_hidden(kb, false);
         anim(kb, ex_ty, kb_h, 0, 360, 80, lv_anim_path_ease_out);
+        snack_follow(440);
+        kb_room(1);
     }
 }
 
@@ -1296,6 +1515,8 @@ static void kb_detach(void)
         lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
         lv_anim_set_completed_cb(&a, kb_hidden_done);
         lv_anim_start(&a);
+        snack_follow(260);
+        kb_room(0);
     }
 }
 
@@ -1368,6 +1589,8 @@ static void field_changed(struct field *f)
     set_text(f->count, n ? t : "");
     set_text(f->help, f->hint);
     field_style(f, 0);
+    if (f->changed)
+        f->changed();
 }
 
 static void field_eye(lv_event_t *e)
@@ -1448,9 +1671,27 @@ static char nets[40][2][64];
 static int n_nets, online, wlan_up, scanning, connecting;
 static char pkg_ids[16][32];
 static lv_obj_t *pkg_sw[16];
-static int n_pkgs;
 static char st_inst[16], st_ip[64], st_usb[64], st_ssid[128], st_sshpw[8];
 static int st_pct, ssh_clients;
+
+// A plain text field for search: no dots, a clear button in place of the eye.
+static void field_clear(lv_event_t *e)
+{
+    struct field *f = lv_event_get_user_data(e);
+    field_set(f, "");
+}
+
+static void field_make_search(struct field *f, lv_obj_t *p, const char *label, const char *hint,
+                              lv_event_cb_t click)
+{
+    field_make(f, p, label, hint, click);
+    lv_textarea_set_password_mode(f->ta, false);
+    lv_textarea_set_max_length(f->ta, 60);
+    lv_obj_remove_event_cb(f->eye, field_eye);
+    lv_obj_add_event_cb(f->eye, field_clear, LV_EVENT_CLICKED, f);
+    lbl(lv_obj_get_child(f->eye, 0), I_CLOSE);
+    lv_obj_set_hidden(f->count, true);
+}
 
 static void show_state(const char *t);
 static const char *short_err(char *out)  // first line of an answer, without "op13-installer: "
@@ -1477,6 +1718,12 @@ static const char *ru(const char *e)
         return "Wi-Fi ещё нет: ждём модем";
     if (strstr(e, "at least 6"))
         return "Не меньше 6 символов";
+    if (strstr(e, "no package lists"))
+        return "Нет списков пакетов: проверьте интернет";
+    if (strstr(e, "search: letters"))
+        return "Только латинские буквы, цифры и @._+-";
+    if (strstr(e, "an install is running"))
+        return "Установка уже идёт";
     return e;
 }
 
@@ -1485,6 +1732,78 @@ static const char *ru(const char *e)
 static lv_obj_t *w_orbit, *w_modem, *w_modem_dot, *w_wifi, *w_wifi_dot, *w_next;
 
 static void ex_rot(void *o, int32_t v) { lv_arc_set_rotation(o, v); }
+
+// Language: two segments, as Android's setup starts with the language.
+static lv_obj_t *w_seg[2], *w_seg_ck[2], *w_seg_l[2];
+static int n_pkgs;
+static void own_summary(void);
+
+static void lang_marks(void)
+{
+    for (int i = 0; i < 2; i++) {
+        int on = i == lang_en;
+        lv_obj_set_style_bg_opa(w_seg[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_hidden(w_seg_ck[i], !on);
+        lv_obj_set_style_text_color(w_seg_l[i], C(on ? C_ON_SEC_CONT : C_ON_SURFACE), 0);
+    }
+}
+
+static void lang_set(int en)
+{
+    if (en == lang_en)
+        return;
+    lang_en = en;
+    op13_lang = en ? "OP13_LANG=en" : "OP13_LANG=ru";
+    for (int i = 0; i < n_lbls; i++)
+        if (lbls[i].o && lbls[i].row >= 0)
+            lv_label_set_text(lbls[i].o, TR[lbls[i].row][en]);
+    lang_marks();
+    n_pkgs = 0;  // the package sets come again, with titles in this language
+    own_summary();
+    if (!dump_mode) {  // a restarted screen keeps it
+        FILE *f = fopen("/run/op13-ui.lang", "w");
+        if (f) {
+            fputs(en ? "en\n" : "ru\n", f);
+            fclose(f);
+        }
+    }
+}
+
+static void lang_click(lv_event_t *e) { lang_set((int)(intptr_t)lv_event_get_user_data(e)); }
+
+static void lang_switch(lv_obj_t *p)
+{
+    lv_obj_t *r = row(p, DP(12));
+    icon(r, i_m, C_ON_SURFACE_VAR, I_LANG);
+    lv_obj_t *seg = box(r);
+    lv_obj_set_flex_flow(seg, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_radius(seg, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(seg, DP(1), 0);
+    lv_obj_set_style_border_color(seg, C(C_OUTLINE), 0);
+    lv_obj_set_style_clip_corner(seg, true, 0);
+    static const char *names[2] = {"Русский", "English"};
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *b = box(seg);
+        w_seg[i] = b;
+        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(b, DP(6), 0);
+        lv_obj_set_style_pad_hor(b, DP(20), 0);
+        lv_obj_set_style_pad_ver(b, DP(10), 0);
+        lv_obj_set_style_bg_color(b, C(C_SEC_CONT), 0);
+        lv_obj_add_style(b, &st_row_pr, LV_STATE_PRESSED);
+        if (i) {
+            lv_obj_set_style_border_side(b, LV_BORDER_SIDE_LEFT, 0);
+            lv_obj_set_style_border_width(b, DP(1), 0);
+            lv_obj_set_style_border_color(b, C(C_OUTLINE), 0);
+        }
+        lv_obj_set_clickable(b, true);
+        lv_obj_add_event_cb(b, lang_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        w_seg_ck[i] = icon(b, i_s, C_ON_SEC_CONT, I_CHECK);
+        w_seg_l[i] = icon(b, f_label, C_ON_SURFACE, names[i]);
+    }
+    lang_marks();
+}
 
 static lv_obj_t *chip(lv_obj_t *p, const char *glyph, lv_obj_t **l, lv_obj_t **dot)
 {
@@ -1547,6 +1866,7 @@ static void build_welcome(void)
     lv_obj_set_style_pad_top(chips, DP(8), 0);
     chip(chips, I_TOWER, &w_modem, &w_modem_dot);
     chip(chips, I_WIFI, &w_wifi, &w_wifi_dot);
+    lang_switch(s_welcome);
     lv_obj_set_flex_grow(box(s_welcome), 1);
     lv_obj_t *r = row(s_welcome, 0);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -1674,7 +1994,7 @@ static void net_clicked(lv_event_t *e)
     }
     set_text(p_title, cur_ssid);
     char t[160];
-    snprintf(t, sizeof(t), "%s. Введите пароль сети.", cur_sec);
+    snprintf(t, sizeof(t), tr("%s. Введите пароль сети."), cur_sec);
     set_text(p_sub, t);
     field_set(&fl_wifi, "");
     go(s_netpass, 1);
@@ -1755,7 +2075,7 @@ static void join_done(int rc, char *out)
     sweep(n_sweep, 0);
     if (rc == 0) {
         char t[160];
-        snprintf(t, sizeof(t), "Подключено к «%s»", cur_ssid);
+        snprintf(t, sizeof(t), tr("Подключено к «%s»"), cur_ssid);
         field_set(&fl_wifi, "");
         snprintf(st_ssid, sizeof(st_ssid), "%s", cur_ssid);
         online = 1;
@@ -1784,7 +2104,8 @@ static void build_netpass(void)
 
 // --- package sets
 
-static lv_obj_t *k_list, *k_spin, *k_next;
+static lv_obj_t *k_list, *k_spin, *k_next, *k_own, *k_own_sub;
+static void open_own(lv_event_t *e);
 static void profiles_done(int rc, char *out);
 static void open_rootpw(lv_event_t *e);
 
@@ -1910,6 +2231,20 @@ static void build_pkgs(void)
     k_spin = spinner(c, DP(40), DP(4), C_PRIMARY);
     lv_obj_set_hidden(k_spin, true);
     k_list = col(c, DP(3));
+    // archinstall's "additional packages": any package, picked by search
+    k_own = row(c, DP(16));
+    lv_obj_add_style(k_own, &st_row, 0);
+    lv_obj_add_style(k_own, &st_row_pr, LV_STATE_PRESSED);
+    lv_obj_set_style_radius(k_own, DP(20), 0);
+    lv_obj_set_style_margin_top(k_own, DP(10), 0);
+    lv_obj_set_clickable(k_own, true);
+    lv_obj_add_event_cb(k_own, open_own, LV_EVENT_CLICKED, NULL);
+    icon_circle(k_own, DP(42), C_PRIMARY_CONT, C_ON_PRIMARY_CONT, I_ADD, i_m);
+    lv_obj_t *kc = col(k_own, DP(2));
+    lv_obj_set_flex_grow(kc, 1);
+    text(kc, f_tm, C_ON_SURFACE, "Дополнительные пакеты");
+    k_own_sub = text(kc, f_bodys, C_ON_SURFACE_VAR, "Любые пакеты из репозиториев, как в archinstall");
+    icon(k_own, i_m, C_ON_SURFACE_VAR, I_ARROW_FWD);
     lv_obj_t *info = row(c, DP(14));
     lv_obj_set_style_pad_top(info, DP(16), 0);
     icon(info, i_m, C_ON_SURFACE_VAR, I_INFO);
@@ -1917,6 +2252,359 @@ static void build_pkgs(void)
                        "Пакеты ставятся в оперативную память и живут до перезагрузки.");
     lv_obj_set_flex_grow(t, 1);
     nav(s_pkgs, NULL, "Назад", pkgs_back, &k_next, "Далее", NULL, open_rootpw);
+}
+
+// --- extra packages: search the repositories, tap to add (archinstall's
+// "additional packages", as a picker). Up to 16; the install checks them
+// again against the repositories before it starts.
+
+static struct field fl_own;
+static lv_obj_t *o_list, *o_crow, *o_chips, *o_count, *o_sweep;
+static char own_pk[16][65];
+static int n_own;
+static char o_asked[64], o_shown[64];
+static lv_timer_t *o_timer;
+struct orow {
+    char name[65];
+    int group;
+};
+
+static int own_has(const char *n)
+{
+    for (int i = 0; i < n_own; i++)
+        if (!strcmp(own_pk[i], n))
+            return i;
+    return -1;
+}
+
+static void own_summary(void)
+{
+    char t[480] = "";  // the first five, then "+N"
+    for (int i = 0; i < n_own && i < 5; i++) {
+        size_t l = strlen(t);
+        snprintf(t + l, sizeof(t) - l, "%s%.64s", i ? ", " : "", own_pk[i]);
+    }
+    if (n_own > 5) {
+        size_t l = strlen(t);
+        snprintf(t + l, sizeof(t) - l, " +%d", n_own - 5);
+    }
+    if (k_own_sub)
+        set_text(k_own_sub, n_own ? t : "Любые пакеты из репозиториев, как в archinstall");
+    if (o_count) {
+        char c[64];
+        snprintf(c, sizeof(c), tr("Выбрано %d из 16"), n_own);
+        set_text(o_count, c);
+        lv_obj_set_hidden(o_crow, !n_own);
+    }
+}
+
+static void orow_mark(lv_obj_t *r)
+{
+    struct orow *o = lv_obj_get_user_data(r);
+    if (!o)
+        return;
+    int on = own_has(o->name) >= 0;
+    lv_obj_t *ic = lv_obj_get_child(r, 0), *g = lv_obj_get_child(ic, 0);
+    lv_obj_set_style_bg_color(ic, C(on ? C_PRIMARY : C_SEC_CONT), 0);
+    lv_obj_set_style_text_color(g, C(on ? C_ON_PRIMARY : C_ON_SEC_CONT), 0);
+    lbl(g, on ? I_CHECK : o->group ? I_GROUP : I_BOX);
+    lv_obj_set_style_bg_color(r, C(on ? C_SC_HIGH : C_SC), 0);
+}
+
+static void own_chips(void);
+static void own_changed_all(void *p)  // after a chip went: chips, marks, counts
+{
+    (void)p;
+    own_chips();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o_list); i++)
+        orow_mark(lv_obj_get_child(o_list, (int32_t)i));
+    own_summary();
+}
+
+static void own_remove(int i)
+{
+    memmove(own_pk[i], own_pk[i + 1], (size_t)(n_own - i - 1) * sizeof(own_pk[0]));
+    n_own--;
+}
+
+static void chip_tap(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < n_own)
+        own_remove(i);
+    lv_async_call(own_changed_all, NULL);  // not inside the chip's own event
+}
+
+static void own_chips(void)
+{
+    lv_obj_clean(o_chips);
+    lv_obj_t *last = NULL;
+    for (int i = 0; i < n_own; i++) {
+        lv_obj_t *c = box(o_chips);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(c, DP(4), 0);
+        lv_obj_set_style_pad_left(c, DP(12), 0);
+        lv_obj_set_style_pad_right(c, DP(8), 0);
+        lv_obj_set_style_pad_ver(c, DP(6), 0);
+        lv_obj_set_style_radius(c, DP(8), 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(c, C(C_SEC_CONT), 0);
+        lv_obj_add_style(c, &st_row_pr, LV_STATE_PRESSED);
+        lv_obj_set_clickable(c, true);
+        lv_obj_add_event_cb(c, chip_tap, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        icon(c, f_label, C_ON_SEC_CONT, own_pk[i]);
+        icon(c, i_s, C_ON_SEC_CONT, I_CLOSE);
+        last = c;
+    }
+    if (last) {
+        lv_obj_update_layout(o_chips);
+        lv_obj_scroll_to_view(last, LV_ANIM_ON);
+    }
+}
+
+static void orow_free(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
+
+static void orow_click(lv_event_t *e)
+{
+    struct orow *o = lv_event_get_user_data(e);
+    int i = own_has(o->name);
+    if (i >= 0) {
+        own_remove(i);
+    } else if (n_own >= 16) {
+        snackbar("Можно выбрать до 16 пакетов");
+        return;
+    } else {
+        snprintf(own_pk[n_own++], sizeof(own_pk[0]), "%s", o->name);
+    }
+    orow_mark(lv_event_get_current_target(e));
+    own_chips();
+    own_summary();
+}
+
+static void own_note(const char *t)
+{
+    lv_obj_t *l = text(o_list, f_body, C_ON_SURFACE_VAR, t);
+    lv_obj_set_style_pad_ver(l, DP(16), 0);
+    lv_obj_set_style_pad_hor(l, DP(8), 0);
+}
+
+static void own_row(const char *name, const char *repo, const char *ver, const char *inst, const char *desc)
+{
+    struct orow *o = lv_malloc(sizeof(*o));
+    snprintf(o->name, sizeof(o->name), "%s", name);
+    o->group = !strcmp(repo, "group");
+    lv_obj_t *r = row(o_list, DP(14));
+    lv_obj_add_style(r, &st_row, 0);
+    lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
+    lv_obj_set_clickable(r, true);
+    lv_obj_set_user_data(r, o);
+    lv_obj_add_event_cb(r, orow_click, LV_EVENT_CLICKED, o);
+    lv_obj_add_event_cb(r, orow_free, LV_EVENT_DELETE, o);
+    icon_circle(r, DP(40), C_SEC_CONT, C_ON_SEC_CONT, o->group ? I_GROUP : I_BOX, i_s);
+    lv_obj_t *tc = col(r, DP(2));
+    lv_obj_set_flex_grow(tc, 1);
+    text(tc, f_tm, C_ON_SURFACE, name);
+    char meta[200];
+    if (o->group)
+        snprintf(meta, sizeof(meta), tr("Группа, пакетов: %s"), ver);
+    else
+        snprintf(meta, sizeof(meta), "%s \xC2\xB7 %s%s", repo, ver,
+                 inst[0] == '1' ? tr(" \xC2\xB7 уже в системе") : "");
+    text(tc, f_bodys, C_PRIMARY, meta);
+    if (desc[0]) {
+        lv_obj_t *d = text(tc, f_bodys, C_ON_SURFACE_VAR, desc);
+        lv_label_set_long_mode(d, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_height(d, lv_font_get_line_height(f_bodys) * 2);
+    }
+    orow_mark(r);
+}
+
+// The query as the back end takes it: lower case, single spaces, only
+// a-z 0-9 @ . _ + - (else 0).
+static int own_query(char *q, size_t n)
+{
+    const char *t = lv_textarea_get_text(fl_own.ta);
+    size_t k = 0;
+    for (; *t && k + 1 < n; t++) {
+        char c = (char)tolower((unsigned char)*t);
+        if (c == ' ') {
+            if (k && q[k - 1] != ' ')
+                q[k++] = ' ';
+        } else if (isalnum((unsigned char)c) || strchr("@._+-", c)) {
+            q[k++] = c;
+        } else {
+            q[0] = 0;
+            return 0;
+        }
+    }
+    while (k && q[k - 1] == ' ')
+        k--;
+    q[k] = 0;
+    return 1;
+}
+
+static void own_search_now(void);
+static void own_tick(lv_timer_t *t)
+{
+    (void)t;
+    o_timer = NULL;
+    own_search_now();
+}
+
+static void own_later(uint32_t ms)
+{
+    if (o_timer)
+        lv_timer_delete(o_timer);
+    o_timer = lv_timer_create(own_tick, ms, NULL);
+    lv_timer_set_repeat_count(o_timer, 1);
+}
+
+static void own_done(int rc, char *out);
+static void own_search_now(void)
+{
+    if (o_timer) {
+        lv_timer_delete(o_timer);
+        o_timer = NULL;
+    }
+    char q[64];
+    if (!own_query(q, sizeof(q))) {
+        field_error(&fl_own, "Только латинские буквы, цифры и @._+-");
+        return;
+    }
+    if (strlen(q) < 2) {
+        if (o_shown[0] || !lv_obj_get_child_count(o_list)) {
+            lv_obj_clean(o_list);
+            own_note("Начните вводить имя или описание пакета.");
+        }
+        o_shown[0] = 0;
+        return;
+    }
+    if (!strcmp(q, o_shown) || (act.busy && !strcmp(q, o_asked)))
+        return;
+    if (act.busy) {  // one action at a time: try again a little later
+        own_later(300);
+        return;
+    }
+    const char *list[] = {"search", q, NULL};
+    if (act_startv(own_done, NULL, list) == 0) {
+        snprintf(o_asked, sizeof(o_asked), "%s", q);
+        sweep(o_sweep, 1);
+    }
+}
+
+static void own_typed(void) { own_later(550); }  // search as you type, when the typing pauses
+
+static void own_enter(void)  // Enter: search now and put the keyboard away
+{
+    own_search_now();
+    kb_detach();
+}
+
+static void own_done(int rc, char *out)
+{
+    sweep(o_sweep, 0);
+    lv_obj_clean(o_list);
+    if (rc != 0) {
+        o_shown[0] = 0;
+        own_note(ru(short_err(out)));
+        return;
+    }
+    snprintf(o_shown, sizeof(o_shown), "%s", o_asked);
+    int n = 0, more = 0;
+    for (char *l = out, *nl; l && *l; l = nl) {
+        nl = strchr(l, '\n');
+        if (nl)
+            *nl++ = 0;
+        if (!strncmp(l, "#more\t", 6)) {
+            more = atoi(l + 6);
+            continue;
+        }
+        char *f[5] = {l};
+        int k = 1;
+        for (char *p = l; *p && k < 5; p++)
+            if (*p == '\t') {
+                *p = 0;
+                f[k++] = p + 1;
+            }
+        if (k < 4 || !f[0][0])
+            continue;
+        own_row(f[0], f[1], f[2], f[3], k > 4 ? f[4] : "");
+        if (n++ < 8)
+            enter(lv_obj_get_child(o_list, -1), 30 + (uint32_t)n * 35);
+    }
+    char t[160];
+    if (!n) {
+        snprintf(t, sizeof(t), tr("Ничего не нашлось по «%s»"), o_shown);
+        own_note(t);
+    } else {
+        lv_obj_set_style_radius(lv_obj_get_child(o_list, 0), DP(20), 0);
+        lv_obj_set_style_radius(lv_obj_get_child(o_list, -1), DP(20), 0);
+        if (more) {
+            snprintf(t, sizeof(t), tr("Ещё %d. Уточните запрос, чтобы увидеть их."), more);
+            own_note(t);
+        }
+    }
+    lv_obj_scroll_to_y(o_list, 0, LV_ANIM_OFF);
+    char q[64];  // typed on in the meantime
+    if (own_query(q, sizeof(q)) && strlen(q) >= 2 && strcmp(q, o_shown))
+        own_later(10);
+}
+
+static void ex_padb(void *o, int32_t v) { lv_obj_set_style_pad_bottom(o, v, 0); }
+static void kb_room(int up)  // the picker's list and buttons stay above the keyboard
+{
+    if (!s_own)
+        return;
+    int32_t from = lv_obj_get_style_pad_bottom(s_own, 0), to = up ? kb_h + DP(6) : DP(20);
+    if (from != to)
+        anim(s_own, ex_padb, from, to, up ? 360 : 260, 0, lv_anim_path_ease_out);
+}
+
+static void own_click(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), own_enter); }
+static void own_close(lv_event_t *e)
+{
+    (void)e;
+    go(s_pkgs, 0);
+}
+static void own_clear(lv_event_t *e)
+{
+    (void)e;
+    n_own = 0;
+    own_changed_all(NULL);
+}
+static void open_own(lv_event_t *e)
+{
+    (void)e;
+    go(s_own, 1);
+}
+
+static void build_own(void)
+{
+    s_own = screen(0);
+    lv_obj_t *h = col(s_own, DP(6));
+    lv_obj_set_style_pad_top(h, DP(12), 0);
+    text(h, f_head, C_ON_SURFACE, "Дополнительные пакеты");
+    text(h, f_body, C_ON_SURFACE_VAR, "Найдите пакет по имени или описанию и нажмите на него, чтобы добавить.");
+    field_make_search(&fl_own, s_own, "Поиск", "Например: vim, tmux, python", own_click);
+    fl_own.changed = own_typed;
+    o_sweep = sweep_line(s_own);
+    o_crow = row(s_own, DP(12));
+    o_count = icon(o_crow, f_label, C_PRIMARY, "");
+    o_chips = row(o_crow, DP(8));
+    lv_obj_set_width(o_chips, 0);
+    lv_obj_set_flex_grow(o_chips, 1);
+    lv_obj_set_scrollable(o_chips, true);
+    lv_obj_set_scroll_dir(o_chips, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(o_chips, LV_SCROLLBAR_MODE_OFF);
+    o_list = col(s_own, DP(3));
+    lv_obj_set_flex_grow(o_list, 1);
+    lv_obj_set_scrollable(o_list, true);
+    lv_obj_set_scroll_dir(o_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(o_list, LV_SCROLLBAR_MODE_OFF);
+    own_note("Начните вводить имя или описание пакета.");
+    nav(s_own, NULL, "Очистить", own_clear, NULL, "Готово", NULL, own_close);
+    own_summary();
 }
 
 // --- root password, then the install
@@ -2024,16 +2712,22 @@ static void install_done(int rc, char *out)
 
 static void start_install(void)
 {
-    const char *a[18] = {0};
+    // install SET... -- EXTRA...: at most 16 sets and 16 extra packages
+    const char *a[40];
     int n = 0;
-    for (int i = 0; i < n_pkgs && n < 16; i++)
+    a[n++] = "install";
+    for (int i = 0; i < n_pkgs && n < 17; i++)
         if (lv_obj_has_state(pkg_sw[i], LV_STATE_CHECKED))
             a[n++] = pkg_ids[i];
+    if (n_own) {
+        a[n++] = "--";
+        for (int i = 0; i < n_own; i++)
+            a[n++] = own_pk[i];
+    }
+    a[n] = NULL;
     lv_obj_set_hidden(i_err, true);
     go(s_install, 1);
-    // act_start takes a NULL-ended list: pass up to 16 ids.
-    act_start(install_done, NULL, "install", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
-              a[9], a[10], a[11], a[12], a[13], a[14], a[15], NULL);
+    act_startv(install_done, NULL, a);
 }
 
 static void ex_pct(void *o, int32_t v)
@@ -2260,7 +2954,8 @@ static void show_state(const char *t)
     char wait[400];
     if (!wlan_up) {
         snprintf(wait, sizeof(wait), "%s%s%s",
-                 strcmp(nm, "running") ? "Запускается NetworkManager" : "Ждём модем: MAC-адрес Wi-Fi приходит от него",
+                 tr(strcmp(nm, "running") ? "Запускается NetworkManager"
+                                          : "Ждём модем: MAC-адрес Wi-Fi приходит от него"),
                  mmsg[0] ? "\n" : "", mmsg);
         set_text(n_wait_l, wait);
     }
@@ -2301,12 +2996,12 @@ static void show_state(const char *t)
         done_check_anim();
     }
     char ipl[96], how[200], usb[120];
-    snprintf(ipl, sizeof(ipl), "%s", st_ip[0] ? st_ip : "нет адреса Wi-Fi");
+    snprintf(ipl, sizeof(ipl), "%s", st_ip[0] ? st_ip : tr("нет адреса Wi-Fi"));
     set_text(d_ip, ipl);
     snprintf(how, sizeof(how), "ssh root@%s\n%s", st_ip[0] ? st_ip : "...",
-             !strcmp(st_sshpw, "on") ? "Вход по паролю root или по ключу с ПК" : "Вход по ключу с ПК");
+             tr(!strcmp(st_sshpw, "on") ? "Вход по паролю root или по ключу с ПК" : "Вход по ключу с ПК"));
     set_text(d_how, how);
-    snprintf(usb, sizeof(usb), "%s%s", st_usb[0] ? "По кабелю USB: " : "", st_usb);
+    snprintf(usb, sizeof(usb), "%s%s", st_usb[0] ? tr("По кабелю USB: ") : "", st_usb);
     set_text(d_usb, usb);
 
     // where to be
@@ -2340,6 +3035,8 @@ static void screen_entered(lv_obj_t *s)
         kb_attach(&fl_wifi, pass_submit);
     else if (s == s_rootpw)
         kb_attach(&fl_pw1, rootpw_next);
+    else if (s == s_own)
+        kb_attach(&fl_own, own_enter);
     else
         kb_detach();
     if (s == s_net && !n_nets)
@@ -2365,6 +3062,7 @@ static void build_ui(void)
     build_net();
     build_netpass();
     build_pkgs();
+    build_own();
     build_rootpw();
     build_install();
     build_done();
@@ -2515,8 +3213,10 @@ static uint32_t tick_ms(void)
 //   op13-ui --shots DIR                a scripted walk through every step,
 //                                      every second frame at a third of the
 //                                      size, for an animated preview
-// SCREEN: welcome (or main), net (wifi), netpass (pass), pkgs, rootpw,
-// install, done. Both use the op13-installer found in PATH (a fake one on a PC).
+// SCREEN: welcome (or main), net (wifi), netpass (pass), pkgs, own (the
+// search for extra packages, keyboard up), ownlist (its results, keyboard
+// down), rootpw, install, done. OP13_LANG=en draws them in English. Both use
+// the op13-installer found in PATH (a fake one on a PC).
 
 static void write_ppm(const char *file, int div)
 {
@@ -2615,7 +3315,11 @@ static void type(const char *s)
 static void demo(void)
 {
     show_state(ST_BOOT);
-    step(40);
+    step(30);
+    lang_set(1);  // the language, both ways
+    step(30);
+    lang_set(0);
+    step(20);
     show_state(ST_WLAN);
     step(20);
     open_net(NULL);
@@ -2635,6 +3339,20 @@ static void demo(void)
     step(30);
     lv_obj_send_event(lv_obj_get_child(k_list, 1), LV_EVENT_CLICKED, NULL);
     step(18);
+    open_own(NULL);  // extra packages: search, tap two, back
+    step(20);
+    type("vim");
+    step(22);
+    wait_action();
+    step(25);
+    lv_obj_send_event(lv_obj_get_child(o_list, 0), LV_EVENT_CLICKED, NULL);
+    step(10);
+    lv_obj_send_event(lv_obj_get_child(o_list, 2), LV_EVENT_CLICKED, NULL);
+    step(15);
+    own_enter();
+    step(30);
+    own_close(NULL);
+    step(30);
     open_rootpw(NULL);
     step(20);
     type("hunter22");
@@ -2677,9 +3395,27 @@ static void dump(const char *file, const char *which)
         lv_obj_add_state(keys[12].obj, LV_STATE_PRESSED);  // "e" held: its bubble
         key_down(&keys[12]);
     } else if (!strcmp(which, "pkgs")) {
+        snprintf(own_pk[0], sizeof(own_pk[0]), "btop");
+        snprintf(own_pk[1], sizeof(own_pk[1]), "tmux");
+        n_own = 2;
+        own_summary();
         open_pkgs(NULL);
         step(5);
         wait_action();
+    } else if (!strcmp(which, "own") || !strcmp(which, "ownlist")) {
+        open_pkgs(NULL);
+        step(5);
+        wait_action();
+        open_own(NULL);
+        step(15);
+        type("vim");
+        step(25);
+        wait_action();
+        step(10);
+        lv_obj_send_event(lv_obj_get_child(o_list, 0), LV_EVENT_CLICKED, NULL);
+        lv_obj_send_event(lv_obj_get_child(o_list, 2), LV_EVENT_CLICKED, NULL);
+        if (!strcmp(which, "ownlist"))
+            own_enter();
     } else if (!strcmp(which, "rootpw")) {
         open_rootpw(NULL);
         step(15);
@@ -2691,7 +3427,7 @@ static void dump(const char *file, const char *which)
         rootpw_submit();
     } else if (!strcmp(which, "install")) {
         go(s_install, 1);
-        state_inst("running", 42, "Скачиваю пакеты: 312 из 740 МиБ");
+        state_inst("running", 42, lang_en ? "Downloaded 312 of 740 MiB" : "Скачано 312 из 740 МиБ");
     } else if (!strcmp(which, "done")) {
         state_inst("done", 100, "Система работает в памяти, SSH запущен");
         step(60);
@@ -2766,6 +3502,19 @@ int main(int argc, char **argv)
     i_m = font(op13_icons, op13_icons_len, 66);
     i_key = font(op13_icons, op13_icons_len, 80);
     i_s = font(op13_icons, op13_icons_len, 52);
+    // The language: the one chosen before a restart, else OP13_LANG, else Russian.
+    char lb[8] = "";
+    FILE *lf = dump_mode ? NULL : fopen("/run/op13-ui.lang", "r");
+    if (lf) {
+        if (!fgets(lb, sizeof(lb), lf))
+            lb[0] = 0;
+        fclose(lf);
+    }
+    const char *le = getenv("OP13_LANG");
+    if (!strncmp(lb, "en", 2) || (!lb[0] && le && !strcmp(le, "en"))) {
+        lang_en = 1;
+        op13_lang = "OP13_LANG=en";
+    }
     build_ui();
 
     if (dump_mode) {

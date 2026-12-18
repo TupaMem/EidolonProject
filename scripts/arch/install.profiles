@@ -1,8 +1,8 @@
 # Package sets of the on-screen installer (op13-installer profiles).
-# ID<TAB>ticked by default (1/0)<TAB>title on the screen<TAB>packages
+# ID<TAB>ticked by default (1/0)<TAB>title on the screen<TAB>packages<TAB>English title
 # NetworkManager, wpa_supplicant and iw always come (firstboot.pkgs).
 # profile: generic sets; a device profile may add its own lines later.
-base	1	Основа: sudo, nano, htop, curl	sudo nano htop curl
-dev	0	Разработка: base-devel, git	base-devel git
-screen	0	Терминал на экране: cage, foot	cage foot ttf-dejavu
-modem	0	Модем: ModemManager, qmicli	modemmanager libqmi
+base	1	Основа: sudo, nano, htop, curl	sudo nano htop curl	Basics: sudo, nano, htop, curl
+dev	0	Разработка: base-devel, git	base-devel git	Development: base-devel, git
+screen	0	Терминал на экране: cage, foot	cage foot ttf-dejavu	Terminal on the screen: cage, foot
+modem	0	Модем: ModemManager, qmicli	modemmanager libqmi	Modem: ModemManager, qmicli

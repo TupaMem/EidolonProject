@@ -9,12 +9,28 @@
 #   op13-installer join SSID [SEC]  connect; the password comes on stdin (one
 #                                   line; nothing for an open network)
 #   op13-installer profiles         package sets: ID<TAB>DEFAULT<TAB>TITLE
-#   op13-installer install [ID...]  start the install in the background:
+#   op13-installer search WORDS     packages in the repositories for the
+#                                   picker of extra packages: a group of that
+#                                   name first, then NAME<TAB>REPO<TAB>VERSION
+#                                   <TAB>INSTALLED(0/1)<TAB>DESCRIPTION, best
+#                                   matches first, at most 40 ("#more N" when
+#                                   there are more)
+#   op13-installer check PKG...     your own packages (as archinstall's
+#                                   "additional packages"), looked up in the
+#                                   repositories: NAME<TAB>STATUS<TAB>INFO,
+#                                   STATUS ok, group, provided or missing
+#   op13-installer install [ID...] [-- PKG...]
+#                                   start the install in the background:
 #                                   pacman keyring and mirror, then a full
-#                                   pacman -Syu with the chosen sets
+#                                   pacman -Syu with the chosen sets and your
+#                                   own packages
 #   op13-installer password         root password for SSH from stdin (one
 #                                   line); turns password login on
 #   op13-installer log              the install log
+#
+# OP13_LANG=en (set by op13-ui) gives the screen's texts in English, else
+# they are in Russian. Errors (die) are always English; the screen translates
+# the ones it knows.
 #
 # "Install" means into the running system, which lives in RAM: the phone
 # downloads the current Arch Linux ARM packages itself and replaces the ones
@@ -41,6 +57,8 @@ die() {
     [ "${IN_BG:-0}" = 1 ] && put error 0 "$*"
     exit 1
 }
+# L RUSSIAN ENGLISH: a text for the screen in its language.
+L() { if [ "${OP13_LANG:-ru}" = en ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 # One line per key, nothing that breaks KEY=VALUE.
 kv() { printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr '\n\t=' '  :' | cut -c1-200)"; }
 
@@ -54,7 +72,9 @@ modem_state() {
 
 state() {
     kv modem "$(modem_state)"
-    [ -s /run/op13-live/modem-auto.msg ] && kv modem_msg "$(tail -n 1 /run/op13-live/modem-auto.msg)"
+    # op13-modem-auto writes RUSSIAN<TAB>ENGLISH lines.
+    [ -s /run/op13-live/modem-auto.msg ] && kv modem_msg "$(tail -n 1 /run/op13-live/modem-auto.msg |
+        awk -F '\t' -v en="$([ "${OP13_LANG:-ru}" = en ] && echo 1)" '{ print (en && NF > 1) ? $2 : $1 }')"
     if [ -d "/sys/class/net/$WIFI_IF" ]; then kv wlan yes; else kv wlan no; fi
     if command -v nmcli >/dev/null && nmcli -t -f RUNNING general 2>/dev/null | grep -q running; then
         kv nm running
@@ -185,7 +205,9 @@ join() {
 
 profiles() {
     [ -r "$PROFILES" ] || die "no package sets ($PROFILES)"
-    awk -F '\t' '!/^#/ && NF >= 4 { print $1 "\t" $2 "\t" $3 }' "$PROFILES"
+    # The fifth column is the English title (optional).
+    awk -F '\t' -v en="$([ "${OP13_LANG:-ru}" = en ] && echo 1)" \
+        '!/^#/ && NF >= 4 { print $1 "\t" $2 "\t" ((en && $5 != "") ? $5 : $3) }' "$PROFILES"
 }
 
 packages_of() {
@@ -206,16 +228,102 @@ packages_for() {
     printf '%s\n' "${pkgs# }"
 }
 
-install_bg() {
-    local pkgs total base dl now n done_n line
-    IN_BG=1
-    pkgs="$(packages_for "$@")" || exit 1
-    : > "$LOG"
-    put running 1 "Ключи pacman и зеркало"
-    if ! op13-pacman-init >> "$LOG" 2>&1; then
-        put error 0 "Ключи или зеркало: $(tail -n 1 "$LOG")"; return 1
+# Your own package names: what pacman accepts as a name, nothing that could
+# pass for an option, at most 16 of them.
+own_names() {
+    local p n=0
+    for p in "$@"; do
+        case "$p" in -*|.*|*[!a-z0-9@._+-]*|"") die "bad package name: $p" ;; esac
+        [ "${#p}" -le 64 ] || die "package name too long: $p"
+        n=$((n + 1))
+    done
+    [ "$n" -le 16 ] || die "at most 16 own packages"
+}
+
+# Package lists not older than 10 minutes, or fetched now (op13-pacman-init:
+# DNS, mirror, keyring, pacman -Syy).
+fresh_lists() {
+    local d="${OP13_PACMAN_SYNC:-/var/lib/pacman/sync}"
+    [ -n "$(find "$d" -maxdepth 1 -name 'core.db' -mmin -10 2>/dev/null)" ] && return 0
+    op13-pacman-init >> "$LOG" 2>&1 || die "no package lists: $(tail -n 1 "$LOG")"
+}
+
+# One line per name: a package, a group (base-devel), something another
+# package provides (sh), or nothing, with up to three close names.
+check_one() {
+    local p="$1" info repo ver desc n prov near
+    if info="$(LC_ALL=C pacman -Si -- "$p" 2>/dev/null)" && [ -n "$info" ]; then
+        repo="$(printf '%s\n' "$info" | sed -n 's/^Repository *: //p' | head -n 1)"
+        ver="$(printf '%s\n' "$info" | sed -n 's/^Version *: //p' | head -n 1)"
+        desc="$(printf '%s\n' "$info" | sed -n 's/^Description *: //p' | head -n 1)"
+        printf '%s\tok\t%s %s: %s\n' "$p" "$repo" "$ver" "$desc"
+    elif n="$(LC_ALL=C pacman -Sgq -- "$p" 2>/dev/null | grep -c .)" && [ "$n" -gt 0 ]; then
+        printf '%s\tgroup\t%s\n' "$p" "$n"
+    elif prov="$(LC_ALL=C pacman -Sp --noconfirm --print-format '%n' -- "$p" 2>/dev/null | tail -n 1)" && [ -n "$prov" ]; then
+        printf '%s\tprovided\t%s\n' "$p" "$prov"
+    else
+        near="$(LC_ALL=C pacman -Ssq -- "$p" 2>/dev/null | head -n 3 | tr '\n' ' ')"
+        printf '%s\tmissing\t%s\n' "$p" "${near% }"
     fi
-    put running 3 "Считаю, что скачать"
+}
+
+check() {
+    [ "$#" -gt 0 ] || die "no package names"
+    own_names "$@"
+    fresh_lists
+    local p
+    for p in "$@"; do check_one "$p"; done
+}
+
+# The picker of extra packages: pacman -Ss over names and descriptions (all
+# words must match), a group of that exact name first, then the exact name,
+# names that start with the first word, names that have it, the rest.
+search() {
+    local words=() w re=() n
+    read -ra words <<< "$(printf '%s' "$*" | tr 'A-Z' 'a-z')"
+    [ "${#words[@]}" -ge 1 ] && [ "${#words[@]}" -le 4 ] || die "search: 1 to 4 words"
+    for w in "${words[@]}"; do
+        case "$w" in -*|*[!a-z0-9@._+-]*) die "search: letters, digits and @._+- only" ;; esac
+        [ "${#w}" -le 64 ] || die "search: word too long"
+        re+=("$(printf '%s' "$w" | sed 's/[.+]/\\&/g')")
+    done
+    fresh_lists
+    if [ "${#words[@]}" = 1 ] && n="$(LC_ALL=C pacman -Sgq -- "${words[0]}" 2>/dev/null | grep -c .)" &&
+        [ "$n" -gt 0 ]; then
+        printf '%s\tgroup\t%s\t0\t\n' "${words[0]}" "$n"
+    fi
+    LC_ALL=C pacman -Ss -- "${re[@]}" 2>/dev/null | awk -v q="${words[0]}" '
+        /^[^ ]/ { split($1, a, "/"); repo = a[1]; name = a[2]; ver = $2
+                  inst = ($0 ~ /\[installed/) ? 1 : 0; next }
+        /^ / { d = $0; sub(/^ +/, "", d); gsub(/\t/, " ", d)
+               r = (name == q) ? 0 : (index(name, q) == 1) ? 1 : (index(name, q) > 0) ? 2 : 3
+               printf "%d\t%04d\t%s\t%s\t%s\t%d\t%s\n", r, length(name), name, repo, ver, inst, d }' |
+        sort -t "$(printf '\t')" -k1,1n -k2,2n -k3,3 | cut -f3- |
+        awk 'NR <= 40 { print } END { if (NR > 40) print "#more\t" NR - 40 }'
+    return 0  # pacman -Ss finding nothing is no error
+}
+
+install_bg() {
+    local pkgs total base dl now n done_n line ids=() own=() p missing=""
+    IN_BG=1
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do ids+=("$1"); shift; done
+    [ "${1:-}" = -- ] && shift
+    own=("$@")
+    pkgs="$(packages_for "${ids[@]}")" || exit 1
+    : > "$LOG"
+    put running 1 "$(L 'Ключи pacman и зеркало' 'pacman keys and mirror')"
+    if ! op13-pacman-init >> "$LOG" 2>&1; then
+        put error 0 "$(L 'Ключи или зеркало' 'Keys or mirror'): $(tail -n 1 "$LOG")"; return 1
+    fi
+    if [ "${#own[@]}" -gt 0 ]; then
+        put running 2 "$(L 'Проверяю дополнительные пакеты' 'Checking extra packages')"
+        for p in "${own[@]}"; do
+            case "$(check_one "$p" | cut -f2)" in missing) missing="$missing $p" ;; esac
+        done
+        [ -z "$missing" ] || { put error 0 "$(L 'Нет в репозиториях' 'Not in the repositories'):$missing"; return 1; }
+        pkgs="${pkgs:+$pkgs }${own[*]}"
+    fi
+    put running 3 "$(L 'Считаю, что скачать' 'Working out what to download')"
     extra="$(grep -v '^#' /usr/lib/op13/firstboot.pkgs 2>/dev/null | tr -s ' \n' ' ')"
     # shellcheck disable=SC2086
     total="$(pacman -Sup --needed --noconfirm --print-format '%s' $extra $pkgs 2>>"$LOG" | awk '{ s += $1 } END { print s + 0 }')"
@@ -223,7 +331,7 @@ install_bg() {
     n="$(pacman -Sup --needed --noconfirm --print-format '%n' $extra $pkgs 2>>"$LOG" | grep -c . || true)"
     [ "${n:-0}" -gt 0 ] || n=1
     [ "${total:-0}" -gt 0 ] || total=1
-    put running 5 "Скачиваю $n пакетов, $((total / 1048576)) МиБ"
+    put running 5 "$(L "Пакетов: $n, $((total / 1048576)) МиБ" "Packages: $n, $((total / 1048576)) MiB")"
     base="$(du -sb "$CACHE" 2>/dev/null | cut -f1)"
     # shellcheck disable=SC2086
     OP13_SKIP_INIT=1 OP13_EXTRA_PKGS="$pkgs" op13-firstboot --now >> "$LOG" 2>&1 &
@@ -234,16 +342,16 @@ install_bg() {
         done_n="$(grep -cE '^(\( *[0-9]+/[0-9]+\) )?(installing|upgrading|reinstalling|downgrading) ' "$LOG" || true)"
         if [ "${done_n:-0}" -gt 0 ]; then
             [ "$done_n" -le "$n" ] || n=$done_n
-            put running $((80 + done_n * 19 / n)) "Устанавливаю $done_n из $n"
+            put running $((80 + done_n * 19 / n)) "$(L "Устанавливаю $done_n из $n" "Installing $done_n of $n")"
         else
             now="$(du -sb "$CACHE" 2>/dev/null | cut -f1)"
             dl=$(( ${now:-0} - ${base:-0} )); [ "$dl" -ge 0 ] || dl=0
             [ "$dl" -le "$total" ] || dl=$total
-            put running $((5 + dl * 75 / total)) "Скачано $((dl / 1048576)) из $((total / 1048576)) МиБ"
+            put running $((5 + dl * 75 / total)) "$(L "Скачано $((dl / 1048576)) из $((total / 1048576)) МиБ" "Downloaded $((dl / 1048576)) of $((total / 1048576)) MiB")"
         fi
     done
     if wait "$fb"; then
-        put done 100 "Система работает в памяти, SSH запущен"
+        put done 100 "$(L 'Система работает в памяти, SSH запущен' 'The system runs in memory, SSH is on')"
     else
         line="$(grep -E 'error|failed|ошибка' "$LOG" | tail -n 1)"
         put error 0 "${line:-pacman stopped; log: op13-installer log}"
@@ -276,15 +384,19 @@ case "${1:-}" in
     scan) scan ;;
     join) shift; join "$@" ;;
     profiles) profiles ;;
+    check) shift; check "$@" ;;
+    search) shift; search "$@" ;;
     install)
         shift
         if [ -r "$ST" ] && [ "$(cut -f1 "$ST")" = running ]; then die "an install is running"; fi
-        packages_for "$@" > /dev/null || exit 1
-        put running 0 "Начинаю"
+        sets=(); while [ "$#" -gt 0 ] && [ "$1" != -- ]; do sets+=("$1"); shift; done
+        packages_for "${sets[@]}" > /dev/null || exit 1
+        [ "${1:-}" = -- ] && { shift; own_names "$@"; set -- "${sets[@]}" -- "$@"; } || set -- "${sets[@]}"
+        put running 0 "$(L 'Начинаю' 'Starting')"
         setsid bash "$0" --install-fg "$@" < /dev/null > /dev/null 2>&1 &
         echo "started; progress: op13-installer state" ;;
     --install-fg) shift; install_bg "$@" ;;
     password) password ;;
     log) cat "$LOG" 2>/dev/null ;;
-    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|install [ID...]|password|log" >&2; exit 2 ;;
+    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|password|log" >&2; exit 2 ;;
 esac
