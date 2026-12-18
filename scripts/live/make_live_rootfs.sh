@@ -61,7 +61,7 @@ case "$OP13_ROOT_TRIM" in 0|1) ;; *) die "OP13_ROOT_TRIM must be 0 or 1." ;; esa
 # lzma, no deflate, no squashfs; its /proc/config.gz, 2026-12-18), so the
 # gain comes from big clusters, tail packing, fragments and dedupe, which
 # 6.6 reads.
-EROFS_OPTS="${OP13_EROFS_OPTS:--zlz4hc,12 -C262144 -Eztailpacking,fragments,dedupe}"
+EROFS_OPTS="${OP13_EROFS_OPTS:--zlz4hc,12 -C65536 -Eztailpacking}"
 # Packages op13-firstboot adds at its first pacman -Syu on the phone (the
 # root is built from the tarball without network, so nothing is added here).
 FIRSTBOOT_PKGS="${OP13_FIRSTBOOT_PKGS:-networkmanager wpa_supplicant iw}"
@@ -371,6 +371,7 @@ NetworkManager (op13-firstboot --status). Wi-Fi: op13-wifi, op13-wifi NAME.
 Kernel log: /var/log/op13/kernel.log. Release: /etc/op13-release.
 With OP13_SMMU=hold: op13-camera-on.
 MOTD
+    echo "[*] packing the root: mkfs.erofs $EROFS_OPTS ($(du -sm "$root" | cut -f1) MiB, a few minutes)"
     # shellcheck disable=SC2086
     mkfs.erofs --quiet $EROFS_OPTS "$OUT" "$root"
 '

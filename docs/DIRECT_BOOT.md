@@ -127,7 +127,9 @@ everything): `/boot`, the Arch kernel's modules and firmware (the phone uses
 LineageOS's), man/info/doc, the pacman cache and non-English locales. pacman
 gets `IgnorePkg = linux-aarch64 linux-firmware` and `NoExtract` for the same
 paths, so an update does not bring them back. The image is erofs with
-`-zlz4hc,12 -C262144 -Eztailpacking,fragments,dedupe`: the stock LineageOS
+`-zlz4hc,12 -C65536 -Eztailpacking` (a couple of minutes on a PC;
+`-C262144 -Eztailpacking,fragments,dedupe` packs a bit smaller but runs on one
+core for 10 minutes and more, `OP13_EROFS_OPTS` takes either): the stock LineageOS
 kernel reads erofs lz4 only (no lzma, no deflate, no squashfs). If the phone
 refuses to mount it, `OP13_EROFS_OPTS="-zlz4hc"` is the plain fallback. The
 same file is meant for the installer later.
