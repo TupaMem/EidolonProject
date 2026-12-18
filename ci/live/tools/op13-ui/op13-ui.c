@@ -3460,9 +3460,8 @@ static void build_ui(void)
 
 // --------------------------------------------------- the panel's power ---
 //
-// Off: DPMS off on the connector and backlight 0; nothing is drawn while
-// off. Both are standard; which of them the OPLUS panel honours is checked
-// on the phone (if neither, the screen just stays black).
+// Off: backlight 0 and nothing drawn; the panel itself stays powered (see
+// display_power for why DPMS is off by default).
 
 static uint32_t dpms_prop;
 static char bl_saved[16][16];
@@ -3541,26 +3540,34 @@ static void set_backlight(int on)
     closedir(d);
 }
 
+// 2026-12-18 on the phone: after DPMS off and on, the AA569 command-mode
+// panel never answered again (wr_ptr timeout, "Panel detected error, no
+// data read", kickoff timed out) and the phone reset a few seconds later
+// during the display driver's register dump. So the panel now stays
+// powered: off is backlight 0 and no drawing. OP13_UI_DPMS=1 brings DPMS
+// back, for tests only.
+static int use_dpms = -1;
+
 static void display_power(int on)
 {
     screen_on = on;
     printf("op13-ui: screen %s (%d SSH clients)\n", on ? "on" : "off", ssh_clients);
     if (dump_mode)
         return;
+    if (use_dpms < 0) {
+        const char *e = getenv("OP13_UI_DPMS");
+        use_dpms = e && !strcmp(e, "1");
+    }
     if (on) {
-        set_dpms(0);
-        // the scan-out again, as before the panel went off
-        struct drm_mode_crtc set = {.crtc_id = drm.crtc, .fb_id = drm.fb[drm.cur], .count_connectors = 1,
-                                    .set_connectors_ptr = (uintptr_t)&drm.conn, .mode = drm.mode,
-                                    .mode_valid = 1};
-        if (drm.fd >= 0 && xioctl(DRM_IOCTL_MODE_SETCRTC, &set))
-            fprintf(stderr, "op13-ui: mode set after wake: %s\n", strerror(errno));
+        if (use_dpms)
+            set_dpms(0);
         set_backlight(1);
         full[0] = full[1] = 1;
         lv_obj_invalidate(lv_screen_active());
     } else {
         set_backlight(0);
-        set_dpms(3);
+        if (use_dpms)
+            set_dpms(3);
     }
 }
 
@@ -3568,8 +3575,8 @@ static void display_power(int on)
 //
 // As on Android: a short press of the power key turns the screen off and on,
 // a long one (half a second) opens the power menu, and the screen goes off
-// by itself after 15 s untouched. Touch does not wake it (the panel's touch
-// sleeps with it); the power key does.
+// by itself after 15 s untouched. Touch does not wake it (its events are
+// dropped while the screen is off); the power key does.
 
 #define IDLE_MS 15000
 #define LONG_MS 500

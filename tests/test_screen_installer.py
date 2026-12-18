@@ -327,6 +327,15 @@ class InstallerBackEndTests(unittest.TestCase):
             self.assertIn(want, c)
         self.assertIn("#define LV_USE_EVDEV 0", (UI / "lv_conf.h").read_text())
 
+    def test_ui_screen_off_keeps_the_panel_powered(self):
+        c = (ROOT / "ci/live/tools/op13-ui/op13-ui.c").read_text()
+        body = c[c.index("static void display_power(int on)\n{"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("OP13_UI_DPMS", body)
+        for line in body.splitlines():
+            if "set_dpms(" in line:
+                self.assertIn("if (use_dpms)", body[:body.index(line)].splitlines()[-1])
+
     def test_ui_buttons_and_power_menu(self) -> None:
         c = (UI / "op13-ui.c").read_text()
         for want in ("KEY_POWER", "KEY_VOLUMEUP", "EVIOCGBIT(EV_KEY", "#define IDLE_MS 15000",
