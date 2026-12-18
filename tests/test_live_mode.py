@@ -494,6 +494,42 @@ class DirectBootTests(unittest.TestCase):
         with self.assertRaises(patcher.PatchError):
             patcher.make_boot_v3(b"k", b"r", 0, b"x" * 1536)
 
+    def ramdisk_files(self, img: bytes) -> dict[str, bytes]:
+        ksize, rsize = struct.unpack_from("<2I", img, 8)
+        rstart = 4096 + ((ksize + 4095) & ~4095)
+        return read_newc(read_lz4_literal(img[rstart:rstart + rsize]))
+
+    def test_stage2_root_commit_and_coproc(self) -> None:
+        root = b"erofs root"
+        sha = hashlib.sha256(root).hexdigest()
+        img, _ = patcher.direct_image(direct_base(), self.stock(), sha, patcher.DEFAULT_ROOT_URL,
+                                      stage2=b"#!/bin/busybox sh\n# branch\n", root=root,
+                                      commit="648e0105f678-dirty", coproc=False)
+        files = self.ramdisk_files(img)
+        self.assertEqual(files["init"], b"#!/bin/busybox sh\n# branch\n")
+        self.assertEqual(files["op13/root.erofs"], root)
+        meta = files["op13/meta.env"]
+        self.assertIn(b"IMAGE_COMMIT=648e0105f678-dirty\n", meta)
+        self.assertIn(b"COPROC=0\n", meta)
+
+    def test_extras_refuse_bad_inputs(self) -> None:
+        with self.assertRaises(patcher.PatchError):
+            patcher.direct_image(direct_base(), self.stock(), SHA, patcher.DEFAULT_ROOT_URL, root=b"other")
+        with self.assertRaises(patcher.PatchError):
+            patcher.direct_image(direct_base(), self.stock(), SHA, patcher.DEFAULT_ROOT_URL, commit="x;y")
+        with self.assertRaises(patcher.PatchError):
+            patcher.direct_image(direct_base(), self.stock(), SHA, patcher.DEFAULT_ROOT_URL, stage2=b"#!/bin/sh\n")
+
+    def test_stage2_extras(self) -> None:
+        s2 = (LIVE / "stage2/init").read_text()
+        for want in ('COPROC) [ "$v" = 0 ] && COPROC=0', 'RESCUE_INPUT="gpio-keys"', "rescue_key_held",
+                     '[ -f /op13/root.erofs ] && EMBEDDED=1', "write_release /newroot/etc/op13-release",
+                     "/newroot/usr/lib/op13/inittab", "syslogd -n -O /newroot/var/log/messages"):
+            self.assertIn(want, s2)
+        # The rescue check comes before the root is fetched.
+        self.assertLess(s2.index("rescue_key_held; then"), s2.index('log "fetching $ROOT_URL"'))
+        subprocess.run(["bash", "-n", str(LIVE / "stage2/init")], check=True)
+
     def test_stage2_knows_the_direct_boot(self) -> None:
         s2 = (LIVE / "stage2/init").read_text()
         self.assertIn("has_flag op13.direct=1 && DIRECT=1", s2)

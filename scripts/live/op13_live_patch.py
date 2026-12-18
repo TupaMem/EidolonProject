@@ -292,9 +292,17 @@ def make_boot_v3(kernel: bytes, ramdisk: bytes, os_version: int, cmdline: bytes)
 def direct_image(base: bytes, stock_boot: bytes, root_sha256: str, root_url: str,
                  shell_only: bool = False, modules: bytes | None = None, probe: str | None = None,
                  usb_fail: str = "signal", kernel: bytes | None = None, init: str = "busybox",
-                 smmu: str = "early", efs: bool = False) -> tuple[bytes, str]:
+                 smmu: str = "early", efs: bool = False, stage2: bytes | None = None,
+                 root: bytes | None = None, commit: str | None = None,
+                 coproc: bool = True) -> tuple[bytes, str]:
     """A header v3 boot.img: the kernel of stock_boot (unchanged) or `kernel`,
-    and the ramdisk base + first-stage modules (optional) + meta.env."""
+    and the ramdisk base + first-stage modules (optional) + meta.env.
+
+    stage2: an init to use in place of the base's /init (the checkout's
+    ci/live/stage2/init, so a change there needs no new CI build). root: the
+    Arch root image itself, packed as /op13/root.erofs (no PC needed at
+    boot; it must match root_sha256). commit: the checkout's commit, for
+    /etc/op13-release. coproc=False: no op13-coproc at boot."""
     if base[:6] != CPIO_MAGIC or b"TRAILER!!!" not in base[-512:]:
         raise PatchError("the base is not an uncompressed newc cpio (op13-direct-base.cpio)")
     if not re.search(rb"070701[0-9A-Fa-f]{104}init\0", base):
@@ -308,6 +316,19 @@ def direct_image(base: bytes, stock_boot: bytes, root_sha256: str, root_url: str
         raise PatchError(f"--probe for a direct image must be one of {', '.join(DIRECT_PROBES)}")
     meta = make_meta(root_sha256, root_url, release, shell_only, probe, usb_fail, init, smmu, efs)
     meta += b"BOOT=direct\n"
+    if commit is not None:
+        if not re.fullmatch(r"[0-9a-f]{7,40}(-dirty)?", commit):
+            raise PatchError(f"--commit must be a git commit hash, not {commit!r}")
+        meta += f"IMAGE_COMMIT={commit}\n".encode()
+    if not coproc:
+        meta += b"COPROC=0\n"
+    if stage2 is not None and not stage2.startswith(b"#!/bin/busybox sh"):
+        raise PatchError("--stage2 does not look like ci/live/stage2/init (#!/bin/busybox sh)")
+    if root is not None:
+        if shell_only:
+            raise PatchError("--root makes no sense with --shell-only")
+        if hashlib.sha256(root).hexdigest() != root_sha256:
+            raise PatchError("--root does not match --root-sha256")
     # Later archives overwrite earlier files of the same name: the modules
     # replace any of the same name from the phone's vendor_boot. One lz4
     # legacy stream, as Android's own generic ramdisk: the phone's vendor
@@ -318,7 +339,12 @@ def direct_image(base: bytes, stock_boot: bytes, root_sha256: str, root_url: str
     cpio = base
     if modules is not None:
         cpio += gzip.decompress(modules) if modules[:2] == b"\x1f\x8b" else modules
-    cpio += newc([("op13", 0o040755, b""), ("op13/meta.env", 0o100644, meta)])
+    extra = [("op13", 0o040755, b""), ("op13/meta.env", 0o100644, meta)]
+    if stage2 is not None:
+        extra.append(("init", 0o100755, stage2))
+    if root is not None:
+        extra.append(("op13/root.erofs", 0o100644, root))
+    cpio += newc(extra)
     ramdisk = lz4_legacy(cpio)
     cmdline = (stock["cmdline"] + b" " + DIRECT_CMDLINE.encode()).strip()
     return make_boot_v3(kernel, ramdisk, stock["os_version"], cmdline), release
@@ -380,6 +406,10 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--probe", choices=DIRECT_PROBES,
                    help="init: restart once stage 2 runs; modules: once the first-stage modules are in")
     d.add_argument("--usb-fail", choices=USB_FAIL, default="signal")
+    d.add_argument("--stage2", type=Path, help="this stage 2 init in place of the base's /init")
+    d.add_argument("--root", type=Path, help="pack this root image into the boot image (no PC at boot)")
+    d.add_argument("--commit", help="git commit of the checkout, for /etc/op13-release")
+    d.add_argument("--no-coproc", action="store_true", help="do not start op13-coproc at boot")
     d.add_argument("-o", "--output", type=Path, required=True)
     args = ap.parse_args(argv)
     try:
@@ -404,7 +434,10 @@ def main(argv: list[str] | None = None) -> int:
                                         args.root_sha256, args.root_url, args.shell_only, modules,
                                         args.probe, args.usb_fail,
                                         args.kernel.read_bytes() if args.kernel else None,
-                                        args.init, args.smmu, args.efs)
+                                        args.init, args.smmu, args.efs,
+                                        args.stage2.read_bytes() if args.stage2 else None,
+                                        args.root.read_bytes() if args.root else None,
+                                        args.commit, not args.no_coproc)
             tmp = args.output.with_name(args.output.name + ".tmp")
             tmp.write_bytes(out)
             os.replace(tmp, args.output)

@@ -29,7 +29,9 @@ say() { echo "op13-coproc: $*"; echo "op13-coproc: $*" > /dev/kmsg 2>/dev/null; 
 
 up="$(cut -d. -f1 /proc/uptime)"
 say "uptime ${up}s"
-[ "$up" -lt 280 ] || say "past 280 s: the battery gauge has likely given up already (no battery until the next boot)"
+if [ "$up" -ge 280 ] && [ ! -d /sys/class/power_supply/battery ]; then
+    say "past 280 s with no battery supply: the gauge has likely given up (no battery until the next boot)"
+fi
 
 # 1. vendor_dlkm, once per boot.
 if [ ! -e "$RUN/vendor_dlkm.done" ] && command -v op13-load-dlkm >/dev/null; then

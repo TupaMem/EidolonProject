@@ -215,7 +215,9 @@ esac
 # The root is built again when make_live_rootfs.sh changes (its hash is in the name).
 RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-setup.sh" \
     "$REPO/scripts/arch/op13-coproc.sh" "$REPO/scripts/arch/op13-modem-start.sh" \
-    "$REPO/scripts/arch/op13-pacman-init.sh" | sha256sum | cut -c1-8)"
+    "$REPO/scripts/arch/op13-pacman-init.sh" "$REPO/scripts/arch/op13-firstboot.sh" \
+    "$REPO/scripts/arch/op13-logs.sh" "$REPO/scripts/arch/op13-klog.sh" \
+    "$REPO/scripts/arch/op13-doctor.sh" | sha256sum | cut -c1-8)"
 # qrtr, pd-mapper, rmtfs, tqftpserv: built by the same live-lineage run.
 QCOM_TOOLS=""; QTAG=""
 if [ -f "$LIVE/op13-qcom-tools.tar.gz" ]; then
@@ -267,6 +269,18 @@ case "${OP13_EFS:-0}" in
     0) ;;
     *) die "OP13_EFS must be 0 or 1." ;;
 esac
+# OP13_COPROC=0 (direct boot): op13-coproc does not start at boot, so the
+# DSPs can be started by hand one at a time.
+COPROC_MODE="${OP13_COPROC:-1}"
+case "$COPROC_MODE" in 0|1) ;; *) die "OP13_COPROC must be 0 or 1." ;; esac
+# OP13_ROOT_IN_IMAGE=1 (direct boot): the root goes into the boot image
+# itself, so the phone needs no PC to start. It has to fit the bootloader's
+# download buffer (fastboot getvar max-download-size), checked before the boot.
+ROOT_IN_IMAGE="${OP13_ROOT_IN_IMAGE:-0}"
+case "$ROOT_IN_IMAGE" in 0|1) ;; *) die "OP13_ROOT_IN_IMAGE must be 0 or 1." ;; esac
+if [ "${OP13_BOOT:-kexec}" = kexec ] && { [ "$COPROC_MODE" = 0 ] || [ "$ROOT_IN_IMAGE" = 1 ]; }; then
+    die "OP13_COPROC=0 and OP13_ROOT_IN_IMAGE=1 need OP13_BOOT=direct."
+fi
 # OP13_BOOT=direct: no stage 1 and no kexec. A header v3 image that the
 # bootloader starts with the phone's own vendor_boot ramdisk and ours on top
 # (docs/LIVE_MODE.md, "Direct boot"; untested until a phone has run it).
@@ -281,9 +295,19 @@ case "$BOOT_MODE" in
         [ -f "$LIVE/op13-direct-base.cpio" ] || die "build $RUN_ID has no op13-direct-base.cpio; use a newer live build or OP13_BOOT=kexec."
         DIRECT_KERNEL=()
         [ "${KERNEL_ARGS[0]}" = --kernel ] && DIRECT_KERNEL=("${KERNEL_ARGS[@]}")
+        # This checkout's stage 2 replaces the build's (a change there needs
+        # no new CI build); the commit goes into /etc/op13-release.
+        DIRECT_EXTRA=(--stage2 "$REPO/ci/live/stage2/init")
+        commit="$(git -C "$REPO" rev-parse --short=12 HEAD 2>/dev/null || true)"
+        if [ -n "$commit" ]; then
+            git -C "$REPO" diff --quiet HEAD 2>/dev/null || commit="$commit-dirty"
+            DIRECT_EXTRA+=(--commit "$commit")
+        fi
+        [ "$COPROC_MODE" = 0 ] && DIRECT_EXTRA+=(--no-coproc)
+        [ "$ROOT_IN_IMAGE" = 1 ] && DIRECT_EXTRA+=(--root "$ROOT")
         python3 "$REPO/scripts/live/op13_live_patch.py" direct --base "$LIVE/op13-direct-base.cpio" \
             --stock-boot "$STOCK/images/boot.img" "${DIRECT_KERNEL[@]}" --first-stage-modules "$MODS/vendor_boot" \
-            --init "$INIT" --smmu "$SMMU_MODE" "${EFS_ARGS[@]}" \
+            --init "$INIT" --smmu "$SMMU_MODE" "${EFS_ARGS[@]}" "${DIRECT_EXTRA[@]}" \
             --root-sha256 "$ROOT_SHA" --root-url "http://$PC_ADDR:$PORT/op13-live-root.erofs" -o "$IMG"
         ;;
     *) die "OP13_BOOT must be kexec or direct." ;;
@@ -377,6 +401,14 @@ elif ! fastboot devices 2>/dev/null | grep -q fastboot; then
     done
 fi
 if [ "$SKIP_BOOT" = 0 ]; then
+    if [ "$ROOT_IN_IMAGE" = 1 ]; then
+        max="$(fastboot getvar max-download-size 2>&1 | sed -n 's/^max-download-size: *//p' | head -n 1)"
+        case "$max" in 0x*) max=$((max)) ;; esac
+        size="$(stat -c %s "$IMG")"
+        say "boot image $((size / 1048576)) MiB, bootloader buffer ${max:-unknown} bytes"
+        case "$max" in ''|*[!0-9]*) die "could not read max-download-size; run without OP13_ROOT_IN_IMAGE=1" ;; esac
+        [ "$size" -le "$max" ] || die "the image with the root packed in ($size bytes) is larger than the bootloader takes ($max); run without OP13_ROOT_IN_IMAGE=1"
+    fi
     say "fastboot boot (booted from RAM, never flashed)"
     fastboot boot "$IMG"
 fi
@@ -469,10 +501,41 @@ share_internet() {
         { say "the PC side is ready, but the phone's route was not set"; return 0; }
     # pacman on the phone: DNS, a mirror that resolves, keyring, package lists.
     # shellcheck disable=SC2086
-    ssh $SSH_OPTS "root@$PHONE_ADDR" 'if command -v op13-pacman-init >/dev/null; then op13-pacman-init; else echo "[*] this image has no op13-pacman-init"; fi' ||
-        say "op13-pacman-init failed on the phone; run it there by hand to see why"
+    # op13-firstboot does it by itself once the route is there; --now runs
+    # it in this window. Older roots: op13-pacman-init.
+    ssh $SSH_OPTS "root@$PHONE_ADDR" 'if command -v op13-firstboot >/dev/null; then op13-firstboot --now; elif command -v op13-pacman-init >/dev/null; then op13-pacman-init; else echo "[*] this image has no op13-pacman-init"; fi' ||
+        say "pacman setup failed on the phone; op13-firstboot --status there shows why"
+}
+# Logs from the phone (op13-logs) to $WORK/logs: every 5 minutes while it
+# runs and once more at the end, so a restart of the phone loses at most
+# the last few minutes. Only the newest pull and the last good one are kept.
+LOGS="$WORK/logs"
+PULLER=""
+pull_logs() {
+    command -v ssh >/dev/null || return 0
+    mkdir -p "$LOGS"
+    # shellcheck disable=SC2086
+    if timeout 60 ssh $SSH_OPTS -o ConnectTimeout=5 "root@$PHONE_ADDR" \
+            'command -v op13-logs >/dev/null && op13-logs -' > "$LOGS/.pull.tar.gz" 2>/dev/null &&
+            [ -s "$LOGS/.pull.tar.gz" ]; then
+        mv -f "$LOGS/latest.tar.gz" "$LOGS/previous.tar.gz" 2>/dev/null || true
+        mv -f "$LOGS/.pull.tar.gz" "$LOGS/latest.tar.gz"
+        return 0
+    fi
+    rm -f "$LOGS/.pull.tar.gz"; return 1
+}
+start_log_puller() {
+    ( while sleep 300; do pull_logs || true; done ) &
+    PULLER=$!
 }
 cleanup() {
+    [ -z "$PULLER" ] || kill "$PULLER" 2>/dev/null || true
+    if pull_logs; then
+        stamp_="$(date +%Y%m%d-%H%M%S)"
+        cp -f "$LOGS/latest.tar.gz" "$LOGS/op13-logs-$stamp_.tar.gz" && say "phone logs: $LOGS/op13-logs-$stamp_.tar.gz"
+    elif [ -f "$LOGS/latest.tar.gz" ]; then
+        say "the phone did not answer; its last logs are in $LOGS/latest.tar.gz"
+    fi
     pkill -P "$SERVE" 2>/dev/null || true; kill "$SERVE" 2>/dev/null || true
     # shellcheck disable=SC2086
     [ -z "$UFW_RULE" ] || sudo ufw delete $UFW_RULE >/dev/null 2>&1 || true
@@ -517,6 +580,7 @@ keep_addr() {
     sudo ip addr add "$PC_ADDR/24" dev "$iface" && sudo ip link set "$iface" up
 }
 cstart="$(date +%s)"; said=0
+[ "$COPROC_MODE" = 0 ] && { say "OP13_COPROC=0: DSPs not started; op13-coproc by hand when ready"; cstart=0; }
 while [ $(( $(date +%s) - cstart )) -lt 240 ]; do
     keep_addr
     # shellcheck disable=SC2086
@@ -531,5 +595,6 @@ keep_addr
 ssh $SSH_OPTS -o ConnectTimeout=5 "root@$PHONE_ADDR" 'dmesg | grep -o "op13-coproc: .*" | tail -n 12' 2>/dev/null || true
 say "another window: bash scripts/live/op13-ssh.sh (plain ssh warns that the host key changed)"
 share_internet
+start_log_puller
 # shellcheck disable=SC2086
 ssh $SSH_OPTS "root@$PHONE_ADDR"

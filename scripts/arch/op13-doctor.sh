@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# op13-doctor: what came up on this boot, one line per part.
+#
+#   op13-doctor         ok / -- (not up) / !! (failed) per part
+#   op13-doctor --env   the same as KEY=VALUE lines, for scripts and for the
+#                       later hwprobe (docs/UNIVERSAL_LAYER.md)
+#
+# Reads only /sys, /proc and /run; changes nothing. The checks are generic;
+# what to look for on this phone is in the profile lines below.
+set -Euo pipefail
+
+# profile: OnePlus 13 (dodge, sm8750). Remote processors started at boot
+# (op13-coproc), the touch controller's input name, the battery supply, the
+# GPU node, the Wi-Fi interface, the USB gadget made by stage 2.
+REMOTEPROCS="${OP13_DOCTOR_RPROCS:-adsp cdsp soccp}"
+TOUCH_NAME="${OP13_DOCTOR_TOUCH:-touchpanel}"
+BATTERY="${OP13_DOCTOR_BATTERY:-battery}"
+GPU_NODE="${OP13_DOCTOR_GPU:-/dev/kgsl-3d0}"
+WIFI_IF="${OP13_DOCTOR_WIFI:-wlan0}"
+GADGET="${OP13_DOCTOR_GADGET:-/sys/kernel/config/usb_gadget/op13}"
+
+ENV=0
+[ "${1:-}" = --env ] && ENV=1
+row() { # key state detail
+    if [ "$ENV" = 1 ]; then printf '%s=%s\n' "$1" "$2"
+    else
+        case "$2" in ok) m="ok" ;; fail) m="!!" ;; *) m="--" ;; esac
+        printf '%s %-10s %s\n' "$m" "$1" "$3"
+    fi
+}
+rd() { cat "$1" 2>/dev/null | head -n 1; }
+
+rel="$(sed -n 's/^OP13_BUILD=//p' /etc/op13-release 2>/dev/null)"
+row release "$([ -n "$rel" ] && echo ok || echo none)" "${rel:-no /etc/op13-release} $(uname -r)"
+row init ok "PID 1 is $(rd /proc/1/comm), up $(cut -d. -f1 /proc/uptime) s"
+
+udc="$(rd "$GADGET/UDC")"
+row usb "$([ -n "$udc" ] && echo ok || echo none)" "${udc:-no USB gadget bound}"
+if ip -4 route show default 2>/dev/null | grep -q .; then
+    if getent hosts archlinux.org >/dev/null 2>&1; then row net ok "default route and DNS"
+    else row net fail "default route, but no DNS"; fi
+else row net none "no default route (the PC shares its internet on request)"; fi
+
+for want in $REMOTEPROCS; do
+    st=""; nm=""
+    for r in /sys/class/remoteproc/remoteproc*; do
+        n="$(rd "$r/name")"
+        case "$n" in *"$want"*) nm="$n"; st="$(rd "$r/state")"; break ;; esac
+    done
+    case "$st" in
+        running) row "$want" ok "$nm running" ;;
+        "") row "$want" none "no remote processor named $want" ;;
+        crashed) row "$want" fail "$nm crashed" ;;
+        *) row "$want" none "$nm $st" ;;
+    esac
+done
+for r in /sys/class/remoteproc/remoteproc*; do
+    n="$(rd "$r/name")"; case "$n" in *modem*|*mpss*) row modem "$([ "$(rd "$r/state")" = running ] && echo ok || echo none)" "$n $(rd "$r/state") (started by hand: op13-modem-start)"; break ;; esac
+done
+
+ps_="/sys/class/power_supply/$BATTERY"
+if [ -d "$ps_" ]; then row battery ok "$(rd "$ps_/capacity")% $(rd "$ps_/status")"
+else row battery none "no $BATTERY supply (needs the ADSP before ~300 s)"; fi
+
+conn=""
+for c in /sys/class/drm/card*-*; do
+    [ "$(rd "$c/status")" = connected ] && conn="$conn ${c##*/}"
+done
+row display "$([ -n "$conn" ] && echo ok || echo none)" "${conn:- no connected panel}"
+tp=""
+for i in /sys/class/input/event*; do
+    [ "$(rd "$i/device/name")" = "$TOUCH_NAME" ] && tp="/dev/input/${i##*/}"
+done
+row touch "$([ -n "$tp" ] && echo ok || echo none)" "${tp:-no $TOUCH_NAME input}"
+row gpu "$([ -e "$GPU_NODE" ] && echo ok || echo none)" "$GPU_NODE"
+row wifi "$([ -d "/sys/class/net/$WIFI_IF" ] && echo ok || echo none)" "$WIFI_IF"
+
+hot=""; hv=0
+for z in /sys/class/thermal/thermal_zone*; do
+    t="$(rd "$z/temp")"; case "$t" in ''|*[!0-9-]*) continue ;; esac
+    [ "$t" -gt "$hv" ] && { hv="$t"; hot="$(rd "$z/type")"; }
+done
+row thermal "$([ "$hv" -lt 70000 ] && echo ok || echo fail)" "hottest $hot $((hv / 1000)) C"
+
+[ -r /sys/kernel/debug/devices_deferred ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+nd="$(grep -c . /sys/kernel/debug/devices_deferred 2>/dev/null || echo "?")"
+row deferred "$([ "$nd" = 0 ] && echo ok || echo none)" "$nd devices still waiting for a driver"
+nf="$(grep -c '^failed' /run/op13-live/op13-modules.err 2>/dev/null || echo 0)"
+row modules "$([ "$nf" = 0 ] && echo ok || echo fail)" "$nf modules failed at boot (/run/op13-live/op13-modules.err)"
+if [ -e /var/lib/op13/firstboot.done ]; then row firstboot ok "pacman ready since $(rd /var/lib/op13/firstboot.done)"
+else row firstboot none "pacman not set up yet (waits for internet; op13-firstboot --status)"; fi

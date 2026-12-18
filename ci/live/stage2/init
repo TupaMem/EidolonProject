@@ -81,7 +81,11 @@ echo "DRM: \$(ls /sys/class/drm | tr '\n' ' ')"
 for b in /sys/class/backlight/*; do
     [ -r "\$b/brightness" ] && echo "backlight \${b##*/}: \$(cat "\$b/brightness") of \$(cat "\$b/max_brightness")"
 done
-echo "the panel stays on (black) for touch: op13-screen; colour bars: op13-drm-test once it is stopped"
+if [ "\$(cat /proc/1/comm)" = systemd ]; then
+    echo "the panel stays on (black) for touch: op13-screen.service; colour bars: systemctl stop op13-screen, then op13-drm-test"
+else
+    echo "the panel stays on (black) for touch: op13-drm-test hold; colour bars: pkill -f 'op13-drm-test hold', then op13-drm-test (op13-drm-test hold & brings the black frame back)"
+fi
 DISPEOF
     chmod 0755 "$1"
 }
@@ -179,6 +183,12 @@ SMMU=early
 # EFS=1 (OP13_EFS=1 on the PC): the UFS driver goes into the Arch root for
 # op13-modem-start, which loads it by hand, read-only. It never loads at boot.
 EFS=0
+# COPROC=0 (OP13_COPROC=0 on the PC): op13-coproc is not started at boot, so
+# the DSPs can be started by hand one at a time (kernel #4 reset the phone
+# there, 2026-12-17).
+COPROC=1
+# IMAGE_COMMIT: the PC checkout the image was made from (for /etc/op13-release).
+IMAGE_COMMIT=""
 if [ -r /op13/meta.env ]; then
     while IFS='=' read -r k v; do
         case "$k" in
@@ -190,6 +200,8 @@ if [ -r /op13/meta.env ]; then
             INIT) case "$v" in systemd) INIT=systemd ;; esac ;;
             SMMU) case "$v" in hold) SMMU=hold ;; esac ;;
             EFS) [ "$v" = 1 ] && EFS=1 ;;
+            COPROC) [ "$v" = 0 ] && COPROC=0 ;;
+            IMAGE_COMMIT) case "$v" in *[!0-9a-z-]*|'') ;; *) IMAGE_COMMIT="$(echo "$v" | cut -c1-48)" ;; esac ;;
         esac
     done < /op13/meta.env
 fi
@@ -486,6 +498,22 @@ copy_efs_modules() {
 # as with the busybox shell), no coldplug (systemd-udev-trigger masked: the
 # vendor modules and the camera block stay manual steps) and the storage
 # modules refused to modprobe and udev alike.
+# /etc/op13-release: this boot's image and kernel, then where the root came
+# from (its release.build).
+write_release() {
+    {
+        echo "OP13_BUILD=${BUILD_ID:-unknown}"
+        echo "OP13_TAG=$LIVE_TAG"
+        echo "OP13_BOOT=$([ "$DIRECT" = 1 ] && echo direct || echo kexec)"
+        echo "OP13_IMAGE_COMMIT=${IMAGE_COMMIT:-unknown}"
+        echo "OP13_KERNEL=$(uname -r)"
+        echo "OP13_INIT=$INIT"
+        echo "OP13_ROOT_SHA256=$ROOT_SHA256"
+        echo "OP13_ROOT_SOURCE=$([ "${EMBEDDED:-0}" = 1 ] && echo image || echo usb)"
+        cat /newroot/usr/lib/op13/release.build 2>/dev/null
+    } > "$1"
+}
+
 prepare_systemd() {
     u=/newroot/etc/systemd/system
     mkdir -p "$u/multi-user.target.wants" "$u/getty.target.wants" \
@@ -553,7 +581,7 @@ UNIT
     ln -sf ../op13-screen.service "$u/multi-user.target.wants/op13-screen.service"
     # The DSPs as early as possible (the battery gauge gives up ~300 s after
     # boot): vendor_dlkm, PD mapper, ADSP/CDSP/SoCCP, GPU. Never the modem.
-    if [ -x /newroot/usr/local/bin/op13-coproc ]; then
+    if [ -x /newroot/usr/local/bin/op13-coproc ] && [ "$COPROC" = 1 ]; then
         cat > "$u/op13-coproc.service" <<'UNIT'
 [Unit]
 Description=DSPs, PD mapper and GPU, early (op13 live boot; never the modem)
@@ -690,6 +718,40 @@ cat /run/op13-modules.err.recovery >> /run/op13-modules.err
 guard_block_devices || stop_here "a block device appeared after the first-stage modules"
 
 [ "$PROBE" = modules ] && probe_restart "first-stage modules loaded"
+
+# --- Rescue: a key held at boot ------------------------------------------------
+# profile: input device name and key code to hold for the rescue shell
+# (gpio-keys, KEY_VOLUMEDOWN = 114 on the OnePlus 13). gpio-keys reports the
+# keys' state when its event node is first opened, so a held key shows up as
+# one press event. With it held, USB comes up as usual but the Arch root is
+# not mounted: a root shell on the USB serial port only.
+RESCUE_INPUT="gpio-keys"
+RESCUE_CODE=114
+rescue_key_held() {
+    code="$(printf '%02x 00' "$RESCUE_CODE")"
+    i=0
+    while [ $i -lt 3 ]; do
+        for e in /sys/class/input/event*; do
+            [ "$(cat "$e/device/name" 2>/dev/null)" = "$RESCUE_INPUT" ] || continue
+            [ -c "/dev/input/${e##*/}" ] || mknod "/dev/input/${e##*/}" c \
+                "$(cut -d: -f1 "$e/dev")" "$(cut -d: -f2 "$e/dev")" 2>/dev/null
+            # struct input_event on arm64: 16 bytes of time, then type,
+            # code (u16) and value (s32): EV_KEY (1), the code, value 1.
+            timeout 1 dd if="/dev/input/${e##*/}" bs=24 count=8 2>/dev/null | od -An -v -tx1 |
+                tr -s ' \n' ' ' | grep -q "01 00 $code 01 00 00 00" && return 0
+            return 1
+        done
+        sleep 1; i=$((i + 1))
+    done
+    log "rescue: no $RESCUE_INPUT input device; no rescue key check"
+    return 1
+}
+mkdir -p /dev/input
+if ! has_flag op13.qemu && rescue_key_held; then
+    log "rescue: key $RESCUE_CODE held at boot"
+    stop_here "rescue key held: USB serial shell only, no Arch root"
+    RESCUE=1
+fi
 
 is_bound() {
     for d in /sys/bus/platform/devices/$1; do
@@ -948,14 +1010,25 @@ fi
 has_flag op13.shell && stop_here "op13.shell on the command line"
 [ "$SHELL_ONLY" = 1 ] && stop_here "built with --shell-only"
 [ -n "$ROOT_SHA256" ] || stop_here "no root image checksum was packed"
-[ -n "$IFACE" ] || stop_here "no USB network"
+# A root packed into the boot image itself (OP13_ROOT_IN_IMAGE=1) needs no PC.
+EMBEDDED=0
+[ -f /op13/root.erofs ] && EMBEDDED=1
+[ -n "$IFACE" ] || [ "$EMBEDDED" = 1 ] || stop_here "no USB network"
 
 if [ "$STAY" = 0 ]; then
     mkdir -p /ram
     mount -t tmpfs -o mode=0755,size=85% tmpfs /ram
     mkdir -p /ram/lower /ram/rw/upper /ram/rw/work /newroot
-    log "fetching $ROOT_URL"
     i=0; got=""
+    if [ "$EMBEDDED" = 1 ]; then
+        log "root packed in the boot image; checking it"
+        mv /op13/root.erofs /ram/root.erofs
+        got="$(sha256sum /ram/root.erofs | cut -d' ' -f1)"
+        [ "$got" = "$ROOT_SHA256" ] || log "packed root: checksum mismatch ($got)"
+        i=150
+    else
+        log "fetching $ROOT_URL"
+    fi
     while [ $i -lt 150 ]; do
         if wget -q -O /ram/root.erofs "$ROOT_URL" 2>/dev/null; then
             got="$(sha256sum /ram/root.erofs | cut -d' ' -f1)"
@@ -1014,6 +1087,7 @@ if [ "$STAY" = 0 ]; then
     # So that the logs can be read over SSH (the Arch root has its own /run).
     mkdir -p /newroot/run/op13-live
     cp /run/op13-*.log /run/op13-*.err* /run/op13-live.id /newroot/run/op13-live/ 2>/dev/null
+    write_release /newroot/etc/op13-release
     guard_block_devices || stop_here "a block device appeared after the vendor modules"
 fi
 
@@ -1041,8 +1115,22 @@ fi
             echo "::once:/bin/busybox chroot /newroot /usr/lib/op13-live/governor"
         [ -x /newroot/usr/local/bin/op13-display-on ] &&
             echo "::once:/bin/busybox chroot /newroot /bin/sh -c \"/usr/local/bin/op13-display-on; exec /usr/local/bin/op13-drm-test hold\""
-        [ -x /newroot/usr/local/bin/op13-coproc ] &&
+        [ -x /newroot/usr/local/bin/op13-coproc ] && [ "$COPROC" = 1 ] &&
             echo "::once:/bin/busybox chroot /newroot /usr/local/bin/op13-coproc"
+        # The root's own boot list (/usr/lib/op13/inittab): "once" or
+        # "respawn", then a command under /usr, run inside the root.
+        if [ -r /newroot/usr/lib/op13/inittab ]; then
+            while read -r kind cmd; do
+                case "$kind" in once|respawn) ;; *) continue ;; esac
+                case "$cmd" in /usr/*) ;; *) continue ;; esac
+                case "$cmd" in *[!A-Za-z0-9/._\ -]*) continue ;; esac
+                echo "::$kind:/bin/busybox chroot /newroot $cmd"
+            done < /newroot/usr/lib/op13/inittab
+        fi
+        # syslog for the root's programs (logger, sshd): /dev/log is in the
+        # /dev the root shares; the file is in its RAM /var/log.
+        [ -d /newroot/var/log ] &&
+            echo "::respawn:/bin/busybox syslogd -n -O /newroot/var/log/messages -s 2048 -b 1"
     fi
     echo "::shutdown:/bin/sync"
 } > /etc/inittab

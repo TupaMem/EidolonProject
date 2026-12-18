@@ -88,14 +88,71 @@ Agreed with Isaac on 2026-12-18:
 3. Device facts stay in one place per profile (`docs/UNIVERSAL_LAYER.md`):
    the direct path changes how the kernel is started, not the profiles.
 
+## The micro system in the image (branch direct-boot, not yet tried on the phone)
+
+Isaac's condition for merging into main (2026-12-18): the image must boot a
+small but complete Arch with pacman, its first setup and its own logs.
+
+| Part | Where | What it does |
+|---|---|---|
+| First setup | `op13-firstboot` (busybox inittab `once`, systemd unit) | offline part at once (`op13-pacman-init --offline`: keyring, pacman without sandbox), then waits for a default route and runs DNS, mirror, `pacman -Syy` and the keyring update; marker `/var/lib/op13/firstboot.done`, log `/var/log/op13/firstboot.log`; `op13-firstboot --status`, `--now` |
+| Kernel log | `op13-klog` (respawn) | `dmesg -w` without known noise into `/var/log/op13/kernel.log`, rotated at 16 MiB |
+| System log | busybox `syslogd` (busybox init) / journald in RAM, 64 MiB (systemd) | `/var/log/messages` |
+| Log bundle | `op13-logs` | tar.gz of `/var/log`, `/run/op13-live`, dmesg, journal, `op13-doctor`, mounts, memory, processes, network; `op13-logs -` writes to stdout |
+| Logs on the PC | `op13-live-arch.sh` | pulls `op13-logs -` every 5 minutes after internet sharing and once at exit into `op13-live-work/logs/` (`latest.tar.gz`, the one before is kept) |
+| Health check | `op13-doctor` (`--env` for KEY=VALUE) | release, init, USB, network, DSPs, modem, battery, display, touch, GPU, Wi-Fi, temperature, deferred probes, module failures, first setup; device facts at the top under `# profile:` (groundwork for hwprobe) |
+| Release | `/etc/op13-release` | build, tag, boot path, image commit, running kernel, init, root sha256 and source, plus what the root build recorded (`/usr/lib/op13/release.build`: commit, branch, date, Arch tarball, LineageOS kernel) |
+| Rescue | stage 2 | Volume-down held when stage 2 starts → USB serial shell only, no Arch root; skipped under QEMU |
+| SSH key | `op13-live-arch.sh` | the PC key is baked into the root (as before) |
+
+### Smaller root
+
+`make_live_rootfs.sh` trims the root by default (`OP13_ROOT_TRIM=0` keeps
+everything): `/boot`, the Arch kernel's modules and firmware (the phone uses
+LineageOS's), man/info/doc, the pacman cache and non-English locales. pacman
+gets `IgnorePkg = linux-aarch64 linux-firmware` and `NoExtract` for the same
+paths, so an update does not bring them back. The image is erofs with
+`-zlz4hc,12 -C262144 -Eztailpacking,fragments,dedupe`: the stock LineageOS
+kernel reads erofs lz4 only (no lzma, no deflate, no squashfs). If the phone
+refuses to mount it, `OP13_EROFS_OPTS="-zlz4hc"` is the plain fallback. The
+same file is meant for the installer later.
+
+### New switches of `op13-live-arch.sh` (both need `OP13_BOOT=direct`)
+
+- `OP13_ROOT_IN_IMAGE=1`: the root goes inside the boot image, no USB
+  download after boot. The script first compares the image size with
+  `fastboot getvar max-download-size` and stops if it does not fit or the
+  value is unknown.
+- `OP13_COPROC=0`: op13-coproc is not started at boot (to start the DSPs by
+  hand one at a time, for example while the PC runs
+  `ssh root@172.16.42.1 dmesg -w`).
+
+## Kernel: what one final rebuild would fix
+
+The stock kernel works; a single rebuild of LineageOS's kernel is acceptable
+later (Isaac, 2026-12-18). Kernel #4 had FHANDLE, DEVTMPFS, Landlock and the
+SM8750 PD mapper but was built from 6.6.144 while the phone runs
+6.6.164 (`2d6daf0b0524`). A final rebuild should:
+
+- start from the running commit `2d6daf0b0524`, so the flashed vendor_boot
+  and vendor_dlkm modules match;
+- keep `ci/linux/op13-linux.config` (systemd needs FHANDLE, DEVTMPFS,
+  AUTOFS, namespaces; pacman's sandbox needs Landlock);
+- add `EROFS_FS_ZIP_LZMA` (and `EROFS_FS_ZIP_DEFLATE`) for a smaller root.
+
+Image #40 crashed on kernel #4 when the DSPs started (2026-12-17), cause
+unknown. To find it: boot with `OP13_COPROC=0` and start ADSP, CDSP and
+SoCCP one at a time while the PC follows dmesg.
+
 ## Open questions
 
 - **Size of `fastboot boot`.** Today the root (about 1.2 GiB) comes over USB
   from the PC after boot. Carrying it inside the boot image would need it
   to fit the bootloader's buffer: check with
-  `fastboot getvar max-download-size`. If it does not fit, the options are a
-  trimmed root as squashfs with zstd, or keeping the root over USB in live
-  mode and on storage once installed.
+  `fastboot getvar max-download-size` (`OP13_ROOT_IN_IMAGE=1` does this
+  check). If it does not fit, the root stays on USB in live mode and on
+  storage once installed. squashfs is not an option: the stock kernel has
+  no squashfs.
 - Whether the phone's flashed `vendor_boot` modules or carried ones are the
   better default (they fit only the same LineageOS build; stage 2 logs a
   vermagic mismatch).

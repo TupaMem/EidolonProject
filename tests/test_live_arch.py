@@ -296,6 +296,47 @@ class FirmwareSourceTests(unittest.TestCase):
         self.assertIn('STOCK="$WORK/lineage-${LINEAGE_FILE%.zip}-mo"', arch)
 
 
+
+class MicroSystemTests(unittest.TestCase):
+    """First setup, logs, the health check and the trimmed root, both inits."""
+
+    def test_scripts_parse(self) -> None:
+        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-pacman-init", "op13-coproc"):
+            subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
+
+    def test_pacman_init_offline_part_first(self) -> None:
+        s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        self.assertLess(s.index("# 3. Keyring."), s.index("# 1. DNS."))
+        self.assertLess(s.index('[ "$OFFLINE" = 0 ] ||'), s.index("# 1. DNS."))
+        self.assertIn("exec flock -w 900 /run/lock/op13-pacman-init", s)
+        fb = (ROOT / "scripts/arch/op13-firstboot.sh").read_text()
+        self.assertIn("op13-pacman-init --offline", fb)
+        self.assertIn('DONE="$STATE/firstboot.done"', fb)
+
+    def test_doctor_runs_on_this_machine(self) -> None:
+        r = subprocess.run(["bash", str(ROOT / "scripts/arch/op13-doctor.sh"), "--env"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        keys = [line.split("=")[0] for line in r.stdout.splitlines()]
+        for k in ("release", "init", "usb", "net", "adsp", "battery", "display", "firstboot"):
+            self.assertIn(k, keys)
+
+    def test_root_carries_them(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        for want in ('"respawn /usr/local/bin/op13-klog" "once /usr/local/bin/op13-firstboot"',
+                     "op13-firstboot.service", "op13-klog.service", "Storage=volatile",
+                     "usr/lib/op13/release.build", "IgnorePkg = linux-aarch64 linux-firmware",
+                     "-zlz4hc,12 -C262144 -Eztailpacking,fragments,dedupe"):
+            self.assertIn(want, s)
+        arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        rs = arch[arch.index("RS_SHA="):arch.index("QCOM_TOOLS=")]
+        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor"):
+            self.assertIn(f"scripts/arch/{n}.sh", rs)
+        for want in ('--stage2 "$REPO/ci/live/stage2/init"', "op13-firstboot --now", "op13-logs -",
+                     "max-download-size", "--no-coproc", '--root "$ROOT"'):
+            self.assertIn(want, arch)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -454,7 +495,7 @@ class SystemdHandOverTests(unittest.TestCase):
             for n in ("ufs_qcom.ko", "msm_drm.ko", "sdhci-msm.ko"):
                 (mods / n).write_bytes(b"")
             body = init[a:b].replace("/newroot", str(nr)).replace("find /lib/modules", f"find {lib}")
-            script = 'is_blocked() { case "$1" in *ufs*|*rpmb*|*sdhci*|*mmc*) return 0;; esac; return 1; }\nEFS=1\n'
+            script = 'is_blocked() { case "$1" in *ufs*|*rpmb*|*sdhci*|*mmc*) return 0;; esac; return 1; }\nEFS=1\nCOPROC=1\n'
             (nr / "usr/local/bin").mkdir(parents=True)
             coproc = nr / "usr/local/bin/op13-coproc"
             coproc.write_text("#!/bin/sh\n"); coproc.chmod(0o755)

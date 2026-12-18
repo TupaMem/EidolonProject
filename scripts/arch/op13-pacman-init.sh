@@ -13,14 +13,50 @@
 #   4. Sandbox: DisableSandbox in pacman.conf when the kernel has no Landlock
 #      (pacman 7 cannot download otherwise).
 #   5. pacman -Syy, then a fresh archlinuxarm-keyring.
+# 3 and 4 run first, since they need no network.
+#
+#   op13-pacman-init            all five
+#   op13-pacman-init --offline  only 3 and 4, which need no network (op13-firstboot
+#                               runs this at boot, before the PC shares its internet)
+#
+# One run at a time (a lock in /run): op13-firstboot and the PC script may
+# both ask.
 set -Eeuo pipefail
+
+OFFLINE=0
+case "${1:-}" in
+    --offline) OFFLINE=1 ;;
+    "") ;;
+    *) echo "usage: op13-pacman-init [--offline]" >&2; exit 2 ;;
+esac
 
 say() { echo "[*] op13-pacman-init: $*"; }
 die() { echo "[!] op13-pacman-init: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
 command -v pacman >/dev/null || die "no pacman here"
+if [ -z "${OP13_PACMAN_INIT_LOCKED:-}" ] && command -v flock >/dev/null; then
+    mkdir -p /run/lock
+    OP13_PACMAN_INIT_LOCKED=1 exec flock -w 900 /run/lock/op13-pacman-init "$0" "$@"
+fi
 
 resolves() { getent hosts "$1" >/dev/null 2>&1; }
+
+# 3. Keyring.
+if [ ! -s /etc/pacman.d/gnupg/pubring.gpg ] && [ ! -s /etc/pacman.d/gnupg/pubring.kbx ]; then
+    say "pacman keyring (takes a few seconds)"
+    pacman-key --init >/dev/null
+    pacman-key --populate archlinuxarm >/dev/null
+fi
+
+# 4. Sandbox.
+if pacman --help 2>&1 | grep -q -- --disable-sandbox &&
+        ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null &&
+        ! grep -q '^DisableSandbox' /etc/pacman.conf; then
+    sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+    say "no Landlock in this kernel: DisableSandbox in pacman.conf"
+fi
+
+[ "$OFFLINE" = 0 ] || { say "keyring and sandbox ready (offline part)"; exit 0; }
 
 # 1. DNS.
 if ! resolves archlinux.org; then
@@ -52,21 +88,6 @@ else
         install -m 0644 "$tmp" "$ML"; rm -f "$tmp"
     fi
     say "mirror: $pick ($GEO does not resolve)"
-fi
-
-# 3. Keyring.
-if [ ! -s /etc/pacman.d/gnupg/pubring.gpg ] && [ ! -s /etc/pacman.d/gnupg/pubring.kbx ]; then
-    say "pacman keyring (takes a few seconds)"
-    pacman-key --init >/dev/null
-    pacman-key --populate archlinuxarm >/dev/null
-fi
-
-# 4. Sandbox.
-if pacman --help 2>&1 | grep -q -- --disable-sandbox &&
-        ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null &&
-        ! grep -q '^DisableSandbox' /etc/pacman.conf; then
-    sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
-    say "no Landlock in this kernel: DisableSandbox in pacman.conf"
 fi
 
 # 5. Package lists and a current keyring.

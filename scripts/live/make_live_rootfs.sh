@@ -37,6 +37,18 @@ TURNIP_SHA256="${TURNIP_SHA256:-}"
 # (qrtr, pd-mapper, rmtfs, tqftpserv built from pinned linux-msm commits),
 # unpacked to /usr/local. op13-coproc and op13-modem-start use them.
 QCOM_TOOLS="${QCOM_TOOLS:-}"
+# OP13_ROOT_TRIM=1 (default): leave out what this kernel never uses: Arch's
+# own kernel (linux-aarch64, /boot, its modules) and linux-firmware (the
+# phone's firmware comes from LineageOS), man pages, docs and other
+# languages' messages, also for later pacman installs (NoExtract). 0 keeps
+# the tarball whole.
+OP13_ROOT_TRIM="${OP13_ROOT_TRIM:-1}"
+case "$OP13_ROOT_TRIM" in 0|1) ;; *) die "OP13_ROOT_TRIM must be 0 or 1." ;; esac
+# erofs options. The LineageOS kernel's erofs reads lz4 and lz4hc only (no
+# lzma, no deflate, no squashfs; its /proc/config.gz, 2026-12-18), so the
+# gain comes from big clusters, tail packing, fragments and dedupe, which
+# 6.6 reads.
+EROFS_OPTS="${OP13_EROFS_OPTS:--zlz4hc,12 -C262144 -Eztailpacking,fragments,dedupe}"
 
 hex64() { case "$1" in *[!0-9a-fA-F]*|'') return 1 ;; esac; [ "${#1}" -eq 64 ]; }
 hex64 "$ARCH_TARBALL_SHA256" || die "ARCH_TARBALL_SHA256 must be 64 hex characters."
@@ -84,9 +96,20 @@ MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
 MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 OP13_SETUP="$ARCH_SCRIPTS/op13-setup.sh"
-for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh op13-pacman-init.sh; do
+for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh op13-pacman-init.sh \
+         op13-firstboot.sh op13-logs.sh op13-klog.sh op13-doctor.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
+# Where this root came from, for /etc/op13-release (stage 2 adds the boot's
+# own lines).
+REPO_DIR="$(cd "$ARCH_SCRIPTS/../.." && pwd)"
+RELEASE_BUILD="OP13_ROOT_COMMIT=$(git -C "$REPO_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)$(git -C "$REPO_DIR" diff --quiet HEAD 2>/dev/null || echo -dirty)
+OP13_ROOT_BRANCH=$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
+OP13_ROOT_BUILT=$(date -u +%FT%TZ)
+OP13_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
+OP13_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
+OP13_ROOT_TRIMMED=$OP13_ROOT_TRIM"
+export RELEASE_BUILD OP13_ROOT_TRIM EROFS_OPTS
 export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS
 
 fakeroot -- bash -Eeuo pipefail -c '
@@ -94,6 +117,28 @@ fakeroot -- bash -Eeuo pipefail -c '
     mkdir -p "$root"
     tar -xpzf "$ARCH_TARBALL" -C "$root" --numeric-owner
     [ -x "$root/usr/bin/sshd" ] || { echo "[!] no sshd in the tarball" >&2; exit 1; }
+
+    # Trim (OP13_ROOT_TRIM=1), before the phone modules and firmware go in.
+    if [ "$OP13_ROOT_TRIM" = 1 ]; then
+        before="$(du -sm "$root" | cut -f1)"
+        rm -rf "$root"/boot/* "$root"/usr/lib/modules/* "$root"/usr/lib/firmware/* \
+            "$root"/usr/share/man/* "$root"/usr/share/info/* "$root"/usr/share/doc/* \
+            "$root"/usr/share/gtk-doc/* "$root"/var/cache/pacman/pkg/*
+        find "$root/usr/share/locale" -mindepth 1 -maxdepth 1 ! -name "en*" ! -name locale.alias \
+            -exec rm -rf {} + 2>/dev/null || true
+        # So pacman does not count them as installed (their files are gone)
+        # and does not pull them back in.
+        for db in "$root"/var/lib/pacman/local/*/; do
+            n="$(basename "$db")"
+            case "$n" in linux-aarch64-[0-9]*|linux-firmware*|firmware-*) rm -rf -- "$db"; echo "[+] trim: $n" ;; esac
+        done
+        conf="$root/etc/pacman.conf"
+        grep -q "^IgnorePkg *= *linux-aarch64" "$conf" ||
+            sed -i "/^\[options\]/a IgnorePkg = linux-aarch64 linux-firmware" "$conf"
+        grep -q "^NoExtract = usr/share/man" "$conf" ||
+            sed -i "/^\[options\]/a NoExtract = usr/share/man/* usr/share/info/* usr/share/doc/* usr/share/gtk-doc/* usr/share/locale/* !usr/share/locale/en* !usr/share/locale/locale.alias" "$conf"
+        echo "[+] trim: $before MiB -> $(du -sm "$root" | cut -f1) MiB before the phone files"
+    fi
 
     # Kernel modules, flattened: stage 2 loads DIR/modules.load in order with
     # insmod, by file name.
@@ -189,6 +234,27 @@ MARK
     install -D -m 0755 "$ARCH_SCRIPTS/op13-coproc.sh" "$root/usr/local/bin/op13-coproc"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-modem-start.sh" "$root/usr/local/bin/op13-modem-start"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-pacman-init.sh" "$root/usr/local/bin/op13-pacman-init"
+    # First setup, logs and the health check, the same under both inits.
+    for t in op13-firstboot op13-logs op13-klog op13-doctor; do
+        install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
+    done
+    mkdir -p "$root/var/log/op13" "$root/var/lib/op13" "$root/usr/lib/op13"
+    printf "%s\n" "$RELEASE_BUILD" > "$root/usr/lib/op13/release.build"
+    # busybox init (stock LineageOS kernel): stage 2 reads this list and runs
+    # each line inside this root ("once" or "respawn", then the command).
+    printf "%s\n" "# kind command (stage 2 runs these in this root under busybox init)" \
+        "respawn /usr/local/bin/op13-klog" "once /usr/local/bin/op13-firstboot" \
+        > "$root/usr/lib/op13/inittab"
+    # systemd (rebuilt kernel): the same two as units, and the journal in RAM.
+    u="$root/etc/systemd/system"
+    mkdir -p "$u/multi-user.target.wants" "$root/etc/systemd/journald.conf.d"
+    printf "[Unit]\nDescription=op13 first setup (pacman keyring, mirror, package lists)\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=/usr/local/bin/op13-firstboot\n\n[Install]\nWantedBy=multi-user.target\n" \
+        > "$u/op13-firstboot.service"
+    printf "[Unit]\nDescription=op13 kernel log to /var/log/op13/kernel.log\n\n[Service]\nExecStart=/usr/local/bin/op13-klog\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n" \
+        > "$u/op13-klog.service"
+    ln -sf ../op13-firstboot.service "$u/multi-user.target.wants/op13-firstboot.service"
+    ln -sf ../op13-klog.service "$u/multi-user.target.wants/op13-klog.service"
+    printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n" > "$root/etc/systemd/journald.conf.d/op13.conf"
     if [ -n "$QCOM_TOOLS" ]; then
         tar -xzf "$QCOM_TOOLS" -C "$root" --no-same-owner
         echo "[+] qcom tools: $(ls "$root/usr/local/bin" | tr "\n" " ")"
@@ -215,9 +281,14 @@ sound, GPU), the PD mapper, ADSP, CDSP and SoCCP (battery) and the GPU
 driver; its lines are in dmesg. The modem only by hand: op13-modem-start
 (EFS read-only in RAM; with OP13_EFS=1 from this phone, or from a folder).
 op13-dmesg: dmesg -w without the lines that repeat for ever.
+op13-doctor: what came up (USB, net, DSPs, battery, screen, touch, GPU, Wi-Fi).
+op13-logs: every log of this boot in one archive (the PC script pulls it).
+pacman sets itself up once there is internet (op13-firstboot --status).
+Kernel log: /var/log/op13/kernel.log. Release: /etc/op13-release.
 With OP13_SMMU=hold: op13-camera-on.
 MOTD
-    mkfs.erofs --quiet -zlz4hc "$OUT" "$root"
+    # shellcheck disable=SC2086
+    mkfs.erofs --quiet $EROFS_OPTS "$OUT" "$root"
 '
 echo "[+] Wrote $OUT ($(stat -c %s "$OUT") bytes)."
 echo "    sha256: $(sha256sum "$OUT" | cut -d' ' -f1)  (pass it to op13_live_patch.py --root-sha256)"
