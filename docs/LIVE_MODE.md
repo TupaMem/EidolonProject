@@ -83,7 +83,7 @@ modules and `modules.load`) and puts the uploaded image's own ramdisk after
 it, as Android did before `init_boot`. Our files win where names clash.
 
 `op13_live_patch.py direct` builds such an image: the LineageOS kernel byte
-for byte, header v3, and one gzip ramdisk with stage 2 as `/init`
+for byte, header v3, and one lz4 legacy ramdisk (like the phone's vendor ramdisk; a gzip one did not unpack after it, build 40) with stage 2 as `/init`
 (`op13-direct-base.cpio` from the template build), optionally the first-stage
 modules, and `meta.env`. The command line adds `op13.direct=1 rdinit=/init`
 and the `fw_devlink`/`deferred_probe_timeout` values stage 1 sets. Stage 2 is

@@ -11,8 +11,8 @@
 #   emulated link (172.16.42.2 is the host), checks its SHA-256, mounts it
 #   read-only under a RAM overlay, and busybox init starts the root's service.
 # A second run checks the direct boot (op13_live_patch.py direct, header v3):
-# the stand-in kernel starts with the fake vendor ramdisk (no bootconfig, as
-# for v3) and the image's own gzip ramdisk after it, the way Qualcomm's ABL
+# the stand-in kernel starts with the fake vendor ramdisk (lz4 legacy, no
+# bootconfig, as for v3) and the image's own lz4 ramdisk after it, the way Qualcomm's ABL
 # joins them, plus the image's command line; stage 2 runs as /init with no
 # stage 1 and no kexec and must reach the same test root.
 # What QEMU cannot show: the phone's bootloader (whether it takes v3 at all),
@@ -38,6 +38,7 @@ for need in "$SRC/Makefile" "$TOOLS/busybox/busybox" "$TOOLS/op13-bootconfig-hos
     [ -e "$need" ] || { echo "[!] missing $need; run build_live_template.sh first" >&2; exit 2; }
 done
 command -v qemu-system-aarch64 >/dev/null || { echo "[!] qemu-system-aarch64 is not installed" >&2; exit 2; }
+command -v lz4 >/dev/null || { echo "[!] lz4 is not installed" >&2; exit 2; }
 command -v mkfs.erofs >/dev/null || { echo "[!] mkfs.erofs (erofs-utils) is not installed" >&2; exit 2; }
 
 echo "[*] Stand-in stock kernel"
@@ -87,8 +88,10 @@ mkdir -p "$Q/abl/lib/modules"
 echo "not a module" > "$Q/abl/lib/modules/fake_first_stage.ko"
 echo fake_first_stage.ko > "$Q/abl/lib/modules/modules.load"
 (cd "$Q/abl" && find . | cpio -o -H newc --quiet) > "$Q/abl-ramdisk.cpio"
-# A header v3 boot gets no bootconfig: keep a copy without the trailer.
-cp "$Q/abl-ramdisk.cpio" "$Q/abl-vendor-v3.cpio"
+# A header v3 boot gets no bootconfig: a copy without the trailer, lz4
+# legacy like the phone's vendor ramdisk (a gzip ramdisk after it did not
+# unpack on the phone, build 40).
+lz4 -l -9 -c "$Q/abl-ramdisk.cpio" > "$Q/abl-vendor-v3.cpio"
 printf 'androidboot.hardware = "qcom"\nandroidboot.op13test = "carried"\n' > "$Q/abl-bootconfig.txt"
 "$TOOLS/op13-bootconfig-host" "$Q/abl-ramdisk.cpio" "$Q/abl-bootconfig.txt"
 
@@ -112,7 +115,7 @@ sk = struct.unpack_from("<I", stock, 8)[0]
 assert kernel == stock[page:page + sk], "the direct image changed the kernel"
 rstart = page + (ksize + page - 1) // page * page
 ramdisk = img[rstart:rstart + rsize]
-assert ramdisk[:2] == b"\x1f\x8b", "the direct ramdisk is not gzip"
+assert ramdisk[:4] == b"\x02\x21\x4c\x18", "the direct ramdisk is not lz4 legacy"
 open(sys.argv[4], "wb").write(open(sys.argv[3], "rb").read() + ramdisk)
 open(sys.argv[5], "w").write(img[44:44 + 1536].split(b"\0")[0].decode())
 PY

@@ -417,7 +417,32 @@ def read_newc(data: bytes) -> dict[str, bytes]:
     return files
 
 
+def read_lz4_literal(data: bytes) -> bytes:
+    """Decode the literal-only lz4 legacy frame that the patcher writes
+    without the lz4 tool (the tests turn the tool off)."""
+    assert data[:4] == patcher.LZ4_LEGACY_MAGIC
+    out, i = bytearray(), 4
+    while i < len(data):
+        size = struct.unpack_from("<I", data, i)[0]
+        block, i = data[i + 4:i + 4 + size], i + 4 + size
+        n, j = block[0] >> 4, 1
+        if n == 15:
+            while True:
+                n += block[j]
+                j += 1
+                if block[j - 1] != 255:
+                    break
+        assert j + n == len(block), "not a literal-only block"
+        out += block[j:]
+    return bytes(out)
+
+
 class DirectBootTests(unittest.TestCase):
+    def setUp(self) -> None:
+        real = patcher.shutil.which
+        patcher.shutil.which = lambda name: None if name == "lz4" else real(name)
+        self.addCleanup(setattr, patcher.shutil, "which", real)
+
     def stock(self) -> bytes:
         img = bytearray(boot_img(fake_image(b"lineage")))
         img[44:44 + 9] = b"stock=one"
@@ -439,8 +464,7 @@ class DirectBootTests(unittest.TestCase):
             self.assertIn(flag, cmdline.split())
         rstart = 4096 + ((ksize + 4095) & ~4095)
         ramdisk = img[rstart:rstart + rsize]
-        self.assertEqual(ramdisk[:2], b"\x1f\x8b")
-        files = read_newc(gzip.decompress(ramdisk))
+        files = read_newc(read_lz4_literal(ramdisk))
         self.assertIn("init", files)
         meta = files["op13/meta.env"]
         self.assertIn(b"PROBE=init\n", meta)
@@ -455,7 +479,7 @@ class DirectBootTests(unittest.TestCase):
         img, _ = patcher.direct_image(direct_base(), self.stock(), SHA, patcher.DEFAULT_ROOT_URL, modules=mods)
         ksize, rsize = struct.unpack_from("<2I", img, 8)
         rstart = 4096 + ((ksize + 4095) & ~4095)
-        files = read_newc(gzip.decompress(img[rstart:rstart + rsize]))
+        files = read_newc(read_lz4_literal(img[rstart:rstart + rsize]))
         self.assertEqual(files["lib/modules/a.ko"], b"ko")
         self.assertIn("op13/meta.env", files)
 

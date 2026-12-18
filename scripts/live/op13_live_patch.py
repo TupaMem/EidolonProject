@@ -245,6 +245,36 @@ def boot_header_v34(data: bytes) -> dict:
             "header_version": header_version, "cmdline": cmdline}
 
 
+LZ4_LEGACY_MAGIC = b"\x02\x21\x4c\x18"
+LZ4_LEGACY_CHUNK = 8 << 20     # the kernel decodes chunks of at most 8 MiB
+
+
+def lz4_legacy(data: bytes) -> bytes:
+    """lz4 legacy frame (lz4 -l), what Android's ramdisks use. With the lz4
+    tool it is compressed; without it, each chunk is one literal-only lz4
+    block (valid, not smaller)."""
+    tool = shutil.which("lz4")
+    if tool:
+        return subprocess.run([tool, "-l", "-9", "-c"], input=data, stdout=subprocess.PIPE, check=True).stdout
+    out = bytearray(LZ4_LEGACY_MAGIC)
+    for i in range(0, len(data), LZ4_LEGACY_CHUNK):
+        lit = data[i:i + LZ4_LEGACY_CHUNK]
+        block = bytearray()
+        n = len(lit)
+        if n < 15:
+            block.append(n << 4)
+        else:
+            block.append(0xF0)
+            n -= 15
+            while n >= 255:
+                block.append(255)
+                n -= 255
+            block.append(n)
+        block += lit
+        out += struct.pack("<I", len(block)) + block
+    return bytes(out)
+
+
 def make_boot_v3(kernel: bytes, ramdisk: bytes, os_version: int, cmdline: bytes) -> bytes:
     if len(cmdline) >= BOOT_V3_CMDLINE:
         raise PatchError(f"command line is {len(cmdline)} bytes; header v3 holds {BOOT_V3_CMDLINE - 1}")
@@ -279,15 +309,17 @@ def direct_image(base: bytes, stock_boot: bytes, root_sha256: str, root_url: str
     meta = make_meta(root_sha256, root_url, release, shell_only, probe, usb_fail, init, smmu, efs)
     meta += b"BOOT=direct\n"
     # Later archives overwrite earlier files of the same name: the modules
-    # replace any of the same name from the phone's vendor_boot. One gzip
-    # stream: the bootloader puts it right after the vendor ramdisk, at an
-    # offset that need not be a multiple of 4, where the kernel takes only a
-    # compressed archive (an uncompressed cpio header must be 4-aligned).
+    # replace any of the same name from the phone's vendor_boot. One lz4
+    # legacy stream, as Android's own generic ramdisk: the phone's vendor
+    # ramdisk is lz4 legacy, and the kernel's lz4 decoder reads whatever
+    # follows it as one more chunk unless it starts with the lz4 legacy
+    # magic. A gzip ramdisk there failed to unpack (build 40: the phone was
+    # back in Android ~16 s after fastboot boot, before any /init ran).
     cpio = base
     if modules is not None:
         cpio += gzip.decompress(modules) if modules[:2] == b"\x1f\x8b" else modules
     cpio += newc([("op13", 0o040755, b""), ("op13/meta.env", 0o100644, meta)])
-    ramdisk = gzip.compress(cpio, compresslevel=9, mtime=0)
+    ramdisk = lz4_legacy(cpio)
     cmdline = (stock["cmdline"] + b" " + DIRECT_CMDLINE.encode()).strip()
     return make_boot_v3(kernel, ramdisk, stock["os_version"], cmdline), release
 
