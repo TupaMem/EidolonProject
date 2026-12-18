@@ -157,13 +157,23 @@ Reading the modem EFS from the phone's own partitions was allowed read-only
 
 | Part | Where | What it does |
 |---|---|---|
-| Screen | `op13-ui` (`ci/live/tools/op13-ui`, LVGL 9.6.1 + DejaVu Sans, one static binary in the ramdisk) | legacy DRM like `op13-drm-test` (dumb buffers, page flip per frame, mode set if flips are refused), touch from the first evdev device named "touch" with its multi-touch range, a screen keyboard; screens: status (modem, Wi-Fi, address, USB), Wi-Fi list, password, package sets with progress, root password for SSH. `op13-ui --dump FILE.ppm [main\|wifi\|pass\|pkgs\|rootpw]` draws a screen on a PC |
-| Start | `screen-run` (busybox `respawn` from stage 2) | `op13-display-on` once, then `op13-ui` up to 5 times (log `/var/log/op13/ui.log`), else `op13-drm-test hold` as before |
+| Screen | `op13-ui` (`ci/live/tools/op13-ui`, LVGL 9.6.1, Roboto + Material Icons, one static binary) | Material You (dark, orange), modelled on Android's first setup: welcome (modem and Wi-Fi state) → Wi-Fi list (signal, lock, auto scan) → network password → package sets (switches) → root password for SSH (twice, or skip) → install (progress ring, steps) → black screen "SSH запущен" with the Wi-Fi address on its own line. Own screen keyboard (letters, ?123 and `=\<`, a bubble over the pressed key, Shift once or Caps on a double tap, Backspace repeats). Legacy DRM like `op13-drm-test`: dumb buffers, only the changed areas are copied, page flip, mode set if flips are refused. Touch from the first evdev device named "touch". On the last screen the panel goes dark (DPMS off and backlight 0) while an SSH session is open (`ssh_clients` from `op13-installer state`) and lights again when the last one ends; the text moves a little every minute (OLED). `op13-ui --dump FILE.ppm [welcome\|net\|netpass\|pkgs\|rootpw\|install\|done]` draws a screen on a PC, `--shots DIR` the whole flow frame by frame |
+| Start | `screen-run` (busybox `respawn` from stage 2) | `op13-display-on` once, then the UI: `/usr/lib/op13/op13-ui` (in the root built on the PC) before `/usr/local/bin/op13-ui` (from the boot image), five tries per binary (log `/var/log/op13/ui.log`), else `op13-drm-test hold` as before |
 | Back end | `op13-installer state\|scan\|join\|profiles\|install\|password\|log` | the same steps over SSH. `join` writes a NetworkManager key file (mode 600, in RAM) and brings it up; the password comes on stdin, never on a command line. `install` runs `op13-pacman-init`, then `op13-firstboot --now` with the chosen sets (`/usr/lib/op13/install.profiles`): a full `pacman -Syu`, progress from the package cache and pacman's lines |
 | Modem at boot | `op13-modem-auto` (inittab `once`) | after `op13-coproc`, `op13-modem-start` with the phone's own EFS (UFS read-only, `OP13_EFS=1`, the default now), so `wlan0` gets its MAC |
 | SSH | `sshd-run` | listens on every interface (USB and Wi-Fi). Key only (`root:*`, password login off) until a root password is set on the screen (`/etc/op13/ssh-password`) |
 | First setup | `/usr/lib/op13/installer.on` | `op13-firstboot` at boot does only the offline part; the online part is the installer's button |
 | Arch base | `ci/live/build_arch_base.sh` (job `arch-base`, arm64 runner) | the signed Arch Linux ARM tarball without linux-aarch64 and linux-firmware, `pacman -Syu` with NetworkManager, wpa_supplicant and iw, the keyring removed (each phone makes its own); `op13-arch-base.tar.gz` in the run's artifact, used by `op13-live-arch.sh` when no tarball is given |
+
+### Updating the screen and the micro system without CI
+
+| What changed | What it takes |
+|---|---|
+| `scripts/arch/*`, `install.profiles` | the next `op13-live-arch.sh` rebuilds only the root on the PC (the root's name carries a hash of these files); no CI |
+| `op13-ui` (C, `lv_conf.h`, `build.sh`) | the same, when the PC has `aarch64-linux-gnu-gcc`: `op13-live-arch.sh` builds `op13-ui` (LVGL and the fonts are fetched once and cached, later builds take seconds) and puts it in the root as `/usr/lib/op13/op13-ui`. `OP13_UI=FILE` uses a binary you give, `OP13_UI=0` the boot image's |
+| `op13-ui` on a running phone | `scp op13-ui root@PHONE:/usr/lib/op13/op13-ui && ssh root@PHONE pkill -x op13-ui`: busybox init starts the new one at once (RAM only, gone at reboot) |
+| stage 2 (`ci/live/stage2/init`) | nothing extra: `op13-live-arch.sh` packs this checkout's stage 2 into the image |
+| busybox, `op13-drm-test` and the other C tools in `ci/live` | a `live-lineage` run (CI) |
 
 "Into RAM" means the running system: the image already holds a whole Arch
 root, and the install brings it up to date from the mirrors and adds the

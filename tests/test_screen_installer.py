@@ -102,10 +102,37 @@ class InstallerBackEndTests(unittest.TestCase):
         r = lib("state", {"PATH": "/usr/bin:/bin"})
         self.assertEqual(r.returncode, 0, r.stderr)
         keys = [line.split("=", 1)[0] for line in r.stdout.splitlines()]
-        for k in ("modem", "wlan", "nm", "ip", "usb", "online", "install", "pct", "text", "sshpw"):
+        for k in ("modem", "wlan", "nm", "ip", "usb", "online", "install", "pct", "text", "sshpw", "bat", "bat_st", "ssh_clients"):
             self.assertIn(k, keys)
         for line in r.stdout.splitlines():
             self.assertNotIn("\t", line)
+
+    def test_state_battery(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            b = Path(d, "battery")
+            b.mkdir()
+            (b / "type").write_text("Battery\n")
+            (b / "capacity").write_text("59\n")
+            (b / "status").write_text("Charging\n")
+            r = lib("state", {"PATH": "/usr/bin:/bin", "PSY_DIR": d})
+        self.assertIn("bat=59", r.stdout.splitlines())
+        self.assertIn("bat_st=Charging", r.stdout.splitlines())
+
+    def test_state_ssh_clients(self) -> None:
+        head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "tcp").write_text(
+                head
+                + "   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1\n"
+                + "   1: 7F01A8C0:0016 0201A8C0:D431 01 00000000:00000000 00:00000000 00000000     0        0 2\n"
+                + "   2: 7F01A8C0:1F90 0201A8C0:D432 01 00000000:00000000 00:00000000 00000000     0        0 3\n"
+            )
+            Path(d, "tcp6").write_text(head)
+            r = lib("state", {"PATH": "/usr/bin:/bin", "PROC_NET": d})
+            self.assertIn("ssh_clients=1", r.stdout.splitlines())
+            Path(d, "tcp").write_text(head)
+            r = lib("state", {"PATH": "/usr/bin:/bin", "PROC_NET": d})
+            self.assertIn("ssh_clients=0", r.stdout.splitlines())
 
     def test_password_and_safety(self) -> None:
         s = INSTALLER.read_text()
@@ -141,6 +168,38 @@ class InstallerImageTests(unittest.TestCase):
         run = s[s.index("usr/lib/op13-live/sshd-run"):s.index("usr/lib/op13-live/screen-run")]
         self.assertNotIn("ListenAddress", run)
 
+    def test_screen_run_prefers_the_root_copy(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        body = s[s.index('screen-run" <<RUN\n') + len('screen-run" <<RUN\n'):]
+        body = body[:body.index("\nRUN\n")]
+        self.assertIn('install -D -m 0755 "$OP13_UI_BIN" "$root/usr/lib/op13/op13-ui"', s)
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            # The heredoc as the root build writes it, then the paths moved here.
+            run = subprocess.run(["bash", "-c", f"cat <<RUN\n{body}\nRUN"], capture_output=True, text=True,
+                                 check=True).stdout
+            for old, new in (("/usr/lib/op13/op13-ui", d / "root-ui"), ("/usr/local/bin/op13-ui", d / "img-ui"),
+                             ("/run/op13-ui.tries", d / "tries"), ("/var/log/op13/ui.log", d / "log"),
+                             ("/run/op13-display.done", d / "dd"),
+                             ("exec /usr/local/bin/op13-drm-test hold", "echo hold")):
+                run = run.replace(old, str(new))
+            for name in ("root-ui", "img-ui"):
+                (d / name).write_text(f"#!/bin/sh\necho {name} >> {d / 'ran'}\n")
+                (d / name).chmod(0o755)
+            for _ in range(6):
+                subprocess.run(["sh", "-c", run], check=True, capture_output=True, timeout=30)
+            self.assertEqual((d / "ran").read_text().split(), ["root-ui"] * 5)
+            (d / "root-ui").unlink()
+            subprocess.run(["sh", "-c", run], check=True, capture_output=True, timeout=30)
+            self.assertEqual((d / "ran").read_text().split()[-1], "img-ui")
+
+    def test_host_script_builds_the_ui(self) -> None:
+        a = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        self.assertIn('case "${OP13_UI:-auto}" in', a)
+        self.assertIn('CROSS_COMPILE=aarch64-linux-gnu- bash "$UI_SRC/build.sh"', a)
+        self.assertIn('OP13_UI_BIN="$UI_BIN"', a)
+        self.assertIn("$QTAG$UTAG.erofs", a)
+
     def test_stage2_runs_the_screen(self) -> None:
         s = (ROOT / "ci/live/stage2/init").read_text()
         self.assertIn("::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/screen-run", s)
@@ -160,7 +219,10 @@ class InstallerImageTests(unittest.TestCase):
         self.assertIn('"$TOOLS/op13-drm-test" "$TOOLS/op13-ui"; do', t)
         b = (UI / "build.sh").read_text()
         self.assertIn("LVGL_COMMIT=a57f5f6880774798fed780267f0c7f7ed28e4973", b)
-        self.assertIn("FONT_SHA256=fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7", b)
+        for sha in ("56a45233d29f11b4dfb86d248e921939d115778f87325e7ae8cc108383d6664d",   # Roboto Regular
+                    "2879a5ecb7fbfa13a7fc3e2cdd7fecbf73aa45e91b541dfdfa2c442eed0aac21",   # Roboto Medium
+                    "ef149f08bdd2ff09a4e2c8573476b7b0f3fbb15b623954ade59899e7175bedda"):  # Material Icons
+            self.assertIn(sha, b)
         self.assertIn("sha256sum -c", b)
         self.assertTrue(os.access(UI / "build.sh", os.X_OK))
 
@@ -199,10 +261,11 @@ class UiBuildTests(unittest.TestCase):
             out = Path(t) / "op13-ui"
             subprocess.run(["bash", str(UI / "build.sh"), str(out), os.environ["OP13_UI_WORK"]],
                            env=dict(os.environ, OP13_UI_STATIC="0"), check=True, capture_output=True, timeout=900)
-            r = subprocess.run([str(out), "--dump", str(Path(t) / "main.ppm"), "main"],
-                               capture_output=True, timeout=120)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual((Path(t) / "main.ppm").read_bytes()[:17], b"P6\n1440 3168\n255\n")
+            for screen in ("welcome", "net", "netpass", "pkgs", "rootpw", "install", "done"):
+                ppm = Path(t) / f"{screen}.ppm"
+                r = subprocess.run([str(out), "--dump", str(ppm), screen], capture_output=True, timeout=120)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(ppm.read_bytes()[:17], b"P6\n1440 3168\n255\n")
 
 
 if __name__ == "__main__":

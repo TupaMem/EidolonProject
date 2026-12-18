@@ -30,7 +30,7 @@ yet**.
 | First setup, logs, health check | not on hardware yet: `op13-firstboot` (keyring, mirror, full `pacman -Syu`, NetworkManager), logs in `/var/log/op13` pulled to the PC, `op13-doctor`, `/etc/op13-release`, rescue shell with Volume down held. |
 | One image with the root inside | not on hardware yet: used when it fits the bootloader's buffer (768 MiB on the test phone), otherwise the root goes over USB (`OP13_ROOT_IN_IMAGE`). |
 | Touch, buttons | not checked on this path yet. |
-| On-screen installer | not on hardware yet: `op13-ui` on the panel (touch, screen keyboard): pick a Wi-Fi network, type its password, pick package sets, and the phone updates Arch in RAM from the mirrors itself; then `ssh root@ADDRESS` over Wi-Fi. Back end `op13-installer`, the same steps over SSH. |
+| On-screen installer | not on hardware yet (branch installer-ui): `op13-ui` on the panel, Material You, like Android's first setup: welcome → Wi-Fi list and password → package sets → root password → install animation → black screen with the address for `ssh root@ADDRESS`, dark while someone is logged in. Own screen keyboard. The phone updates Arch in RAM from the mirrors itself. Back end `op13-installer`, the same steps over SSH. The screen and scripts update with a root rebuild on the PC, no CI ([DIRECT_BOOT.md](docs/DIRECT_BOOT.md#updating-the-screen-and-the-micro-system-without-ci)). |
 | Modem without the PC | not on hardware yet: `op13-modem-auto` reads the phone's own EFS partitions read-only into RAM at boot (`OP13_EFS=1`, the default now), so Wi-Fi gets its MAC with no backup on the PC. |
 
 ### Seen only on the rebuilt kernel (the kexec path)

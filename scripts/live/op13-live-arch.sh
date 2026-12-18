@@ -21,6 +21,13 @@
 # its .sig next to it; the signature is checked against the Arch Linux ARM
 # build key, and that root has no NetworkManager (Wi-Fi by hand, op13-wifi). Work files go to ./op13-live-work
 # (OP13_WORK); a second run reuses the downloads and the root.
+#
+# Updates without CI: the scripts (scripts/arch) and the package sets go
+# into the root built here, and so does the screen (op13-ui) when this PC
+# has aarch64-linux-gnu-gcc (OP13_UI=0 keeps the boot image's copy). A
+# change to any of them rebuilds only the root, here on this PC. Stage 2
+# comes from this checkout too; only busybox and the other C tools in
+# ci/live need a live-lineage run.
 set -Eeuo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -251,12 +258,43 @@ if [ -f "$LIVE/op13-qcom-tools.tar.gz" ]; then
 else
     say "this live run has no qcom tools (older build): no pd-mapper or rmtfs on the phone"
 fi
-ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG$FWTAG$QTAG.erofs"
+# The screen (op13-ui), built on this PC when it has an aarch64 cross
+# compiler: it goes into the root (/usr/lib/op13/op13-ui), which the phone
+# prefers to the boot image's copy, so a change to the screen needs only
+# this root rebuild and no CI run. OP13_UI=0: the boot image's copy;
+# OP13_UI=FILE: that static aarch64 binary.
+UI_BIN=""; UTAG=""
+case "${OP13_UI:-auto}" in
+    0) ;;
+    auto)
+        if command -v aarch64-linux-gnu-gcc >/dev/null; then
+            UI_SRC="$REPO/ci/live/tools/op13-ui"
+            ui_sha="$(cat "$UI_SRC/op13-ui.c" "$UI_SRC/lv_conf.h" "$UI_SRC/build.sh" | sha256sum | cut -c1-8)"
+            UI_BIN="$WORK/op13-ui-$ui_sha"
+            if [ ! -f "$UI_BIN" ]; then
+                say "building the screen (op13-ui) for the phone"
+                if CROSS_COMPILE=aarch64-linux-gnu- bash "$UI_SRC/build.sh" "$UI_BIN.part" "$WORK/op13-ui-work" >&2; then
+                    command -v aarch64-linux-gnu-strip >/dev/null && aarch64-linux-gnu-strip "$UI_BIN.part"
+                    mv -- "$UI_BIN.part.licenses" "$UI_BIN.licenses"
+                    mv -- "$UI_BIN.part" "$UI_BIN"
+                else
+                    say "op13-ui did not build here: the phone uses the boot image's copy"
+                    UI_BIN=""
+                fi
+            fi
+        else
+            say "no aarch64-linux-gnu-gcc: the screen comes from the boot image (with it, the screen updates without CI)"
+        fi ;;
+    *) [ -f "$OP13_UI" ] || die "OP13_UI: no such file: $OP13_UI"
+       UI_BIN="$(cd "$(dirname "$OP13_UI")" && pwd)/$(basename "$OP13_UI")" ;;
+esac
+[ -n "$UI_BIN" ] && UTAG="-u$(sha256sum "$UI_BIN" | cut -c1-8)"
+ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG$FWTAG$QTAG$UTAG.erofs"
 if [ ! -f "$ROOT" ]; then
     say "building the Arch root (fakeroot, no sudo)"
     rm -f -- "$ROOT.part"
     ARCH_TARBALL="$TARBALL" ARCH_TARBALL_SHA256="$ARCH_SHA" STOCK_DIR="$STOCK" MODULES_DIR="$MODS" FIRMWARE_DIR="$FW" \
-        QCOM_TOOLS="$QCOM_TOOLS" SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
+        QCOM_TOOLS="$QCOM_TOOLS" OP13_UI_BIN="$UI_BIN" SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
     mv -- "$ROOT.part" "$ROOT"
 fi
 ROOT_SHA="$(sha256sum "$ROOT" | cut -d' ' -f1)"

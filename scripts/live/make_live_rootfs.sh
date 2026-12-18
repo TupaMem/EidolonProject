@@ -37,6 +37,19 @@ TURNIP_SHA256="${TURNIP_SHA256:-}"
 # (qrtr, pd-mapper, rmtfs, tqftpserv built from pinned linux-msm commits),
 # unpacked to /usr/local. op13-coproc and op13-modem-start use them.
 QCOM_TOOLS="${QCOM_TOOLS:-}"
+# OP13_UI_BIN: optional, an op13-ui built on this PC (op13-live-arch.sh does
+# it when aarch64-linux-gnu-gcc is there). It goes to /usr/lib/op13/op13-ui,
+# which screen-run prefers to the copy in the boot image's ramdisk, so the
+# screen changes with a root rebuild and no CI run.
+OP13_UI_BIN="${OP13_UI_BIN:-}"
+if [ -n "$OP13_UI_BIN" ]; then
+    [ -f "$OP13_UI_BIN" ] || die "OP13_UI_BIN not found: $OP13_UI_BIN"
+    case "$(file -b "$OP13_UI_BIN")" in
+        *"ARM aarch64"*"statically linked"*) ;;
+        *) die "OP13_UI_BIN is not a static aarch64 binary: $OP13_UI_BIN" ;;
+    esac
+    OP13_UI_BIN="$(cd "$(dirname "$OP13_UI_BIN")" && pwd)/$(basename "$OP13_UI_BIN")"
+fi
 # OP13_ROOT_TRIM=1 (default): leave out what this kernel never uses: Arch's
 # own kernel (linux-aarch64, /boot, its modules) and linux-firmware (the
 # phone's firmware comes from LineageOS), man pages, docs and other
@@ -114,7 +127,7 @@ OP13_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
 OP13_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
 OP13_ROOT_TRIMMED=$OP13_ROOT_TRIM"
 export RELEASE_BUILD OP13_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS
-export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS
+export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS OP13_UI_BIN
 
 fakeroot -- bash -Eeuo pipefail -c '
     root="$STAGING/root"
@@ -240,11 +253,23 @@ if [ ! -e /run/op13-display.done ]; then
     [ -x /usr/local/bin/op13-display-on ] && /usr/local/bin/op13-display-on
     : > /run/op13-display.done
 fi
-# Five tries for the UI (busybox init starts this again each time it ends).
-n=\$(cat /run/op13-ui.tries 2>/dev/null || echo 0)
-if [ -x /usr/local/bin/op13-ui ] && [ "\$n" -lt 5 ]; then
-    echo \$((n + 1)) > /run/op13-ui.tries
-    exec /usr/local/bin/op13-ui 2>> /var/log/op13/ui.log
+# The UI: the copy in this root (built on the PC, or copied in over SSH)
+# before the one from the boot image. Five tries per binary (busybox init starts this again
+# each time it ends), so a new one put in place gets its own five:
+#   scp op13-ui root@PHONE:/usr/lib/op13/op13-ui && ssh root@PHONE pkill -x op13-ui
+ui=""
+for u in /usr/lib/op13/op13-ui /usr/local/bin/op13-ui; do
+    [ -x "\$u" ] && { ui=\$u; break; }
+done
+if [ -n "\$ui" ]; then
+    id="\$ui \$(stat -c %s.%Y "\$ui")"
+    n=0
+    [ "\$(head -n 1 /run/op13-ui.tries 2>/dev/null)" = "\$id" ] && n=\$(sed -n 2p /run/op13-ui.tries)
+    if [ "\${n:-0}" -lt 5 ]; then
+        printf "%s\\n%s\\n" "\$id" \$((\${n:-0} + 1)) > /run/op13-ui.tries
+        echo "screen-run: \$id, try \$((\${n:-0} + 1))" >> /var/log/op13/ui.log
+        exec "\$ui" >> /var/log/op13/ui.log 2>&1
+    fi
 fi
 exec /usr/local/bin/op13-drm-test hold
 RUN
@@ -282,6 +307,12 @@ MARK
     # packages), and the marker that makes op13-firstboot wait for it.
     install -D -m 0644 "$ARCH_SCRIPTS/install.profiles" "$root/usr/lib/op13/install.profiles"
     : > "$root/usr/lib/op13/installer.on"
+    # The screen itself, when it was built on the PC (see OP13_UI_BIN).
+    if [ -n "$OP13_UI_BIN" ]; then
+        install -D -m 0755 "$OP13_UI_BIN" "$root/usr/lib/op13/op13-ui"
+        [ -f "$OP13_UI_BIN.licenses" ] &&
+            install -D -m 0644 "$OP13_UI_BIN.licenses" "$root/usr/share/licenses/op13-ui/LICENSES"
+    fi
     # The first upgrade (op13-firstboot) adds these: the standard network
     # stack, so nmcli, nmtui and a desktop network menu all work.
     printf "%s\n" "# packages op13-firstboot adds at its pacman -Syu" $FIRSTBOOT_PKGS \

@@ -76,6 +76,21 @@ state() {
         kv install idle; kv pct 0; kv text ""
     fi
     if [ -e /etc/op13/ssh-password ]; then kv sshpw on; else kv sshpw off; fi
+    # Battery for the screen's status bar: the first supply of type Battery.
+    bat=""
+    for b in "${PSY_DIR:-/sys/class/power_supply}"/*; do
+        [ "$(cat "$b/type" 2>/dev/null)" = Battery ] && [ -r "$b/capacity" ] && { bat=$b; break; }
+    done
+    if [ -n "$bat" ]; then
+        kv bat "$(cat "$bat/capacity" 2>/dev/null)"; kv bat_st "$(cat "$bat/status" 2>/dev/null)"
+    else
+        kv bat ""; kv bat_st ""
+    fi
+    # Open SSH sessions (established TCP on local port 22 = 0016): the
+    # screen turns the panel off while there is at least one.
+    n=$(cat "${PROC_NET:-/proc/net}"/tcp "${PROC_NET:-/proc/net}"/tcp6 2>/dev/null |
+        awk '$4 == "01" && $2 ~ /:0016$/' | wc -l)
+    kv ssh_clients "$n"
 }
 
 scan() {
@@ -228,7 +243,7 @@ install_bg() {
         fi
     done
     if wait "$fb"; then
-        put done 100 "Готово"
+        put done 100 "Система работает в памяти, SSH запущен"
     else
         line="$(grep -E 'error|failed|ошибка' "$LOG" | tail -n 1)"
         put error 0 "${line:-pacman stopped; log: op13-installer log}"

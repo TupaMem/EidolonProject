@@ -100,7 +100,7 @@ cc -O2 -Wall -Wextra -o "$TOOLS/op13-bootconfig-host" "$HERE/tools/op13-bootconf
 "${CROSS_COMPILE}strip" "$TOOLS/op13-reboot"
 "${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/op13-drm-test" "$HERE/tools/op13-drm-test.c"
 "${CROSS_COMPILE}strip" "$TOOLS/op13-drm-test"
-# The on-screen installer (LVGL + DejaVu Sans, pinned in its build.sh).
+# The on-screen installer (LVGL, Roboto, Material Icons, pinned in its build.sh).
 CROSS_COMPILE="$CROSS_COMPILE" bash "$HERE/tools/op13-ui/build.sh" "$TOOLS/op13-ui" "$TOOLS/op13-ui-work"
 "${CROSS_COMPILE}strip" "$TOOLS/op13-ui"
 cp "$TOOLS/op13-ui.licenses" "$ARTIFACT_DIR/op13-ui.licenses"

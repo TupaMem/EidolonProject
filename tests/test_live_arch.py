@@ -281,7 +281,7 @@ class FirmwareSourceTests(unittest.TestCase):
         self.assertIn('lineage_extract.py" --modem-files "$WORK/lineage-zip/$LINEAGE_FILE"', arch)
         self.assertIn('lineage_extract.py" --modem-files "$OP13_FIRMWARE_ZIP"', arch)
         self.assertIn('FIRMWARE_DIR="$FW"', arch)
-        self.assertIn("$KTAG$FWTAG$QTAG.erofs", arch)
+        self.assertIn("$KTAG$FWTAG$QTAG$UTAG.erofs", arch)
         ext = (ROOT / "scripts/lineage/lineage_extract.py").read_text()
         self.assertIn('firmware/vendor_bt_firmware', ext)
 

@@ -1,15 +1,15 @@
-// op13-ui: the on-screen installer of the live system. LVGL draws into a
-// DRM dumb buffer (no GPU, no libdrm, the same legacy mode set as
-// op13-drm-test), touch comes from evdev, and every action is a call of
-// op13-installer, the shell back end that also works over SSH:
+// op13-ui: the on-screen installer of the live system, in the steps of
+// Android's first-time setup: welcome -> Wi-Fi (list, password) -> package
+// sets -> root password for SSH -> install with progress -> a black screen
+// with the address for SSH, off while someone is logged in. Material You look
+// (dark, orange), Roboto, Material Icons, animations, an own screen keyboard.
 //
-//   status (modem, Wi-Fi, address) -> pick a Wi-Fi network -> type its
-//   password on the screen keyboard -> pick package sets -> the phone
-//   downloads Arch Linux ARM and installs it into the running system in RAM
-//   -> "SSH: root@ADDRESS"; a root password for SSH can be set here too.
-//
-// Runs as root under busybox init (screen-run). Nothing here touches the
-// phone's storage. Static binary, built by ci/live/tools/op13-ui/build.sh.
+// LVGL draws into a DRM dumb buffer (no GPU, no libdrm, the same legacy mode
+// set as op13-drm-test), only the changed parts go to the panel, touch comes
+// from evdev, and every action is a call of op13-installer, the shell back end
+// that also works over SSH. Runs as root under busybox init (screen-run).
+// Nothing here touches the phone's storage. Static binary, built by
+// ci/live/tools/op13-ui/build.sh; op13-ui --dump / --shots draw it on a PC.
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
@@ -33,8 +33,9 @@
 
 #include "lvgl.h"
 
-extern const unsigned char op13_font_ttf[];
-extern const unsigned int op13_font_ttf_len;
+// Fonts built in by build.sh (Roboto, Material Icons).
+extern const unsigned char op13_roboto[], op13_roboto_medium[], op13_icons[];
+extern const unsigned int op13_roboto_len, op13_roboto_medium_len, op13_icons_len;
 
 #define BACKEND "op13-installer"
 
@@ -179,15 +180,41 @@ static int drm_setup(const char *dev)
 // The panel is a command-mode DSI panel: it shows a frame when the display
 // controller sends one, so every new frame goes out as a page flip (or a
 // mode set where flips are refused).
-static int dump_mode;  // --dump: draw without a display, for checks on a PC
+static int dump_mode;  // --dump/--shots: draw without a display, for checks on a PC
+static int screen_on = 1;  // off while someone is logged in over SSH (the last screen)
+
+// Only what changed goes to the panel. The two scan-out buffers alternate, so
+// the back one also misses what changed in the frame before: both frames'
+// areas are copied (all of it when there are too many).
+#define MAX_AREAS 48
+static lv_area_t areas[2][MAX_AREAS];
+static int n_areas[2], full[2] = {1, 1}, frame;
+
+static void copy_area(const lv_area_t *a, uint8_t *dst)
+{
+    int32_t x1 = LV_MAX(a->x1, 0), y1 = LV_MAX(a->y1, 0);
+    int32_t x2 = LV_MIN(a->x2, (int32_t)drm.w - 1), y2 = LV_MIN(a->y2, (int32_t)drm.h - 1);
+    if (x2 < x1 || y2 < y1)
+        return;
+    size_t len = (size_t)(x2 - x1 + 1) * 4;
+    for (int32_t y = y1; y <= y2; y++)
+        memcpy(dst + (size_t)y * drm.pitch + (size_t)x1 * 4, shadow + ((size_t)y * drm.w + x1) * 4, len);
+}
 
 static void drm_present(void)
 {
-    if (dump_mode)
-        return;
+    int cur = frame & 1, prev = cur ^ 1;
+    if (dump_mode || !screen_on)
+        goto next;
     int back = drm.cur ^ 1;
-    for (uint32_t y = 0; y < drm.h; y++)
-        memcpy(drm.map[back] + (size_t)y * drm.pitch, shadow + (size_t)y * drm.w * 4, (size_t)drm.w * 4);
+    if (full[cur] || full[prev]) {
+        lv_area_t all = {0, 0, (int32_t)drm.w - 1, (int32_t)drm.h - 1};
+        copy_area(&all, drm.map[back]);
+    } else {
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < n_areas[k]; i++)
+                copy_area(&areas[k][i], drm.map[back]);
+    }
     if (drm.flip) {
         struct drm_mode_crtc_page_flip f = {.crtc_id = drm.crtc, .fb_id = drm.fb[back],
                                             .flags = DRM_MODE_PAGE_FLIP_EVENT};
@@ -197,7 +224,7 @@ static void drm_present(void)
             if (poll(&p, 1, 200) > 0)
                 (void)!read(drm.fd, ev, sizeof(ev));
             drm.cur = back;
-            return;
+            goto next;
         }
         fprintf(stderr, "op13-ui: page flip refused (%s); mode set per frame\n", strerror(errno));
         drm.flip = 0;
@@ -207,12 +234,20 @@ static void drm_present(void)
                                 .mode_valid = 1};
     if (xioctl(DRM_IOCTL_MODE_SETCRTC, &set) == 0)
         drm.cur = back;
+next:
+    frame++;
+    n_areas[frame & 1] = 0;
+    full[frame & 1] = 0;
 }
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
-    (void)area;
     (void)px;
+    int cur = frame & 1;
+    if (n_areas[cur] < MAX_AREAS)
+        areas[cur][n_areas[cur]++] = *area;
+    else
+        full[cur] = 1;
     if (lv_display_flush_is_last(disp))
         drm_present();
     lv_display_flush_ready(disp);
@@ -426,60 +461,999 @@ static const char *kv(const char *text, const char *key, char *out, size_t n)
     return out;
 }
 
-// ----------------------------------------------------------------- UI ---
+// --------------------------------------------------------- the look ---
+//
+// Material You (Material 3), dark scheme from an orange seed, in the spirit
+// of OrangeFox Recovery; the steps follow Android's first-time setup:
+// welcome -> Wi-Fi -> package sets -> root password -> install -> a black
+// screen with the address for SSH that turns off while someone is logged in.
 
-static lv_font_t *f_title, *f_text, *f_small;
-static lv_obj_t *scr_main, *scr_wifi, *scr_pass, *scr_pkgs, *scr_rootpw;
-static lv_obj_t *l_modem, *l_wifi, *l_ip, *l_usb, *l_msg, *l_ssh, *l_prog, *bar;
-static lv_obj_t *b_wifi, *b_install, *b_rootpw;
-static lv_obj_t *wifi_list, *l_wifi_head, *l_pass_head, *ta_pass, *l_pass_msg, *kb_pass;
-static lv_obj_t *pkgs_box, *l_pkgs_msg, *ta_root, *l_root_msg, *kb_root;
-static char cur_ssid[64], cur_sec[64];
-static char nets[40][2][64];
-static int n_nets;
-static char pkg_ids[16][32];
-static lv_obj_t *pkg_cb[16];
-static int n_pkgs;
-static int online, installing;
+#define DP(x) ((int32_t)((x) * 7 / 2))  // 1440 px wide panel: about 411 dp
+#define C(x) lv_color_hex(x)
 
-static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, const char *text)
+enum {
+    C_PRIMARY = 0xFFB68B, C_ON_PRIMARY = 0x522300, C_PRIMARY_CONT = 0x743500,
+    C_ON_PRIMARY_CONT = 0xFFDBC9, C_SECONDARY = 0xE5BFA9, C_SEC_CONT = 0x5D4130,
+    C_ON_SEC_CONT = 0xFFDBC9, C_TER_CONT = 0x4A4819, C_ON_TER_CONT = 0xE7E3A6,
+    C_SURFACE = 0x1A120D, C_SC_LOW = 0x221A15, C_SC = 0x271E19, C_SC_HIGH = 0x322823,
+    C_SC_HIGHEST = 0x3D332D, C_ON_SURFACE = 0xF0DFD7, C_ON_SURFACE_VAR = 0xD7C2B8,
+    C_OUTLINE = 0x9F8D84, C_OUTLINE_VAR = 0x52443C, C_ERROR = 0xFFB4AB,
+    C_ERROR_CONT = 0x93000A, C_ON_ERROR_CONT = 0xFFDAD6, C_INV_SURFACE = 0xF0DFD7,
+    C_INV_ON = 0x382E29, C_INV_PRIMARY = 0x8F4C27, C_BLACK = 0x000000,
+};
+
+// Material Icons, as UTF-8 (the font maps them to private-use code points).
+#define I_WIFI "\xEE\x98\xBE"
+#define I_LOCK "\xEE\xA2\x97"
+#define I_W4 "\xEE\x87\x98"
+#define I_W3 "\xEE\xAF\xA1"
+#define I_W2 "\xEE\xAF\x96"
+#define I_W1 "\xEE\xAF\xA4"
+#define I_BACK "\xEE\x97\x84"
+#define I_REFRESH "\xEE\x97\x95"
+#define I_CHECK "\xEE\x97\x8A"
+#define I_EYE "\xEE\xA3\xB4"
+#define I_EYE_OFF "\xEE\xA3\xB5"
+#define I_BKSP "\xEE\x85\x8A"
+#define I_ENTER "\xEE\x8C\x9B"
+#define I_CAPS "\xEE\x8C\x98"
+#define I_SHIFT "\xEE\x97\x98"
+#define I_TOWER "\xEE\xAE\xBA"
+#define I_USB "\xEE\x87\xA0"
+#define I_BAT "\xEE\x86\xA4"
+#define I_BAT_CH "\xEE\x86\xA3"
+#define I_DOWNLOAD "\xEF\x82\x90"
+#define I_TERMINAL "\xEE\xAE\x8E"
+#define I_CODE "\xEE\xA1\xAF"
+#define I_DESKTOP "\xEE\x8C\x8C"
+#define I_BOX "\xEE\x86\xA1"
+#define I_INFO "\xEE\xA2\x8E"
+#define I_ERROR "\xEE\x80\x80"
+#define I_SHIELD "\xEE\xA7\xA0"
+#define I_KEY "\xEE\x9C\xBC"
+#define I_ARROW_FWD "\xEE\x97\x88"
+
+static lv_font_t *f_disp, *f_head, *f_title, *f_tm, *f_body, *f_bodys, *f_label, *f_small,
+    *f_key, *f_pop, *f_ip, *i_hero, *i_xl, *i_l, *i_m, *i_s, *i_key;
+
+static lv_style_transition_dsc_t tr_fast, tr_slow;
+
+static lv_obj_t *box(lv_obj_t *p)
 {
-    lv_obj_t *l = lv_label_create(parent);
-    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_t *o = lv_obj_create(p);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_scrollable(o, false);
+    lv_obj_set_clickable(o, false);
+    lv_obj_set_size(o, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    return o;
+}
+
+static lv_obj_t *col(lv_obj_t *p, int32_t gap)
+{
+    lv_obj_t *o = box(p);
+    lv_obj_set_size(o, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(o, gap, 0);
+    return o;
+}
+
+static lv_obj_t *row(lv_obj_t *p, int32_t gap)
+{
+    lv_obj_t *o = box(p);
+    lv_obj_set_size(o, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(o, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(o, gap, 0);
+    return o;
+}
+
+static lv_obj_t *text(lv_obj_t *p, const lv_font_t *f, uint32_t color, const char *t)
+{
+    lv_obj_t *l = lv_label_create(p);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, C(color), 0);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_width(l, lv_pct(100));
-    lv_label_set_text(l, text);
+    lv_label_set_text(l, t);
     return l;
 }
 
-static lv_obj_t *button(lv_obj_t *parent, const char *text, lv_event_cb_t cb, void *data)
+static lv_obj_t *icon(lv_obj_t *p, const lv_font_t *f, uint32_t color, const char *glyph)
 {
-    lv_obj_t *b = lv_button_create(parent);
-    lv_obj_set_width(b, lv_pct(100));
-    lv_obj_set_style_pad_ver(b, 36, 0);
+    lv_obj_t *l = lv_label_create(p);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, C(color), 0);
+    lv_label_set_text(l, glyph);
+    return l;
+}
+
+static lv_obj_t *icon_circle(lv_obj_t *p, int32_t size, uint32_t bg, uint32_t fg, const char *glyph,
+                             const lv_font_t *f)
+{
+    lv_obj_t *o = box(p);
+    lv_obj_set_size(o, size, size);
+    lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(o, C(bg), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_t *i = icon(o, f, fg, glyph);
+    lv_obj_center(i);
+    return o;
+}
+
+static void set_text(lv_obj_t *l, const char *t)  // no redraw when nothing changed
+{
+    if (strcmp(lv_label_get_text(l), t))
+        lv_label_set_text(l, t);
+}
+
+static lv_color_t mix(uint32_t over, uint32_t base, int pct)
+{
+    return lv_color_mix(C(over), C(base), (uint8_t)(pct * 255 / 100));
+}
+
+// --- small animations
+
+static void ex_opa(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
+static void ex_ty(void *o, int32_t v) { lv_obj_set_style_translate_y(o, v, 0); }
+static void ex_tx(void *o, int32_t v) { lv_obj_set_style_translate_x(o, v, 0); }
+static void ex_size(void *o, int32_t v) { lv_obj_set_size(o, v, v); }
+
+static void anim(void *o, lv_anim_exec_xcb_t cb, int32_t from, int32_t to, uint32_t ms, uint32_t delay,
+                 lv_anim_path_cb_t path)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, cb);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_duration(&a, ms);
+    lv_anim_set_delay(&a, delay);
+    lv_anim_set_path_cb(&a, path ? path : lv_anim_path_ease_out);
+    if (delay)
+        cb(o, from);
+    lv_anim_start(&a);
+}
+
+// Fades and lifts an object into place.
+static void enter(lv_obj_t *o, uint32_t delay)
+{
+    anim(o, ex_opa, 0, 255, 360, delay, NULL);
+    anim(o, ex_ty, DP(28), 0, 420, delay, NULL);
+}
+
+// A slow pulse, for "waiting".
+static void breathe(lv_obj_t *o, int on)
+{
+    int running = lv_anim_get(o, ex_opa) != NULL;
+    if (on && running)
+        return;
+    lv_anim_delete(o, ex_opa);
+    if (!on) {
+        lv_obj_set_style_opa(o, 255, 0);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, ex_opa);
+    lv_anim_set_values(&a, 60, 255);
+    lv_anim_set_duration(&a, 900);
+    lv_anim_set_reverse_duration(&a, 900);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+// A sideways shake, for a wrong password.
+static void ex_shake(void *o, int32_t v)
+{
+    int32_t amp = DP(10) * (1000 - v) / 1000;
+    lv_obj_set_style_translate_x(o, amp * lv_trigo_sin((int16_t)(v * 1080 / 1000 % 360)) / 32767, 0);
+}
+static void shake(lv_obj_t *o) { anim(o, ex_shake, 0, 1000, 450, 0, lv_anim_path_linear); }
+
+// --- buttons
+
+enum { B_FILLED, B_TONAL, B_TEXT };
+static lv_style_t st_btn, st_btn_pr, st_filled, st_filled_pr, st_tonal, st_tonal_pr, st_tbtn,
+    st_tbtn_pr, st_dis, st_row, st_row_pr, st_ibtn_pr;
+
+static void styles_init(void)
+{
+    static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, LV_STYLE_BG_OPA,
+                                            LV_STYLE_TRANSFORM_WIDTH, LV_STYLE_TRANSFORM_HEIGHT,
+                                            LV_STYLE_TEXT_COLOR, LV_STYLE_BORDER_COLOR,
+                                            LV_STYLE_PROP_INV};
+    lv_style_transition_dsc_init(&tr_fast, props, lv_anim_path_ease_out, 70, 0, NULL);
+    lv_style_transition_dsc_init(&tr_slow, props, lv_anim_path_ease_out, 260, 0, NULL);
+
+    lv_style_init(&st_btn);
+    lv_style_set_radius(&st_btn, LV_RADIUS_CIRCLE);
+    lv_style_set_height(&st_btn, DP(56));
+    lv_style_set_pad_hor(&st_btn, DP(26));
+    lv_style_set_bg_opa(&st_btn, LV_OPA_COVER);
+    lv_style_set_text_font(&st_btn, f_label);
+    lv_style_set_layout(&st_btn, LV_LAYOUT_FLEX);
+    lv_style_set_flex_flow(&st_btn, LV_FLEX_FLOW_ROW);
+    lv_style_set_flex_main_place(&st_btn, LV_FLEX_ALIGN_CENTER);
+    lv_style_set_flex_cross_place(&st_btn, LV_FLEX_ALIGN_CENTER);
+    lv_style_set_flex_track_place(&st_btn, LV_FLEX_ALIGN_CENTER);
+    lv_style_set_pad_column(&st_btn, DP(8));
+    lv_style_set_transition(&st_btn, &tr_slow);
+    lv_style_init(&st_btn_pr);
+    lv_style_set_transform_width(&st_btn_pr, -DP(3));
+    lv_style_set_transform_height(&st_btn_pr, -DP(2));
+    lv_style_set_transition(&st_btn_pr, &tr_fast);
+
+    lv_style_init(&st_filled);
+    lv_style_set_bg_color(&st_filled, C(C_PRIMARY));
+    lv_style_set_text_color(&st_filled, C(C_ON_PRIMARY));
+    lv_style_init(&st_filled_pr);
+    lv_style_set_bg_color(&st_filled_pr, mix(C_ON_PRIMARY, C_PRIMARY, 14));
+    lv_style_init(&st_tonal);
+    lv_style_set_bg_color(&st_tonal, C(C_SEC_CONT));
+    lv_style_set_text_color(&st_tonal, C(C_ON_SEC_CONT));
+    lv_style_init(&st_tonal_pr);
+    lv_style_set_bg_color(&st_tonal_pr, mix(C_ON_SEC_CONT, C_SEC_CONT, 14));
+    lv_style_init(&st_tbtn);
+    lv_style_set_bg_color(&st_tbtn, C(C_SURFACE));
+    lv_style_set_bg_opa(&st_tbtn, LV_OPA_TRANSP);
+    lv_style_set_text_color(&st_tbtn, C(C_PRIMARY));
+    lv_style_set_pad_hor(&st_tbtn, DP(14));
+    lv_style_init(&st_tbtn_pr);
+    lv_style_set_bg_color(&st_tbtn_pr, mix(C_PRIMARY, C_SURFACE, 14));
+    lv_style_set_bg_opa(&st_tbtn_pr, LV_OPA_COVER);
+    lv_style_init(&st_dis);
+    lv_style_set_bg_color(&st_dis, mix(C_ON_SURFACE, C_SURFACE, 12));
+    lv_style_set_text_color(&st_dis, mix(C_ON_SURFACE, C_SURFACE, 38));
+
+    lv_style_init(&st_row);
+    lv_style_set_bg_color(&st_row, C(C_SC));
+    lv_style_set_bg_opa(&st_row, LV_OPA_COVER);
+    lv_style_set_radius(&st_row, DP(6));
+    lv_style_set_pad_hor(&st_row, DP(18));
+    lv_style_set_pad_ver(&st_row, DP(14));
+    lv_style_set_transition(&st_row, &tr_slow);
+    lv_style_init(&st_row_pr);
+    lv_style_set_bg_color(&st_row_pr, C(C_SC_HIGHEST));
+    lv_style_set_transition(&st_row_pr, &tr_fast);
+
+    lv_style_init(&st_ibtn_pr);
+    lv_style_set_bg_color(&st_ibtn_pr, mix(C_ON_SURFACE, C_SURFACE, 12));
+    lv_style_set_bg_opa(&st_ibtn_pr, LV_OPA_COVER);
+    lv_style_set_transition(&st_ibtn_pr, &tr_fast);
+}
+
+static lv_obj_t *btn(lv_obj_t *p, int kind, const char *glyph, const char *t, lv_event_cb_t cb, void *data)
+{
+    lv_obj_t *b = box(p);
+    lv_obj_set_size(b, LV_SIZE_CONTENT, DP(56));
+    lv_obj_add_style(b, &st_btn, 0);
+    lv_obj_add_style(b, &st_btn_pr, LV_STATE_PRESSED);
+    lv_style_t *n = kind == B_FILLED ? &st_filled : kind == B_TONAL ? &st_tonal : &st_tbtn;
+    lv_style_t *pr = kind == B_FILLED ? &st_filled_pr : kind == B_TONAL ? &st_tonal_pr : &st_tbtn_pr;
+    lv_obj_add_style(b, n, 0);
+    lv_obj_add_style(b, pr, LV_STATE_PRESSED);
+    if (kind != B_TEXT)
+        lv_obj_add_style(b, &st_dis, LV_STATE_DISABLED);
+    else
+        lv_obj_set_style_text_color(b, mix(C_ON_SURFACE, C_SURFACE, 38), LV_STATE_DISABLED);
+    lv_obj_set_clickable(b, true);
+    if (glyph) {
+        lv_obj_t *i = lv_label_create(b);
+        lv_obj_set_style_text_font(i, i_m, 0);
+        lv_label_set_text(i, glyph);
+    }
     lv_obj_t *l = lv_label_create(b);
-    lv_obj_set_style_text_font(l, f_text, 0);
-    lv_label_set_text(l, text);
-    lv_obj_center(l);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, data);
+    lv_label_set_text(l, t);
+    if (cb)
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, data);
     return b;
 }
 
-static lv_obj_t *screen(void)
+static lv_obj_t *btn_label(lv_obj_t *b) { return lv_obj_get_child(b, -1); }
+
+static lv_obj_t *icon_btn(lv_obj_t *p, const char *glyph, lv_event_cb_t cb)
 {
-    lv_obj_t *s = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(s, lv_color_black(), 0);
-    lv_obj_set_style_pad_all(s, 60, 0);
-    lv_obj_set_style_pad_top(s, 140, 0);  // below the camera cut-out
-    lv_obj_set_style_pad_row(s, 36, 0);
-    lv_obj_set_flex_flow(s, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t *b = box(p);
+    lv_obj_set_size(b, DP(48), DP(48));
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b, C(C_SURFACE), 0);
+    lv_obj_set_style_transition(b, &tr_slow, 0);
+    lv_obj_add_style(b, &st_ibtn_pr, LV_STATE_PRESSED);
+    lv_obj_set_clickable(b, true);
+    lv_obj_t *i = icon(b, i_l, C_ON_SURFACE_VAR, glyph);
+    lv_obj_center(i);
+    if (cb)
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    return b;
+}
+
+static lv_obj_t *spinner(lv_obj_t *p, int32_t size, int32_t w, uint32_t color)
+{
+    lv_obj_t *s = lv_spinner_create(p);
+    lv_obj_remove_style_all(s);
+    lv_obj_set_size(s, size, size);
+    lv_obj_set_style_arc_width(s, w, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s, C(color), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(s, true, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(s, LV_OPA_TRANSP, 0);
+    lv_spinner_set_anim_params(s, 1100, 240);
+    lv_obj_set_clickable(s, false);
     return s;
 }
 
-static void msg(const char *text) { lv_label_set_text(l_msg, text); }
+// An indeterminate linear progress line (a segment sweeping a thin track).
+static void ex_sweep(void *o, int32_t v)
+{
+    lv_obj_t *track = lv_obj_get_parent(o);
+    int32_t w = lv_obj_get_width(track);
+    lv_obj_set_x(o, (w + lv_obj_get_width(o)) * v / 1000 - lv_obj_get_width(o));
+}
 
-// First line of a back end answer, without "op13-installer: ".
-static const char *short_err(char *out)
+static lv_obj_t *sweep_line(lv_obj_t *p)
+{
+    lv_obj_t *t = box(p);
+    lv_obj_set_size(t, lv_pct(100), DP(4));
+    lv_obj_set_style_radius(t, DP(2), 0);
+    lv_obj_set_style_bg_color(t, C(C_SEC_CONT), 0);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    lv_obj_set_style_clip_corner(t, true, 0);
+    lv_obj_t *s = box(t);
+    lv_obj_set_size(s, lv_pct(36), lv_pct(100));
+    lv_obj_set_style_radius(s, DP(2), 0);
+    lv_obj_set_style_bg_color(s, C(C_PRIMARY), 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    lv_obj_set_hidden(t, true);
+    return t;
+}
+
+static void sweep(lv_obj_t *t, int on)
+{
+    lv_obj_t *s = lv_obj_get_child(t, 0);
+    if (on == !lv_obj_is_hidden(t))
+        return;
+    lv_obj_set_hidden(t, !on);
+    lv_anim_delete(s, ex_sweep);
+    if (!on)
+        return;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s);
+    lv_anim_set_exec_cb(&a, ex_sweep);
+    lv_anim_set_values(&a, 0, 1000);
+    lv_anim_set_duration(&a, 1300);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+// --- screens: status bar on top, header, content, the Back/Next row
+
+#define TOP DP(66)  // below the status bar and the camera
+static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_rootpw, *s_install, *s_done;
+
+static lv_obj_t *screen(int black)
+{
+    lv_obj_t *s = lv_obj_create(NULL);
+    lv_obj_remove_style_all(s);
+    lv_obj_set_style_bg_color(s, C(black ? C_BLACK : C_SURFACE), 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_top(s, TOP, 0);
+    lv_obj_set_style_pad_hor(s, DP(24), 0);
+    lv_obj_set_style_pad_bottom(s, DP(20), 0);
+    lv_obj_set_style_pad_row(s, DP(16), 0);
+    lv_obj_set_flex_flow(s, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scrollable(s, false);
+    return s;
+}
+
+// Android setup look: a tonal icon, a headline, a line of text.
+static lv_obj_t *header(lv_obj_t *s, const char *glyph, const char *title, const char *sub, lv_obj_t **l_title,
+                        lv_obj_t **l_sub)
+{
+    lv_obj_t *h = col(s, DP(10));
+    lv_obj_set_style_pad_top(h, DP(18), 0);
+    icon_circle(h, DP(60), C_PRIMARY_CONT, C_ON_PRIMARY_CONT, glyph, i_l);
+    lv_obj_t *t = text(h, f_head, C_ON_SURFACE, title);
+    lv_obj_set_style_pad_top(t, DP(10), 0);
+    lv_obj_t *u = text(h, f_body, C_ON_SURFACE_VAR, sub);
+    if (l_title)
+        *l_title = t;
+    if (l_sub)
+        *l_sub = u;
+    return h;
+}
+
+static lv_obj_t *grow(lv_obj_t *s)  // the content between header and buttons
+{
+    lv_obj_t *c = col(s, DP(8));
+    lv_obj_set_flex_grow(c, 1);
+    lv_obj_set_style_pad_top(c, DP(14), 0);
+    return c;
+}
+
+static lv_obj_t *nav(lv_obj_t *s, lv_obj_t **left, const char *lt, lv_event_cb_t lcb, lv_obj_t **right,
+                     const char *rt, const char *rglyph, lv_event_cb_t rcb)
+{
+    lv_obj_t *r = row(s, DP(8));
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *l = lt ? btn(r, B_TEXT, NULL, lt, lcb, NULL) : box(r);
+    lv_obj_t *x = btn(r, B_FILLED, NULL, rt, rcb, NULL);
+    if (rglyph) {  // the icon after the text, as "Next ->"
+        lv_obj_t *i = lv_label_create(x);
+        lv_obj_set_style_text_font(i, i_m, 0);
+        lv_label_set_text(i, rglyph);
+    }
+    if (left)
+        *left = l;
+    if (right)
+        *right = x;
+    return r;
+}
+
+static int going_back;
+static void screen_entered(lv_obj_t *s);
+static void go(lv_obj_t *s, int forward)
+{
+    if (lv_screen_active() == s)
+        return;
+    going_back = !forward;
+    lv_screen_load_anim(s, forward ? LV_SCREEN_LOAD_ANIM_MOVE_LEFT : LV_SCREEN_LOAD_ANIM_MOVE_RIGHT, 340, 0,
+                        false);
+    screen_entered(s);
+}
+
+// --- status bar and snackbar, on the top layer above every screen
+
+static lv_obj_t *sb, *sb_time, *sb_bat_i, *sb_bat, *snack, *snack_l;
+static lv_timer_t *snack_t;
+
+static void status_bar(void)
+{
+    sb = row(lv_layer_top(), DP(4));
+    lv_obj_set_style_pad_hor(sb, DP(28), 0);
+    lv_obj_set_y(sb, DP(12));
+    sb_time = icon(sb, f_small, C_ON_SURFACE, "");
+    lv_obj_t *sp = box(sb);
+    lv_obj_set_flex_grow(sp, 1);
+    sb_bat_i = icon(sb, i_m, C_ON_SURFACE, I_BAT);
+    sb_bat = icon(sb, f_small, C_ON_SURFACE, "");
+}
+
+static void snack_hide(lv_timer_t *t)
+{
+    (void)t;
+    snack_t = NULL;
+    anim(snack, ex_opa, 255, 0, 220, 0, NULL);
+    anim(snack, ex_ty, 0, DP(20), 220, 0, NULL);
+}
+
+static int32_t kb_h;
+static int kb_up;
+static void snackbar(const char *t)
+{
+    lv_label_set_text(snack_l, t);
+    lv_obj_align(snack, LV_ALIGN_BOTTOM_MID, 0, -(kb_up ? kb_h + DP(12) : DP(100)));
+    lv_obj_move_foreground(snack);
+    anim(snack, ex_opa, 0, 255, 220, 0, NULL);
+    anim(snack, ex_ty, DP(24), 0, 300, 0, NULL);
+    if (snack_t)
+        lv_timer_delete(snack_t);
+    snack_t = lv_timer_create(snack_hide, 3800, NULL);
+    lv_timer_set_repeat_count(snack_t, 1);
+}
+
+static void snackbar_make(void)
+{
+    snack = box(lv_layer_top());
+    lv_obj_set_size(snack, lv_pct(92), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(snack, C(C_INV_SURFACE), 0);
+    lv_obj_set_style_bg_opa(snack, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(snack, DP(8), 0);
+    lv_obj_set_style_pad_hor(snack, DP(18), 0);
+    lv_obj_set_style_pad_ver(snack, DP(14), 0);
+    lv_obj_set_style_shadow_width(snack, DP(10), 0);
+    lv_obj_set_style_shadow_opa(snack, LV_OPA_50, 0);
+    snack_l = text(snack, f_body, C_INV_ON, "");
+    lv_obj_set_style_opa(snack, 0, 0);
+}
+
+// ------------------------------------------------------- the keyboard ---
+//
+// One keyboard on the top layer, slid up under the field it types into, like
+// a phone's: a number row, letters, two pages of symbols (every printable
+// ASCII character: Wi-Fi passwords are ASCII), a bubble above the pressed key
+// with its character, Shift (tap: one capital, tap twice: Caps Lock), and
+// Backspace that repeats while held.
+
+enum { K_CHAR, K_SHIFT, K_BKSP, K_ENTER, K_SPACE, K_MODE };
+typedef struct {
+    lv_obj_t *obj, *lbl;
+    char lo[2], up[2];
+    uint8_t kind, arg, layout;
+} kbkey_t;
+static kbkey_t keys[160];
+static int n_keys, shift, kb_layout;
+static uint32_t shift_tap;
+static lv_obj_t *kb, *kb_lay[3], *bubble, *bubble_l;
+static int32_t KW, KH, KG;
+static struct field *kb_field;
+static void (*kb_enter)(void);
+
+struct field {
+    lv_obj_t *wrap, *ta, *lbl, *eye, *help, *count;
+    const char *hint;
+    int min;
+};
+static void field_focus(struct field *f, int on);
+static void field_changed(struct field *f);
+
+static lv_style_t st_key, st_key_pr, st_key_fn, st_key_fn_pr, st_key_enter, st_key_enter_pr, st_key_on,
+    st_key_lock;
+
+static void key_labels(void)
+{
+    for (int i = 0; i < n_keys; i++) {
+        kbkey_t *k = &keys[i];
+        if (k->kind == K_CHAR && k->up[0] != k->lo[0])
+            lv_label_set_text(k->lbl, shift ? k->up : k->lo);
+        if (k->kind == K_SHIFT) {
+            lv_label_set_text(k->lbl, shift == 2 ? I_CAPS : I_SHIFT);
+            lv_obj_set_state(k->obj, LV_STATE_CHECKED, shift == 1);
+            lv_obj_set_state(k->obj, LV_STATE_USER_1, shift == 2);
+        }
+    }
+}
+
+static void kb_set_layout(int l)
+{
+    kb_layout = l;
+    for (int i = 0; i < 3; i++)
+        lv_obj_set_hidden(kb_lay[i], i != l);
+}
+
+static void bubble_show(kbkey_t *k)
+{
+    lv_area_t a;
+    lv_obj_get_coords(k->obj, &a);
+    int32_t w = lv_area_get_width(&a) + DP(14), h = KH + DP(34);
+    lv_obj_set_size(bubble, w, h);
+    lv_obj_set_pos(bubble, a.x1 - DP(7), a.y1 - h + DP(4));
+    lv_label_set_text(bubble_l, shift ? k->up : k->lo);
+    lv_obj_set_hidden(bubble, false);
+    lv_obj_move_foreground(bubble);
+    anim(bubble, ex_opa, 120, 255, 60, 0, NULL);
+    anim(bubble, ex_ty, DP(12), 0, 90, 0, NULL);
+}
+
+static void ta_insert(const char *s)
+{
+    if (!kb_field)
+        return;
+    lv_textarea_add_text(kb_field->ta, s);
+    field_changed(kb_field);
+}
+
+static void key_down(kbkey_t *k)
+{
+    if (k->kind == K_CHAR)
+        bubble_show(k);
+    if (k->kind == K_BKSP && kb_field) {
+        lv_textarea_delete_char(kb_field->ta);
+        field_changed(kb_field);
+    }
+}
+
+static void key_up(kbkey_t *k)
+{
+    (void)k;
+    lv_obj_set_hidden(bubble, true);
+}
+
+static void key_click(kbkey_t *k)
+{
+    switch (k->kind) {
+    case K_CHAR:
+        ta_insert(shift ? k->up : k->lo);
+        if (shift == 1) {
+            shift = 0;
+            key_labels();
+        }
+        break;
+    case K_SPACE:
+        ta_insert(" ");
+        break;
+    case K_SHIFT: {
+        uint32_t now = lv_tick_get();
+        if (shift == 0)
+            shift = 1;
+        else if (shift == 1 && now - shift_tap < 450)
+            shift = 2;
+        else
+            shift = 0;
+        shift_tap = now;
+        key_labels();
+        break;
+    }
+    case K_MODE:
+        kb_set_layout(k->arg);
+        break;
+    case K_ENTER:
+        if (kb_enter)
+            kb_enter();
+        break;
+    }
+}
+
+static void key_event(lv_event_t *e)
+{
+    kbkey_t *k = lv_event_get_user_data(e);
+    switch (lv_event_get_code(e)) {
+    case LV_EVENT_PRESSED:
+        key_down(k);
+        break;
+    case LV_EVENT_RELEASED:
+    case LV_EVENT_PRESS_LOST:
+        key_up(k);
+        break;
+    case LV_EVENT_CLICKED:
+        key_click(k);
+        break;
+    case LV_EVENT_LONG_PRESSED_REPEAT:
+        if (k->kind == K_BKSP && kb_field) {
+            lv_textarea_delete_char(kb_field->ta);
+            field_changed(kb_field);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void kb_styles(void)
+{
+    lv_style_init(&st_key);
+    lv_style_set_radius(&st_key, DP(8));
+    lv_style_set_bg_opa(&st_key, LV_OPA_COVER);
+    lv_style_set_bg_color(&st_key, C(C_SC_HIGHEST));
+    lv_style_set_text_color(&st_key, C(C_ON_SURFACE));
+    lv_style_set_text_font(&st_key, f_key);
+    lv_style_set_transition(&st_key, &tr_slow);
+    lv_style_init(&st_key_pr);
+    lv_style_set_bg_color(&st_key_pr, mix(C_ON_SURFACE, C_SC_HIGHEST, 22));
+    lv_style_set_transition(&st_key_pr, &tr_fast);
+    lv_style_init(&st_key_fn);
+    lv_style_set_bg_color(&st_key_fn, C(C_SEC_CONT));
+    lv_style_set_text_color(&st_key_fn, C(C_ON_SEC_CONT));
+    lv_style_set_text_font(&st_key_fn, f_label);
+    lv_style_init(&st_key_fn_pr);
+    lv_style_set_bg_color(&st_key_fn_pr, mix(C_ON_SEC_CONT, C_SEC_CONT, 22));
+    lv_style_init(&st_key_enter);
+    lv_style_set_bg_color(&st_key_enter, C(C_PRIMARY));
+    lv_style_set_text_color(&st_key_enter, C(C_ON_PRIMARY));
+    lv_style_set_radius(&st_key_enter, DP(16));
+    lv_style_init(&st_key_enter_pr);
+    lv_style_set_bg_color(&st_key_enter_pr, mix(C_ON_PRIMARY, C_PRIMARY, 18));
+    lv_style_init(&st_key_on);  // Shift for one capital
+    lv_style_set_bg_color(&st_key_on, C(C_PRIMARY_CONT));
+    lv_style_set_text_color(&st_key_on, C(C_ON_PRIMARY_CONT));
+    lv_style_init(&st_key_lock);  // Caps Lock
+    lv_style_set_bg_color(&st_key_lock, C(C_PRIMARY));
+    lv_style_set_text_color(&st_key_lock, C(C_ON_PRIMARY));
+}
+
+static lv_obj_t *kb_row(lv_obj_t *lay)
+{
+    lv_obj_t *r = row(lay, KG);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    return r;
+}
+
+// UNITS in tenths of a letter key; 0 = take the rest of the row.
+static kbkey_t *kb_key(lv_obj_t *r, int layout, int kind, char c, const char *label, int units, int arg)
+{
+    kbkey_t *k = &keys[n_keys++];
+    k->kind = (uint8_t)kind;
+    k->arg = (uint8_t)arg;
+    k->layout = (uint8_t)layout;
+    k->lo[0] = c;
+    k->up[0] = (char)toupper((unsigned char)c);
+    k->obj = box(r);
+    lv_obj_set_clickable(k->obj, true);
+    lv_obj_add_style(k->obj, &st_key, 0);
+    lv_obj_add_style(k->obj, &st_key_pr, LV_STATE_PRESSED);
+    if (kind == K_ENTER) {
+        lv_obj_add_style(k->obj, &st_key_enter, 0);
+        lv_obj_add_style(k->obj, &st_key_enter_pr, LV_STATE_PRESSED);
+    } else if (kind != K_CHAR && kind != K_SPACE) {
+        lv_obj_add_style(k->obj, &st_key_fn, 0);
+        lv_obj_add_style(k->obj, &st_key_fn_pr, LV_STATE_PRESSED);
+    }
+    if (kind == K_SHIFT) {
+        lv_obj_add_style(k->obj, &st_key_on, LV_STATE_CHECKED);
+        lv_obj_add_style(k->obj, &st_key_lock, LV_STATE_USER_1);
+    }
+    int32_t w = units ? (KW * units + KG * (units - 10)) / 10 : 1;
+    lv_obj_set_size(k->obj, w, KH);
+    if (!units)
+        lv_obj_set_flex_grow(k->obj, 1);
+    k->lbl = lv_label_create(k->obj);
+    if (kind == K_SHIFT || kind == K_BKSP || kind == K_ENTER)
+        lv_obj_set_style_text_font(k->lbl, i_key, 0);
+    if (kind == K_SPACE) {
+        lv_obj_set_style_text_font(k->lbl, f_small, 0);
+        lv_obj_set_style_text_color(k->lbl, C(C_ON_SURFACE_VAR), 0);
+    }
+    lv_label_set_text(k->lbl, label ? label : k->lo);
+    lv_obj_center(k->lbl);
+    lv_obj_add_event_cb(k->obj, key_event, LV_EVENT_ALL, k);
+    return k;
+}
+
+static void kb_chars(lv_obj_t *r, int layout, const char *s)
+{
+    for (; *s; s++)
+        kb_key(r, layout, K_CHAR, *s, NULL, 10, 0);
+}
+
+static void kb_geom(void)
+{
+    KG = DP(5);
+    KW = (1440 - 2 * DP(4) - 9 * KG) / 10;
+    KH = DP(50);
+    kb_h = DP(10) + 5 * KH + 4 * DP(7) + DP(18);
+}
+
+static void kb_make(void)
+{
+    kb_styles();
+    int32_t pad = DP(4);
+    kb = box(lv_layer_top());
+    lv_obj_set_size(kb, lv_pct(100), kb_h);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(kb, C(C_SC), 0);
+    lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(kb, DP(24), 0);
+    lv_obj_set_style_pad_top(kb, DP(10), 0);
+    lv_obj_set_style_pad_hor(kb, pad, 0);
+    static const char *r1[3] = {"qwertyuiop", "@#$%&-+()/", "~`|\\^@#$%&"};
+    static const char *r2[3] = {"asdfghjkl", "*\"':;!?_=", "*\"':;!?_="};
+    for (int l = 0; l < 3; l++) {
+        lv_obj_t *lay = col(kb, DP(7));
+        kb_lay[l] = lay;
+        kb_chars(kb_row(lay), l, "1234567890");
+        kb_chars(kb_row(lay), l, r1[l]);
+        kb_chars(kb_row(lay), l, r2[l]);
+        lv_obj_t *r = kb_row(lay);
+        if (l == 0) {
+            kb_key(r, l, K_SHIFT, 0, I_SHIFT, 15, 0);
+            kb_chars(r, l, "zxcvbnm");
+        } else {
+            kb_key(r, l, K_MODE, 0, l == 1 ? "=\\<" : "?123", 15, l == 1 ? 2 : 1);
+            kb_chars(r, l, "<>[]{}");
+        }
+        kb_key(r, l, K_BKSP, 0, I_BKSP, 15, 0);
+        r = kb_row(lay);
+        kb_key(r, l, K_MODE, 0, l == 0 ? "?123" : "ABC", 15, l == 0 ? 1 : 0);
+        kb_key(r, l, K_CHAR, ',', NULL, 10, 0);
+        kb_key(r, l, K_SPACE, ' ', "пробел", 0, 0);
+        kb_key(r, l, K_CHAR, '.', NULL, 10, 0);
+        kb_key(r, l, K_ENTER, 0, I_ENTER, 15, 0);
+    }
+    kb_set_layout(0);
+    bubble = box(lv_layer_top());
+    lv_obj_set_style_bg_color(bubble, mix(C_ON_SURFACE, C_SC_HIGHEST, 14), 0);
+    lv_obj_set_style_bg_opa(bubble, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(bubble, DP(12), 0);
+    lv_obj_set_style_shadow_width(bubble, DP(12), 0);
+    lv_obj_set_style_shadow_opa(bubble, LV_OPA_60, 0);
+    bubble_l = icon(bubble, f_pop, C_ON_SURFACE, "");
+    lv_obj_align(bubble_l, LV_ALIGN_TOP_MID, 0, DP(6));
+    lv_obj_set_hidden(bubble, true);
+    lv_obj_set_style_translate_y(kb, kb_h, 0);
+    lv_obj_set_hidden(kb, true);
+}
+
+static void kb_hidden_done(lv_anim_t *a)
+{
+    (void)a;
+    if (!kb_up)
+        lv_obj_set_hidden(kb, true);
+}
+
+static void kb_attach(struct field *f, void (*enter_cb)(void))
+{
+    if (kb_field && kb_field != f)
+        field_focus(kb_field, 0);
+    kb_field = f;
+    kb_enter = enter_cb;
+    field_focus(f, 1);
+    shift = 0;
+    key_labels();
+    if (!kb_up) {
+        kb_up = 1;
+        kb_set_layout(0);
+        lv_obj_set_hidden(kb, false);
+        anim(kb, ex_ty, kb_h, 0, 360, 80, lv_anim_path_ease_out);
+    }
+}
+
+static void kb_detach(void)
+{
+    if (kb_field)
+        field_focus(kb_field, 0);
+    kb_field = NULL;
+    lv_obj_set_hidden(bubble, true);
+    if (kb_up) {
+        kb_up = 0;
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, kb);
+        lv_anim_set_exec_cb(&a, ex_ty);
+        lv_anim_set_values(&a, 0, kb_h);
+        lv_anim_set_duration(&a, 260);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
+        lv_anim_set_completed_cb(&a, kb_hidden_done);
+        lv_anim_start(&a);
+    }
+}
+
+// ------------------------------------------------- the password field ---
+//
+// Material outlined text field: the label floats onto the border when the
+// field has focus or text, an eye shows the password, the help line turns
+// red with a shake on a wrong password, a counter shows how many characters
+// there are (the dots alone are hard to count).
+
+static void ex_lbl_float(void *o, int32_t v)  // 0: inside as a hint, 1000: on the border
+{
+    struct field *f = o;
+    int32_t h = lv_obj_get_height(f->wrap);
+    int32_t inside = (h - lv_font_get_line_height(f_body)) / 2 - DP(1);
+    int32_t top = -lv_font_get_line_height(f_small) / 2 - DP(1);
+    lv_obj_set_y(f->lbl, inside + (top - inside) * v / 1000);
+    lv_obj_set_style_text_font(f->lbl, v > 500 ? f_small : f_body, 0);
+}
+
+static int field_floated(struct field *f)
+{
+    return lv_obj_has_state(f->ta, LV_STATE_FOCUSED) || lv_textarea_get_text(f->ta)[0];
+}
+
+static void field_float(struct field *f, int up, int animated)
+{
+    if (!animated) {
+        ex_lbl_float(f, up ? 1000 : 0);
+        return;
+    }
+    anim(f, ex_lbl_float, up ? 0 : 1000, up ? 1000 : 0, 180, 0, lv_anim_path_ease_out);
+}
+
+static void field_style(struct field *f, int err)
+{
+    int focus = lv_obj_has_state(f->ta, LV_STATE_FOCUSED);
+    uint32_t c = err ? C_ERROR : focus ? C_PRIMARY : C_OUTLINE;
+    lv_obj_set_style_border_color(f->wrap, C(c), 0);
+    lv_obj_set_style_border_width(f->wrap, focus || err ? DP(2) : DP(1), 0);
+    lv_obj_set_style_text_color(f->lbl, C(err ? C_ERROR : focus ? C_PRIMARY : C_ON_SURFACE_VAR), 0);
+    lv_obj_set_style_text_color(f->help, C(err ? C_ERROR : C_ON_SURFACE_VAR), 0);
+}
+
+static void field_focus(struct field *f, int on)
+{
+    int was = field_floated(f);
+    lv_obj_set_state(f->ta, LV_STATE_FOCUSED, on);
+    lv_obj_send_event(f->ta, on ? LV_EVENT_FOCUSED : LV_EVENT_DEFOCUSED, NULL);
+    int now = field_floated(f);
+    if (was != now)
+        field_float(f, now, 1);
+    field_style(f, 0);
+}
+
+static void field_error(struct field *f, const char *msg)
+{
+    set_text(f->help, msg);
+    field_style(f, 1);
+    shake(f->wrap);
+}
+
+static void field_changed(struct field *f)
+{
+    if (!lv_obj_has_state(f->ta, LV_STATE_FOCUSED))
+        field_float(f, field_floated(f), 0);
+    char t[16];
+    int n = (int)strlen(lv_textarea_get_text(f->ta));
+    snprintf(t, sizeof(t), "%d", n);
+    set_text(f->count, n ? t : "");
+    set_text(f->help, f->hint);
+    field_style(f, 0);
+}
+
+static void field_eye(lv_event_t *e)
+{
+    struct field *f = lv_event_get_user_data(e);
+    bool hidden = lv_textarea_get_password_mode(f->ta);
+    lv_textarea_set_password_mode(f->ta, !hidden);
+    lv_label_set_text(lv_obj_get_child(f->eye, 0), hidden ? I_EYE_OFF : I_EYE);
+}
+
+static void field_set(struct field *f, const char *t)
+{
+    lv_textarea_set_text(f->ta, t);
+    field_changed(f);
+    field_float(f, field_floated(f), 0);
+}
+
+static void field_make(struct field *f, lv_obj_t *p, const char *label, const char *hint, lv_event_cb_t click)
+{
+    f->hint = hint;
+    lv_obj_t *c = col(p, DP(4));
+    lv_obj_set_style_pad_top(c, DP(10), 0);  // room for the label on the border
+    lv_obj_set_overflow_visible(c, true);
+    f->wrap = box(c);
+    lv_obj_set_size(f->wrap, lv_pct(100), DP(64));
+    lv_obj_set_style_radius(f->wrap, DP(10), 0);
+    lv_obj_set_style_border_width(f->wrap, DP(1), 0);
+    lv_obj_set_style_border_color(f->wrap, C(C_OUTLINE), 0);
+    lv_obj_set_overflow_visible(f->wrap, true);
+    lv_obj_set_clickable(f->wrap, true);
+    lv_obj_add_event_cb(f->wrap, click, LV_EVENT_CLICKED, f);
+
+    f->ta = lv_textarea_create(f->wrap);
+    lv_obj_remove_style_all(f->ta);
+    lv_obj_set_size(f->ta, lv_pct(100), lv_pct(100));
+    lv_textarea_set_one_line(f->ta, true);
+    lv_textarea_set_password_mode(f->ta, true);
+    lv_textarea_set_password_bullet(f->ta, "\xE2\x80\xA2");
+    lv_textarea_set_password_show_time(f->ta, 1200);  // the last character shows a moment
+    lv_textarea_set_max_length(f->ta, 63);
+    lv_obj_set_style_text_font(f->ta, f_title, 0);
+    lv_obj_set_style_text_color(f->ta, C(C_ON_SURFACE), 0);
+    lv_obj_set_style_pad_left(f->ta, DP(16), 0);
+    lv_obj_set_style_pad_right(f->ta, DP(56), 0);
+    lv_obj_set_style_pad_top(f->ta, (DP(64) - lv_font_get_line_height(f_title)) / 2, 0);
+    lv_obj_set_scrollbar_mode(f->ta, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_border_side(f->ta, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
+    lv_obj_set_style_border_width(f->ta, DP(1), LV_PART_CURSOR);
+    lv_obj_set_style_border_color(f->ta, C(C_PRIMARY), LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(f->ta, 500, LV_PART_CURSOR);
+    lv_obj_add_event_cb(f->ta, click, LV_EVENT_CLICKED, f);
+
+    // On the column, not the box: text inside the box is cut at its border.
+    f->lbl = icon(c, f_body, C_ON_SURFACE_VAR, label);
+    lv_obj_set_ignore_layout(f->lbl, true);
+    lv_obj_set_x(f->lbl, DP(12));
+    lv_obj_set_style_bg_color(f->lbl, C(C_SURFACE), 0);
+    lv_obj_set_style_bg_opa(f->lbl, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(f->lbl, DP(4), 0);
+
+    f->eye = icon_btn(f->wrap, I_EYE, NULL);
+    lv_obj_align(f->eye, LV_ALIGN_RIGHT_MID, -DP(6), 0);
+    lv_obj_add_event_cb(f->eye, field_eye, LV_EVENT_CLICKED, f);
+
+    lv_obj_t *r = row(c, DP(8));
+    lv_obj_set_style_pad_hor(r, DP(16), 0);
+    f->help = text(r, f_bodys, C_ON_SURFACE_VAR, hint);
+    lv_obj_set_flex_grow(f->help, 1);
+    f->count = icon(r, f_bodys, C_ON_SURFACE_VAR, "");
+    lv_obj_update_layout(f->wrap);
+    field_float(f, 0, 0);
+}
+
+// ----------------------------------------------------------- screens ---
+
+static char cur_ssid[64], cur_sec[64];
+static char nets[40][2][64];
+static int n_nets, online, wlan_up, scanning, connecting;
+static char pkg_ids[16][32];
+static lv_obj_t *pkg_sw[16];
+static int n_pkgs;
+static char st_inst[16], st_ip[64], st_usb[64], st_ssid[128], st_sshpw[8];
+static int st_pct, ssh_clients;
+
+static void show_state(const char *t);
+static const char *short_err(char *out)  // first line of an answer, without "op13-installer: "
 {
     char *p = strstr(out, "op13-installer: ");
     if (p)
@@ -496,7 +1470,7 @@ static const char *ru(const char *e)
     if (strstr(e, "password was not accepted"))
         return "Пароль не подошёл";
     if (strstr(e, "8 to 63"))
-        return "В пароле WPA от 8 до 63 символов";
+        return "В пароле Wi-Fi от 8 до 63 символов";
     if (strstr(e, "802.1X"))
         return "Сети с логином (802.1X) пока не поддерживаются";
     if (strstr(e, "no wlan0") || strstr(e, "no wlan"))
@@ -506,34 +1480,155 @@ static const char *ru(const char *e)
     return e;
 }
 
-static void go_main(lv_event_t *e)
+// --- welcome
+
+static lv_obj_t *w_orbit, *w_modem, *w_modem_dot, *w_wifi, *w_wifi_dot, *w_next;
+
+static void ex_rot(void *o, int32_t v) { lv_arc_set_rotation(o, v); }
+
+static lv_obj_t *chip(lv_obj_t *p, const char *glyph, lv_obj_t **l, lv_obj_t **dot)
 {
-    (void)e;
-    lv_screen_load(scr_main);
+    lv_obj_t *c = row(p, DP(8));
+    lv_obj_set_size(c, LV_SIZE_CONTENT, DP(36));
+    lv_obj_set_style_pad_hor(c, DP(12), 0);
+    lv_obj_set_style_radius(c, DP(10), 0);
+    lv_obj_set_style_border_width(c, DP(1), 0);
+    lv_obj_set_style_border_color(c, C(C_OUTLINE_VAR), 0);
+    icon(c, i_m, C_PRIMARY, glyph);
+    *l = icon(c, f_bodys, C_ON_SURFACE_VAR, "");
+    *dot = box(c);
+    lv_obj_set_size(*dot, DP(8), DP(8));
+    lv_obj_set_style_radius(*dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(*dot, C(C_PRIMARY), 0);
+    lv_obj_set_style_bg_opa(*dot, LV_OPA_COVER, 0);
+    return c;
 }
 
-// --- Wi-Fi list
+static void open_net(lv_event_t *e);
 
+static void build_welcome(void)
+{
+    s_welcome = screen(0);
+    lv_obj_t *art = box(s_welcome);  // a tonal disc with an orbit around it
+    lv_obj_set_size(art, lv_pct(100), DP(300));
+    lv_obj_t *disc = icon_circle(art, DP(196), C_PRIMARY_CONT, C_ON_PRIMARY_CONT, I_TERMINAL, i_hero);
+    lv_obj_center(disc);
+    w_orbit = lv_arc_create(art);
+    lv_obj_remove_style_all(w_orbit);
+    lv_obj_set_size(w_orbit, DP(256), DP(256));
+    lv_obj_center(w_orbit);
+    lv_arc_set_bg_angles(w_orbit, 0, 360);
+    lv_arc_set_angles(w_orbit, 0, 70);
+    lv_obj_set_style_arc_width(w_orbit, DP(3), 0);
+    lv_obj_set_style_arc_color(w_orbit, C(C_OUTLINE_VAR), 0);
+    lv_obj_set_style_arc_width(w_orbit, DP(5), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(w_orbit, C(C_PRIMARY), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(w_orbit, true, LV_PART_INDICATOR);
+    lv_obj_set_clickable(w_orbit, false);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, w_orbit);
+    lv_anim_set_exec_cb(&a, ex_rot);
+    lv_anim_set_values(&a, 0, 360);
+    lv_anim_set_duration(&a, 6000);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);
+    lv_anim_start(&a);
+
+    lv_obj_t *t = col(s_welcome, DP(12));
+    text(t, f_disp, C_ON_SURFACE, "Привет!");
+    text(t, f_title, C_ON_SURFACE, "Установим Arch Linux ARM на OnePlus 13");
+    text(t, f_body, C_ON_SURFACE_VAR,
+         "Телефон сам скачает систему по Wi-Fi и запустит её в оперативной памяти. "
+         "На память телефона ничего не пишется.");
+    lv_obj_t *chips = row(s_welcome, DP(8));
+    lv_obj_set_flex_flow(chips, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(chips, DP(8), 0);
+    lv_obj_set_style_pad_top(chips, DP(8), 0);
+    chip(chips, I_TOWER, &w_modem, &w_modem_dot);
+    chip(chips, I_WIFI, &w_wifi, &w_wifi_dot);
+    lv_obj_set_flex_grow(box(s_welcome), 1);
+    lv_obj_t *r = row(s_welcome, 0);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    w_next = btn(r, B_FILLED, NULL, "Начать", open_net, NULL);
+    lv_obj_t *i = lv_label_create(w_next);
+    lv_obj_set_style_text_font(i, i_m, 0);
+    lv_label_set_text(i, I_ARROW_FWD);
+}
+
+// --- Wi-Fi
+
+static lv_obj_t *n_list, *n_sweep, *n_wait, *n_wait_l, *n_wait_dot, *n_next, *n_refresh, *n_spin, *n_head;
 static void scan_done(int rc, char *out);
+static void open_pkgs(lv_event_t *e);
 static void net_clicked(lv_event_t *e);
 
 static void wifi_scan(lv_event_t *e)
 {
     (void)e;
-    lv_obj_clean(wifi_list);
-    lv_label_set_text(l_wifi_head, "Ищу сети...");
+    if (!wlan_up || scanning)
+        return;
     if (act_start(scan_done, NULL, "scan", NULL))
-        lv_label_set_text(l_wifi_head, "Подождите, идёт другое действие");
+        return;
+    scanning = 1;
+    sweep(n_sweep, 1);
+    lv_obj_set_hidden(n_spin, false);
+    lv_obj_set_hidden(n_refresh, true);
+}
+
+static const char *wifi_icon(int sig) { return sig >= 75 ? I_W4 : sig >= 50 ? I_W3 : sig >= 25 ? I_W2 : I_W1; }
+
+static void net_rows(void)
+{
+    lv_obj_clean(n_list);
+    for (int i = 0; i < n_nets; i++) {
+        const char *ssid = nets[i][0], *sec = nets[i][1];
+        int here = online && !strcmp(ssid, st_ssid);
+        int sig = atoi(strchr(sec, '\x01') ? strchr(sec, '\x01') + 1 : "0");
+        char secs[64];
+        snprintf(secs, sizeof(secs), "%s", sec);
+        char *x = strchr(secs, '\x01');
+        if (x)
+            *x = 0;
+        int open = !secs[0] || !strcmp(secs, "--");
+        lv_obj_t *r = row(n_list, DP(16));
+        lv_obj_add_style(r, &st_row, 0);
+        lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
+        lv_obj_set_clickable(r, true);
+        if (i == 0)
+            lv_obj_set_style_radius(r, DP(20), 0);  // grouped list: round ends
+        if (i == n_nets - 1)
+            lv_obj_set_style_radius(r, DP(20), 0);
+        icon_circle(r, DP(42), here ? C_PRIMARY : C_SEC_CONT, here ? C_ON_PRIMARY : C_ON_SEC_CONT,
+                    wifi_icon(sig), i_m);
+        lv_obj_t *tc = col(r, DP(2));
+        lv_obj_set_flex_grow(tc, 1);
+        text(tc, f_tm, C_ON_SURFACE, ssid);
+        char sub[160];
+        snprintf(sub, sizeof(sub), "%s", here ? "Подключено" : open ? "Открытая сеть" : secs);
+        text(tc, f_bodys, here ? C_PRIMARY : C_ON_SURFACE_VAR, sub);
+        icon(r, i_m, C_ON_SURFACE_VAR, here ? I_CHECK : open ? "" : I_LOCK);
+        lv_obj_add_event_cb(r, net_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        enter(r, (uint32_t)(i < 8 ? i : 8) * 45);
+    }
+    if (!n_nets) {
+        lv_obj_t *t = text(n_list, f_body, C_ON_SURFACE_VAR, "Сетей не видно. Обновите список.");
+        lv_obj_set_style_pad_top(t, DP(20), 0);
+        lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+    }
 }
 
 static void scan_done(int rc, char *out)
 {
-    lv_obj_clean(wifi_list);
-    n_nets = 0;
+    scanning = 0;
+    sweep(n_sweep, 0);
+    lv_obj_set_hidden(n_spin, true);
+    lv_obj_set_hidden(n_refresh, false);
     if (rc != 0) {
-        lv_label_set_text(l_wifi_head, ru(short_err(out)));
+        snackbar(ru(short_err(out)));
         return;
     }
+    n_nets = 0;
     char *save = NULL;
     for (char *l = strtok_r(out, "\n", &save); l && n_nets < 40; l = strtok_r(NULL, "\n", &save)) {
         char *t1 = strchr(l, '\t');
@@ -546,80 +1641,208 @@ static void scan_done(int rc, char *out)
             sec = t2 + 1;
         }
         snprintf(nets[n_nets][0], 64, "%s", l);
-        snprintf(nets[n_nets][1], 64, "%s", sec);
-        char line[200];
-        snprintf(line, sizeof(line), "%s\n%s%%  %s", l, sig,
-                 (!sec[0] || !strcmp(sec, "--")) ? "открытая" : sec);
-        lv_obj_t *b = lv_button_create(wifi_list);
-        lv_obj_set_width(b, lv_pct(100));
-        lv_obj_set_style_pad_ver(b, 30, 0);
-        lv_obj_t *bl = label(b, f_text, line);
-        (void)bl;
-        lv_obj_add_event_cb(b, net_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)n_nets);
+        snprintf(nets[n_nets][1], 64, "%.50s\x01%s", sec, sig);  // security, then signal
         n_nets++;
     }
-    lv_label_set_text(l_wifi_head, n_nets ? "Выберите сеть" : "Сетей не видно. Обновить?");
+    net_rows();
 }
 
-static void join_done(int rc, char *out)
-{
-    if (rc == 0) {
-        char t[160];
-        snprintf(t, sizeof(t), "Подключено к %s", cur_ssid);
-        msg(t);
-        lv_textarea_set_text(ta_pass, "");
-        lv_screen_load(scr_main);
-    } else {
-        lv_label_set_text(l_pass_msg, ru(short_err(out)));
-        if (lv_screen_active() != scr_pass)
-            msg(ru(short_err(out)));
-    }
-}
+static struct field fl_wifi;
+static lv_obj_t *p_title, *p_sub, *p_go, *p_spin;
+static void join_done(int rc, char *out);
 
 static void net_clicked(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (connecting)
+        return;
     snprintf(cur_ssid, sizeof(cur_ssid), "%s", nets[i][0]);
     snprintf(cur_sec, sizeof(cur_sec), "%s", nets[i][1]);
+    char *x = strchr(cur_sec, '\x01');
+    if (x)
+        *x = 0;
+    if (online && !strcmp(cur_ssid, st_ssid)) {
+        open_pkgs(NULL);
+        return;
+    }
     if (!cur_sec[0] || !strcmp(cur_sec, "--")) {
-        msg("Подключаюсь...");
-        lv_screen_load(scr_main);
+        snackbar("Подключаюсь...");
+        connecting = 1;
+        sweep(n_sweep, 1);
         act_start(join_done, "", "join", cur_ssid, "--", NULL);
         return;
     }
+    set_text(p_title, cur_ssid);
     char t[160];
-    snprintf(t, sizeof(t), "Пароль для «%s»", cur_ssid);
-    lv_label_set_text(l_pass_head, t);
-    lv_label_set_text(l_pass_msg, "");
-    lv_textarea_set_text(ta_pass, "");
-    lv_screen_load(scr_pass);
+    snprintf(t, sizeof(t), "%s. Введите пароль сети.", cur_sec);
+    set_text(p_sub, t);
+    field_set(&fl_wifi, "");
+    go(s_netpass, 1);
 }
 
-static void pass_submit(lv_event_t *e)
+static void build_net(void)
+{
+    s_net = screen(0);
+    header(s_net, I_WIFI, "Подключитесь к Wi-Fi", "Через эту сеть телефон скачает Arch Linux ARM.", NULL,
+           NULL);
+    lv_obj_t *c = grow(s_net);
+    lv_obj_t *h = row(c, DP(8));
+    n_head = text(h, f_tm, C_ON_SURFACE_VAR, "Доступные сети");
+    lv_obj_set_flex_grow(n_head, 1);
+    n_spin = spinner(h, DP(30), DP(3), C_PRIMARY);
+    lv_obj_set_hidden(n_spin, true);
+    n_refresh = icon_btn(h, I_REFRESH, wifi_scan);
+    n_sweep = sweep_line(c);
+    n_wait = row(c, DP(14));
+    lv_obj_add_style(n_wait, &st_row, 0);
+    lv_obj_set_style_radius(n_wait, DP(20), 0);
+    n_wait_dot = icon_circle(n_wait, DP(42), C_TER_CONT, C_ON_TER_CONT, I_TOWER, i_m);
+    n_wait_l = text(n_wait, f_body, C_ON_SURFACE, "");
+    lv_obj_set_flex_grow(n_wait_l, 1);
+    n_list = col(c, DP(3));
+    lv_obj_set_flex_grow(n_list, 1);
+    lv_obj_set_scrollable(n_list, true);
+    lv_obj_set_scroll_dir(n_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(n_list, LV_SCROLLBAR_MODE_OFF);
+    nav(s_net, NULL, NULL, NULL, &n_next, "Далее", NULL, open_pkgs);
+}
+
+// --- Wi-Fi password
+
+static void pass_submit(void);
+static void pass_click(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), pass_submit); }
+static void pass_go(lv_event_t *e)
 {
     (void)e;
+    pass_submit();
+}
+static void pass_back(lv_event_t *e)
+{
+    (void)e;
+    go(s_net, 0);
+}
+
+static void connect_busy(int on)
+{
+    connecting = on;
+    lv_obj_set_state(p_go, LV_STATE_DISABLED, on);
+    lv_obj_set_hidden(p_spin, !on);
+    set_text(btn_label(p_go), on ? "Подключаю" : "Подключить");
+}
+
+static void pass_submit(void)
+{
+    const char *pw = lv_textarea_get_text(fl_wifi.ta);
+    size_t n = strlen(pw);
+    if (connecting)
+        return;
+    if (n < 8 || n > 63) {
+        field_error(&fl_wifi, "В пароле Wi-Fi от 8 до 63 символов");
+        return;
+    }
     char in[100];
-    snprintf(in, sizeof(in), "%s\n", lv_textarea_get_text(ta_pass));
-    lv_label_set_text(l_pass_msg, "Подключаюсь...");
+    snprintf(in, sizeof(in), "%s\n", pw);
     if (act_start(join_done, in, "join", cur_ssid, cur_sec, NULL))
-        lv_label_set_text(l_pass_msg, "Подождите, идёт другое действие");
+        snackbar("Подождите, идёт другое действие");
+    else
+        connect_busy(1);
     explicit_bzero(in, sizeof(in));
 }
 
-static void pass_show(lv_event_t *e)
+static void join_done(int rc, char *out)
 {
-    lv_obj_t *cb = lv_event_get_target(e);
-    lv_textarea_set_password_mode(ta_pass, !lv_obj_has_state(cb, LV_STATE_CHECKED));
+    connect_busy(0);
+    sweep(n_sweep, 0);
+    if (rc == 0) {
+        char t[160];
+        snprintf(t, sizeof(t), "Подключено к «%s»", cur_ssid);
+        field_set(&fl_wifi, "");
+        snprintf(st_ssid, sizeof(st_ssid), "%s", cur_ssid);
+        online = 1;
+        net_rows();
+        snackbar(t);
+        open_pkgs(NULL);  // like Android's setup: on to the next step
+    } else if (lv_screen_active() == s_netpass) {
+        field_error(&fl_wifi, ru(short_err(out)));
+    } else {
+        snackbar(ru(short_err(out)));
+    }
 }
 
-// --- package sets and install
+static void build_netpass(void)
+{
+    s_netpass = screen(0);
+    lv_obj_set_style_pad_bottom(s_netpass, kb_h + DP(12), 0);
+    header(s_netpass, I_LOCK, "", "", &p_title, &p_sub);
+    lv_obj_t *c = grow(s_netpass);
+    field_make(&fl_wifi, c, "Пароль", "От 8 до 63 символов", pass_click);
+    nav(s_netpass, NULL, "Отмена", pass_back, &p_go, "Подключить", NULL, pass_go);
+    p_spin = spinner(p_go, DP(22), DP(3), C_ON_SURFACE_VAR);
+    lv_obj_move_to_index(p_spin, 0);
+    lv_obj_set_hidden(p_spin, true);
+}
+
+// --- package sets
+
+static lv_obj_t *k_list, *k_spin, *k_next;
+static void profiles_done(int rc, char *out);
+static void open_rootpw(lv_event_t *e);
+
+static const char *pkg_icon(const char *id)
+{
+    if (!strcmp(id, "base"))
+        return I_BOX;
+    if (!strcmp(id, "dev"))
+        return I_CODE;
+    if (!strcmp(id, "screen"))
+        return I_DESKTOP;
+    if (!strcmp(id, "modem"))
+        return I_TOWER;
+    return I_DOWNLOAD;
+}
+
+static void pkg_row_click(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_user_data(e);
+    if (lv_event_get_target(e) == sw)
+        return;  // the switch toggles itself
+    lv_obj_set_state(sw, LV_STATE_CHECKED, !lv_obj_has_state(sw, LV_STATE_CHECKED));
+    lv_obj_send_event(sw, LV_EVENT_VALUE_CHANGED, NULL);  // the knob slides
+}
+
+static lv_obj_t *m3_switch(lv_obj_t *p)
+{
+    lv_obj_t *s = lv_switch_create(p);
+    lv_obj_remove_style_all(s);
+    lv_obj_set_size(s, DP(52), DP(32));
+    lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s, C(C_SC_HIGHEST), 0);
+    lv_obj_set_style_border_width(s, DP(2), 0);
+    lv_obj_set_style_border_color(s, C(C_OUTLINE), 0);
+    lv_obj_set_style_border_color(s, C(C_PRIMARY), LV_STATE_CHECKED);
+    lv_obj_set_style_anim_duration(s, 220, 0);
+    lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(s, C(C_PRIMARY), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_bg_color(s, C(C_OUTLINE), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(s, C(C_ON_PRIMARY), LV_PART_KNOB | LV_STATE_CHECKED);
+    lv_obj_set_style_pad_all(s, -DP(2), LV_PART_KNOB);  // 16 dp knob off, 24 dp on
+    lv_obj_set_style_pad_all(s, DP(2), LV_PART_KNOB | LV_STATE_CHECKED);
+    lv_obj_set_style_pad_all(s, DP(4), LV_PART_KNOB | LV_STATE_PRESSED);
+    return s;
+}
 
 static void profiles_done(int rc, char *out)
 {
-    lv_obj_clean(pkgs_box);
+    lv_obj_set_hidden(k_spin, true);
+    lv_obj_clean(k_list);
     n_pkgs = 0;
     if (rc != 0) {
-        lv_label_set_text(l_pkgs_msg, ru(short_err(out)));
+        snackbar(ru(short_err(out)));
         return;
     }
     char *save = NULL;
@@ -630,256 +1853,628 @@ static void profiles_done(int rc, char *out)
         *t1 = 0;
         *t2 = 0;
         snprintf(pkg_ids[n_pkgs], 32, "%s", l);
-        lv_obj_t *cb = lv_checkbox_create(pkgs_box);
-        lv_checkbox_set_text(cb, t2 + 1);
-        lv_obj_set_style_text_font(cb, f_text, 0);
-        lv_obj_set_style_text_font(cb, &lv_font_montserrat_48, LV_PART_INDICATOR);
-        lv_obj_set_style_pad_ver(cb, 24, 0);
+        char *title = t2 + 1, *sub = strstr(title, ": ");
+        if (sub) {
+            *sub = 0;
+            sub += 2;
+        }
+        lv_obj_t *r = row(k_list, DP(16));
+        lv_obj_add_style(r, &st_row, 0);
+        lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
+        lv_obj_set_clickable(r, true);
+        icon_circle(r, DP(42), C_SEC_CONT, C_ON_SEC_CONT, pkg_icon(l), i_m);
+        lv_obj_t *tc = col(r, DP(2));
+        lv_obj_set_flex_grow(tc, 1);
+        text(tc, f_tm, C_ON_SURFACE, title);
+        if (sub)
+            text(tc, f_bodys, C_ON_SURFACE_VAR, sub);
+        lv_obj_t *sw = m3_switch(r);
         if (t1[1] == '1')
-            lv_obj_add_state(cb, LV_STATE_CHECKED);
-        pkg_cb[n_pkgs++] = cb;
+            lv_obj_add_state(sw, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(r, pkg_row_click, LV_EVENT_CLICKED, sw);
+        pkg_sw[n_pkgs] = sw;
+        enter(r, (uint32_t)n_pkgs * 50);
+        n_pkgs++;
     }
-    lv_label_set_text(l_pkgs_msg, "NetworkManager и система обновятся в любом случае.");
+    if (n_pkgs) {
+        lv_obj_set_style_radius(lv_obj_get_child(k_list, 0), DP(20), 0);
+        lv_obj_set_style_radius(lv_obj_get_child(k_list, -1), DP(20), 0);
+    }
 }
 
 static void open_pkgs(lv_event_t *e)
 {
     (void)e;
     if (!online) {
-        msg("Сначала подключите Wi-Fi");
+        snackbar("Сначала подключите Wi-Fi");
         return;
     }
-    lv_label_set_text(l_pkgs_msg, "Загружаю список...");
-    lv_screen_load(scr_pkgs);
-    act_start(profiles_done, NULL, "profiles", NULL);
+    go(s_pkgs, 1);
+    if (!n_pkgs && !act_start(profiles_done, NULL, "profiles", NULL))
+        lv_obj_set_hidden(k_spin, false);
 }
 
-static void install_done(int rc, char *out)
-{
-    msg(rc == 0 ? "Установка началась" : ru(short_err(out)));
-}
-
-static void install_go(lv_event_t *e)
+static void pkgs_back(lv_event_t *e)
 {
     (void)e;
-    const char *a[18] = {0};
-    int n = 0;
-    for (int i = 0; i < n_pkgs && n < 16; i++)
-        if (lv_obj_has_state(pkg_cb[i], LV_STATE_CHECKED))
-            a[n++] = pkg_ids[i];
-    lv_screen_load(scr_main);
-    msg("Начинаю установку...");
-    // act_start takes a NULL-ended list: pass up to 16 ids.
-    act_start(install_done, NULL, "install", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
-              a[9], a[10], a[11], a[12], a[13], a[14], a[15], NULL);
+    go(s_net, 0);
 }
 
-// --- root password
-
-static void rootpw_done(int rc, char *out)
+static void build_pkgs(void)
 {
-    if (rc == 0) {
-        lv_textarea_set_text(ta_root, "");
-        msg("Пароль root задан, вход по паролю по SSH включён");
-        lv_screen_load(scr_main);
-    } else {
-        lv_label_set_text(l_root_msg, ru(short_err(out)));
-    }
+    s_pkgs = screen(0);
+    header(s_pkgs, I_BOX, "Что установить",
+           "Arch Linux ARM, NetworkManager и SSH обновятся в любом случае. Остальное по выбору.", NULL,
+           NULL);
+    lv_obj_t *c = grow(s_pkgs);
+    k_spin = spinner(c, DP(40), DP(4), C_PRIMARY);
+    lv_obj_set_hidden(k_spin, true);
+    k_list = col(c, DP(3));
+    lv_obj_t *info = row(c, DP(14));
+    lv_obj_set_style_pad_top(info, DP(16), 0);
+    icon(info, i_m, C_ON_SURFACE_VAR, I_INFO);
+    lv_obj_t *t = text(info, f_bodys, C_ON_SURFACE_VAR,
+                       "Пакеты ставятся в оперативную память и живут до перезагрузки.");
+    lv_obj_set_flex_grow(t, 1);
+    nav(s_pkgs, NULL, "Назад", pkgs_back, &k_next, "Далее", NULL, open_rootpw);
 }
 
-static void rootpw_submit(lv_event_t *e)
+// --- root password, then the install
+
+static struct field fl_pw1, fl_pw2;
+static lv_obj_t *r_go, *r_spin;
+static void rootpw_submit(void);
+static void start_install(void);
+static void rootpw_next(void)
+{
+    if (kb_field == &fl_pw1)
+        kb_attach(&fl_pw2, rootpw_submit);
+    else
+        rootpw_submit();
+}
+static void rootpw_click1(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), rootpw_next); }
+static void rootpw_click2(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), rootpw_submit); }
+static void rootpw_go(lv_event_t *e)
 {
     (void)e;
-    char in[100];
-    snprintf(in, sizeof(in), "%s\n", lv_textarea_get_text(ta_root));
-    lv_label_set_text(l_root_msg, "Сохраняю...");
-    act_start(rootpw_done, in, "password", NULL);
-    explicit_bzero(in, sizeof(in));
+    rootpw_submit();
 }
-
-static void open_wifi(lv_event_t *e)
+static void rootpw_skip(lv_event_t *e)
 {
-    lv_screen_load(scr_wifi);
-    wifi_scan(e);
+    (void)e;
+    field_set(&fl_pw1, "");
+    field_set(&fl_pw2, "");
+    start_install();
 }
 
 static void open_rootpw(lv_event_t *e)
 {
     (void)e;
-    lv_label_set_text(l_root_msg, "Не меньше 6 символов. Вход по ключу с ПК работает и без пароля.");
-    lv_screen_load(scr_rootpw);
+    go(s_rootpw, 1);
 }
 
-static void kb_event(lv_event_t *e)
+static void rootpw_done(int rc, char *out)
 {
-    lv_event_code_t c = lv_event_get_code(e);
-    if (c == LV_EVENT_READY)
-        ((lv_event_cb_t)lv_event_get_user_data(e))(e);
-    else if (c == LV_EVENT_CANCEL)
-        lv_screen_load(scr_main);
+    lv_obj_set_hidden(r_spin, true);
+    lv_obj_set_state(r_go, LV_STATE_DISABLED, false);
+    if (rc == 0) {
+        field_set(&fl_pw1, "");
+        field_set(&fl_pw2, "");
+        start_install();
+    } else {
+        field_error(&fl_pw1, ru(short_err(out)));
+    }
 }
 
-static lv_obj_t *keyboard(lv_obj_t *parent, lv_obj_t *ta, lv_event_cb_t submit)
+static void rootpw_submit(void)
 {
-    lv_obj_t *kb = lv_keyboard_create(parent);
-    lv_obj_set_size(kb, lv_pct(100), 1150);
-    lv_obj_set_style_text_font(kb, &lv_font_montserrat_48, 0);
-    lv_keyboard_set_textarea(kb, ta);
-    lv_obj_add_event_cb(kb, kb_event, LV_EVENT_READY, (void *)submit);
-    lv_obj_add_event_cb(kb, kb_event, LV_EVENT_CANCEL, NULL);
-    return kb;
+    const char *a = lv_textarea_get_text(fl_pw1.ta), *b = lv_textarea_get_text(fl_pw2.ta);
+    if (!a[0] && !b[0]) {
+        start_install();  // nothing typed: keys only
+        return;
+    }
+    if (strlen(a) < 6) {
+        field_error(&fl_pw1, "Не меньше 6 символов");
+        kb_attach(&fl_pw1, rootpw_next);
+        return;
+    }
+    if (strcmp(a, b)) {
+        field_error(&fl_pw2, "Пароли не совпадают");
+        kb_attach(&fl_pw2, rootpw_submit);
+        return;
+    }
+    char in[100];
+    snprintf(in, sizeof(in), "%s\n", a);
+    lv_obj_set_hidden(r_spin, false);
+    lv_obj_set_state(r_go, LV_STATE_DISABLED, true);
+    act_start(rootpw_done, in, "password", NULL);
+    explicit_bzero(in, sizeof(in));
 }
 
-static lv_obj_t *password_area(lv_obj_t *parent)
+static void build_rootpw(void)
 {
-    lv_obj_t *ta = lv_textarea_create(parent);
-    lv_obj_set_width(ta, lv_pct(100));
-    lv_textarea_set_one_line(ta, true);
-    lv_textarea_set_password_mode(ta, true);
-    lv_textarea_set_max_length(ta, 63);
-    lv_obj_set_style_text_font(ta, &lv_font_montserrat_48, 0);
-    return ta;
+    s_rootpw = screen(0);
+    lv_obj_set_style_pad_bottom(s_rootpw, kb_h + DP(12), 0);
+    header(s_rootpw, I_KEY, "Пароль для SSH",
+           "Пароль пользователя root, чтобы войти без ПК. Ключ с ПК работает и без него.", NULL, NULL);
+    lv_obj_t *c = grow(s_rootpw);
+    lv_obj_set_style_pad_row(c, DP(18), 0);
+    field_make(&fl_pw1, c, "Пароль", "Не меньше 6 символов", rootpw_click1);
+    field_make(&fl_pw2, c, "Ещё раз", "Повторите пароль", rootpw_click2);
+    nav(s_rootpw, NULL, "Пропустить", rootpw_skip, &r_go, "Установить", NULL, rootpw_go);
+    r_spin = spinner(r_go, DP(22), DP(3), C_ON_SURFACE_VAR);
+    lv_obj_move_to_index(r_spin, 0);
+    lv_obj_set_hidden(r_spin, true);
 }
 
-static void build_ui(void)
+// --- install
+
+static lv_obj_t *i_arc, *i_ring, *i_pct, *i_done, *i_text, *i_title, *i_steps[4], *i_err, *i_err_l,
+    *i_body;
+static int shown_pct = -1;
+
+static void install_done(int rc, char *out)
 {
-    // Main
-    scr_main = screen();
-    label(scr_main, f_title, "Arch Linux ARM\nOnePlus 13");
-    l_modem = label(scr_main, f_text, "Модем: ...");
-    l_wifi = label(scr_main, f_text, "Wi-Fi: ...");
-    l_ip = label(scr_main, f_text, "");
-    l_usb = label(scr_main, f_small, "");
-    b_wifi = button(scr_main, "Выбрать сеть Wi-Fi", open_wifi, NULL);
-    b_install = button(scr_main, "Установить Arch в RAM", open_pkgs, NULL);
-    bar = lv_bar_create(scr_main);
-    lv_obj_set_size(bar, lv_pct(100), 60);
-    lv_bar_set_range(bar, 0, 100);
-    lv_obj_set_hidden(bar, true);
-    l_prog = label(scr_main, f_text, "");
-    l_ssh = label(scr_main, f_text, "");
-    b_rootpw = button(scr_main, "Пароль root для SSH", open_rootpw, NULL);
-    l_msg = label(scr_main, f_small, "Всё в RAM: на память телефона ничего не пишется.");
+    if (rc != 0) {
+        snprintf(st_inst, sizeof(st_inst), "error");
+        set_text(i_err_l, ru(short_err(out)));
+        lv_obj_set_hidden(i_err, false);
+    }
+}
 
-    // Wi-Fi list
-    scr_wifi = screen();
-    l_wifi_head = label(scr_wifi, f_title, "Wi-Fi");
-    wifi_list = lv_obj_create(scr_wifi);
-    lv_obj_set_width(wifi_list, lv_pct(100));
-    lv_obj_set_flex_grow(wifi_list, 1);
-    lv_obj_set_flex_flow(wifi_list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(wifi_list, 20, 0);
-    button(scr_wifi, "Обновить", wifi_scan, NULL);
-    button(scr_wifi, "Назад", go_main, NULL);
+static void start_install(void)
+{
+    const char *a[18] = {0};
+    int n = 0;
+    for (int i = 0; i < n_pkgs && n < 16; i++)
+        if (lv_obj_has_state(pkg_sw[i], LV_STATE_CHECKED))
+            a[n++] = pkg_ids[i];
+    lv_obj_set_hidden(i_err, true);
+    go(s_install, 1);
+    // act_start takes a NULL-ended list: pass up to 16 ids.
+    act_start(install_done, NULL, "install", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+              a[9], a[10], a[11], a[12], a[13], a[14], a[15], NULL);
+}
 
-    // Wi-Fi password
-    scr_pass = screen();
-    l_pass_head = label(scr_pass, f_title, "Пароль");
-    ta_pass = password_area(scr_pass);
-    lv_obj_t *show = lv_checkbox_create(scr_pass);
-    lv_checkbox_set_text(show, "Показать пароль");
-    lv_obj_set_style_text_font(show, f_text, 0);
-    lv_obj_set_style_text_font(show, &lv_font_montserrat_48, LV_PART_INDICATOR);
-    lv_obj_add_event_cb(show, pass_show, LV_EVENT_VALUE_CHANGED, NULL);
-    l_pass_msg = label(scr_pass, f_text, "");
-    button(scr_pass, "Подключить", pass_submit, NULL);
-    button(scr_pass, "Назад", open_wifi, NULL);
-    kb_pass = keyboard(scr_pass, ta_pass, pass_submit);
+static void ex_pct(void *o, int32_t v)
+{
+    (void)o;
+    char t[8];
+    snprintf(t, sizeof(t), "%d%%", (int)v);
+    lv_arc_set_value(i_arc, v);
+    set_text(i_pct, t);
+}
 
-    // Package sets
-    scr_pkgs = screen();
-    label(scr_pkgs, f_title, "Что поставить");
-    pkgs_box = lv_obj_create(scr_pkgs);
-    lv_obj_set_width(pkgs_box, lv_pct(100));
-    lv_obj_set_flex_grow(pkgs_box, 1);
-    lv_obj_set_flex_flow(pkgs_box, LV_FLEX_FLOW_COLUMN);
-    l_pkgs_msg = label(scr_pkgs, f_small, "");
-    button(scr_pkgs, "Установить", install_go, NULL);
-    button(scr_pkgs, "Назад", go_main, NULL);
+static void retry(lv_event_t *e)
+{
+    (void)e;
+    start_install();
+}
+static void to_pkgs(lv_event_t *e)
+{
+    (void)e;
+    go(s_pkgs, 0);
+}
 
-    // Root password
-    scr_rootpw = screen();
-    label(scr_rootpw, f_title, "Пароль root для SSH");
-    ta_root = password_area(scr_rootpw);
-    l_root_msg = label(scr_rootpw, f_text, "");
-    button(scr_rootpw, "Сохранить", rootpw_submit, NULL);
-    button(scr_rootpw, "Назад", go_main, NULL);
-    kb_root = keyboard(scr_rootpw, ta_root, rootpw_submit);
+static void step_mark(int i, int state)  // 0 waiting, 1 now, 2 done
+{
+    lv_obj_t *r = i_steps[i], *ring = lv_obj_get_child(r, 0), *sp = lv_obj_get_child(r, 1),
+             *ok = lv_obj_get_child(r, 2), *l = lv_obj_get_child(r, 3);
+    int was_done = !lv_obj_is_hidden(ok);
+    lv_obj_set_hidden(ring, state != 0);
+    lv_obj_set_hidden(sp, state != 1);
+    lv_obj_set_hidden(ok, state != 2);
+    if (state == 2 && !was_done)
+        anim(ok, ex_size, 0, DP(28), 420, 0, lv_anim_path_overshoot);
+    lv_obj_set_style_text_color(l, C(state ? C_ON_SURFACE : C_ON_SURFACE_VAR), 0);
+}
 
-    lv_screen_load(scr_main);
+static void build_install(void)
+{
+    s_install = screen(0);
+    i_body = col(s_install, DP(12));
+    lv_obj_set_style_pad_top(i_body, DP(30), 0);
+    i_title = text(i_body, f_head, C_ON_SURFACE, "Устанавливаю Arch Linux ARM");
+    i_text = text(i_body, f_body, C_ON_SURFACE_VAR, "");
+
+    lv_obj_t *art = box(s_install);
+    lv_obj_set_size(art, lv_pct(100), DP(300));
+    i_ring = spinner(art, DP(272), DP(2), C_OUTLINE_VAR);
+    lv_spinner_set_anim_params(i_ring, 2400, 60);
+    lv_obj_center(i_ring);
+    i_arc = lv_arc_create(art);
+    lv_obj_remove_style_all(i_arc);
+    lv_obj_set_size(i_arc, DP(236), DP(236));
+    lv_obj_center(i_arc);
+    lv_arc_set_rotation(i_arc, 270);
+    lv_arc_set_bg_angles(i_arc, 0, 360);
+    lv_arc_set_range(i_arc, 0, 100);
+    lv_obj_set_style_arc_width(i_arc, DP(16), 0);
+    lv_obj_set_style_arc_color(i_arc, C(C_SEC_CONT), 0);
+    lv_obj_set_style_arc_width(i_arc, DP(16), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(i_arc, C(C_PRIMARY), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(i_arc, true, LV_PART_INDICATOR);
+    lv_obj_set_clickable(i_arc, false);
+    i_pct = icon(art, f_disp, C_ON_SURFACE, "0%");
+    lv_obj_center(i_pct);
+    i_done = icon_circle(art, 0, C_PRIMARY, C_ON_PRIMARY, I_CHECK, i_xl);
+    lv_obj_center(i_done);
+    lv_obj_set_hidden(i_done, true);
+
+    lv_obj_t *steps = col(s_install, DP(14));
+    lv_obj_set_style_pad_hor(steps, DP(12), 0);
+    static const char *names[4] = {"Ключи и зеркала", "Скачивание пакетов", "Установка в память",
+                                   "Запуск SSH"};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *r = row(steps, DP(16));
+        lv_obj_set_height(r, DP(36));
+        lv_obj_t *ring = box(r);
+        lv_obj_set_size(ring, DP(24), DP(24));
+        lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(ring, DP(2), 0);
+        lv_obj_set_style_border_color(ring, C(C_OUTLINE), 0);
+        spinner(r, DP(24), DP(3), C_PRIMARY);
+        lv_obj_t *ok = icon_circle(r, DP(28), C_PRIMARY, C_ON_PRIMARY, I_CHECK, i_m);
+        lv_obj_set_style_text_font(lv_obj_get_child(ok, 0), i_s, 0);
+        lv_label_set_text(lv_obj_get_child(ok, 0), I_CHECK);
+        lv_obj_set_hidden(ok, true);
+        lv_obj_t *l = text(r, f_body, C_ON_SURFACE_VAR, names[i]);
+        lv_obj_set_flex_grow(l, 1);
+        i_steps[i] = r;
+        step_mark(i, 0);
+    }
+    i_err = col(s_install, DP(12));
+    lv_obj_add_style(i_err, &st_row, 0);
+    lv_obj_set_style_bg_color(i_err, C(C_ERROR_CONT), 0);
+    lv_obj_set_style_radius(i_err, DP(20), 0);
+    lv_obj_set_style_pad_all(i_err, DP(18), 0);
+    lv_obj_t *er = row(i_err, DP(10));
+    icon(er, i_l, C_ON_ERROR_CONT, I_ERROR);
+    text(er, f_tm, C_ON_ERROR_CONT, "Установка прервалась");
+    i_err_l = text(i_err, f_bodys, C_ON_ERROR_CONT, "");
+    lv_obj_t *eb = row(i_err, DP(8));
+    lv_obj_set_flex_align(eb, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *b1 = btn(eb, B_TEXT, NULL, "К пакетам", to_pkgs, NULL);
+    lv_obj_set_style_text_color(b1, C(C_ON_ERROR_CONT), 0);
+    btn(eb, B_FILLED, I_REFRESH, "Повторить", retry, NULL);
+    lv_obj_set_hidden(i_err, true);
+    lv_obj_set_flex_grow(box(s_install), 1);
+    text(s_install, f_bodys, C_ON_SURFACE_VAR,
+         "Можно не ждать у экрана: когда всё будет готово, здесь появится адрес для SSH.");
+}
+
+static void done_check_anim(void)
+{
+    lv_obj_set_hidden(i_done, false);
+    lv_obj_set_hidden(i_pct, true);
+    lv_obj_set_hidden(i_ring, true);
+    anim(i_done, ex_size, 0, DP(160), 520, 0, lv_anim_path_overshoot);
+}
+
+// --- done: black, the address, off while someone is logged in
+
+static lv_obj_t *d_body, *d_ip, *d_how, *d_usb;
+static void display_power(int on);
+
+static void d_shift(lv_timer_t *t)  // OLED: move the text a little every minute
+{
+    (void)t;
+    static int k;
+    static const int8_t dx[] = {0, 6, 10, 4, -4, -10, -6, 0};
+    static const int8_t dy[] = {0, -8, 2, 10, 8, -2, -10, 4};
+    k = (k + 1) % 8;
+    lv_obj_set_style_translate_x(d_body, DP(dx[k]), 0);
+    lv_obj_set_style_translate_y(d_body, DP(dy[k]), 0);
+}
+
+static void build_done(void)
+{
+    s_done = screen(1);
+    lv_obj_set_flex_align(s_done, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    d_body = col(s_done, DP(14));
+    text(d_body, f_head, C_ON_SURFACE, "SSH запущен");
+    text(d_body, f_title, C_ON_SURFACE_VAR, "Подключитесь к устройству по его IP:");
+    d_ip = text(d_body, f_ip, C_PRIMARY, "");
+    lv_obj_set_style_pad_ver(d_ip, DP(14), 0);
+    d_how = text(d_body, f_body, C_ON_SURFACE_VAR, "");
+    d_usb = text(d_body, f_body, C_OUTLINE, "");
+    lv_timer_create(d_shift, 60000, NULL);
+}
+
+// --- state from the back end
+
+static void status_update(const char *t)
+{
+    char v[32];
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    char hm[16];
+    snprintf(hm, sizeof(hm), "%02d:%02d", tm.tm_hour, tm.tm_min);
+    set_text(sb_time, hm);
+    kv(t, "bat", v, sizeof(v));
+    char b[40];
+    snprintf(b, sizeof(b), "%.6s%s", v, v[0] ? "%" : "");
+    set_text(sb_bat, b);
+    lv_obj_set_hidden(sb_bat_i, !v[0]);
+    kv(t, "bat_st", v, sizeof(v));
+    set_text(sb_bat_i, !strcmp(v, "Charging") || !strcmp(v, "Full") ? I_BAT_CH : I_BAT);
 }
 
 static const char *modem_ru(const char *s)
 {
     if (!strcmp(s, "running"))
-        return "работает";
+        return "Модем работает";
     if (!strcmp(s, "offline"))
-        return "выключен";
+        return "Модем выключен";
     if (!strcmp(s, "none"))
-        return "не найден (DSP ещё стартуют?)";
-    return s;
+        return "Модем: ждём DSP";
+    return "Модем запускается";
+}
+
+static void done_go(lv_timer_t *t)
+{
+    (void)t;
+    lv_screen_load_anim(s_done, LV_SCREEN_LOAD_ANIM_FADE_IN, 900, 0, false);
+    screen_entered(s_done);
 }
 
 static void show_state(const char *t)
 {
-    char v[256], v2[256], line[600];
-    kv(t, "modem", v, sizeof(v));
-    kv(t, "modem_msg", v2, sizeof(v2));
-    snprintf(line, sizeof(line), "Модем: %s%s%s", modem_ru(v), v2[0] ? "\n" : "", v2);
-    lv_label_set_text(l_modem, line);
-
-    char wlan[16], nm[32], ssid[128];
+    char modem[32], mmsg[256], wlan[16], nm[32], wst[64], on[8], inst[16], pct[8], ptext[256], ssh[16];
+    status_update(t);
+    kv(t, "modem", modem, sizeof(modem));
+    kv(t, "modem_msg", mmsg, sizeof(mmsg));
     kv(t, "wlan", wlan, sizeof(wlan));
     kv(t, "nm", nm, sizeof(nm));
-    kv(t, "wifi_state", v, sizeof(v));
-    kv(t, "wifi_ssid", ssid, sizeof(ssid));
-    if (strcmp(nm, "running"))
-        snprintf(line, sizeof(line), "Wi-Fi: %s", !strcmp(nm, "missing") ? "нет NetworkManager" : "NetworkManager запускается");
-    else if (strcmp(wlan, "yes"))
-        snprintf(line, sizeof(line), "Wi-Fi: ждёт модем (MAC приходит от модема)");
-    else if (strstr(v, "connected") && !strstr(v, "disconnected") && !strstr(v, "connecting"))
-        snprintf(line, sizeof(line), "Wi-Fi: %s", ssid);
-    else
-        snprintf(line, sizeof(line), "Wi-Fi: не подключено");
-    lv_label_set_text(l_wifi, line);
-
-    char ip[64], usb[64], on[8], sshpw[8];
-    kv(t, "ip", ip, sizeof(ip));
-    kv(t, "usb", usb, sizeof(usb));
+    kv(t, "wifi_state", wst, sizeof(wst));
+    kv(t, "wifi_ssid", st_ssid, sizeof(st_ssid));
+    kv(t, "ip", st_ip, sizeof(st_ip));
+    kv(t, "usb", st_usb, sizeof(st_usb));
     kv(t, "online", on, sizeof(on));
-    kv(t, "sshpw", sshpw, sizeof(sshpw));
-    online = !strcmp(on, "yes");
-    snprintf(line, sizeof(line), "%s%s", ip[0] ? "Адрес: " : "", ip);
-    lv_label_set_text(l_ip, line);
-    snprintf(line, sizeof(line), "%s%s", usb[0] ? "USB: ssh root@" : "", usb);
-    lv_label_set_text(l_usb, line);
-
-    char inst[16], pct[8], text[256];
     kv(t, "install", inst, sizeof(inst));
     kv(t, "pct", pct, sizeof(pct));
-    kv(t, "text", text, sizeof(text));
-    installing = !strcmp(inst, "running");
-    if (!strcmp(inst, "idle")) {
-        lv_obj_set_hidden(bar, true);
-        lv_label_set_text(l_prog, "");
-    } else {
-        lv_obj_set_hidden(bar, false);
-        lv_bar_set_value(bar, atoi(pct), LV_ANIM_OFF);
-        snprintf(line, sizeof(line), "%s%s", !strcmp(inst, "error") ? "Ошибка: " : "", text);
-        lv_label_set_text(l_prog, line);
+    kv(t, "text", ptext, sizeof(ptext));
+    kv(t, "sshpw", st_sshpw, sizeof(st_sshpw));
+    kv(t, "ssh_clients", ssh, sizeof(ssh));
+    int was_online = online;
+    online = !strcmp(on, "yes");
+    int wifi_ok = strstr(wst, "connected") && !strstr(wst, "disconnected") && !strstr(wst, "connecting");
+    int was_wlan = wlan_up;
+    wlan_up = !strcmp(wlan, "yes") && !strcmp(nm, "running");
+
+    // welcome chips
+    set_text(w_modem, modem_ru(modem));
+    breathe(w_modem_dot, strcmp(modem, "running") != 0);
+    lv_obj_set_hidden(w_modem_dot, !strcmp(modem, "running"));
+    char wl[200];
+    if (wifi_ok)
+        snprintf(wl, sizeof(wl), "Wi-Fi: %s", st_ssid);
+    else
+        snprintf(wl, sizeof(wl), "%s", wlan_up ? "Wi-Fi готов" : "Wi-Fi ждёт модем");
+    set_text(w_wifi, wl);
+    lv_obj_set_hidden(w_wifi_dot, wlan_up);
+    breathe(w_wifi_dot, !wlan_up);
+
+    // Wi-Fi screen
+    char wait[400];
+    if (!wlan_up) {
+        snprintf(wait, sizeof(wait), "%s%s%s",
+                 strcmp(nm, "running") ? "Запускается NetworkManager" : "Ждём модем: MAC-адрес Wi-Fi приходит от него",
+                 mmsg[0] ? "\n" : "", mmsg);
+        set_text(n_wait_l, wait);
     }
-    if (installing || !online)
-        lv_obj_add_state(b_install, LV_STATE_DISABLED);
-    else
-        lv_obj_remove_state(b_install, LV_STATE_DISABLED);
-    if (!strcmp(inst, "done") && ip[0])
-        snprintf(line, sizeof(line), "SSH: root@%s%s", ip, !strcmp(sshpw, "on") ? "\n(ключ или пароль)" : "\n(ключ с ПК)");
-    else if (ip[0])
-        snprintf(line, sizeof(line), "SSH по Wi-Fi: root@%s", ip);
-    else
-        line[0] = 0;
-    lv_label_set_text(l_ssh, line);
+    lv_obj_set_hidden(n_wait, wlan_up);
+    breathe(n_wait_dot, !wlan_up);
+    lv_obj_set_state(n_refresh, LV_STATE_DISABLED, !wlan_up);
+    lv_obj_set_state(n_next, LV_STATE_DISABLED, !online);
+    if (wlan_up && !was_wlan && lv_screen_active() == s_net && !n_nets)
+        wifi_scan(NULL);
+    if (online != was_online && n_nets)
+        net_rows();
+
+    // install
+    int prev_done = !strcmp(st_inst, "done");
+    snprintf(st_inst, sizeof(st_inst), "%s", inst);
+    st_pct = atoi(pct);
+    if (strcmp(inst, "idle")) {
+        if (!strcmp(inst, "error")) {
+            set_text(i_err_l, ptext[0] ? ptext : "ошибка");
+            lv_obj_set_hidden(i_err, false);
+        } else {
+            lv_obj_set_hidden(i_err, true);
+        }
+        set_text(i_text, ptext);
+        int p = !strcmp(inst, "done") ? 100 : st_pct;
+        if (p != shown_pct) {
+            anim(i_pct, ex_pct, shown_pct < 0 ? 0 : shown_pct, p, 700, 0, NULL);
+            shown_pct = p;
+        }
+        for (int i = 0; i < 4; i++) {
+            int lo[4] = {0, 5, 80, 100}, hi[4] = {5, 80, 100, 101};
+            int pp = !strcmp(inst, "done") ? 101 : st_pct;
+            step_mark(i, pp >= hi[i] ? 2 : pp >= lo[i] && strcmp(inst, "error") ? 1 : 0);
+        }
+    }
+    if (!strcmp(inst, "done") && !prev_done) {
+        set_text(i_title, "Готово");
+        done_check_anim();
+    }
+    char ipl[96], how[200], usb[120];
+    snprintf(ipl, sizeof(ipl), "%s", st_ip[0] ? st_ip : "нет адреса Wi-Fi");
+    set_text(d_ip, ipl);
+    snprintf(how, sizeof(how), "ssh root@%s\n%s", st_ip[0] ? st_ip : "...",
+             !strcmp(st_sshpw, "on") ? "Вход по паролю root или по ключу с ПК" : "Вход по ключу с ПК");
+    set_text(d_how, how);
+    snprintf(usb, sizeof(usb), "%s%s", st_usb[0] ? "По кабелю USB: " : "", st_usb);
+    set_text(d_usb, usb);
+
+    // where to be
+    lv_obj_t *cur = lv_screen_active();
+    if (strcmp(inst, "idle") && strcmp(inst, "done") && (cur == s_welcome || cur == s_net))
+        go(s_install, 1);  // an install that already runs (the screen restarted)
+    static int done_planned;
+    if (!strcmp(inst, "done") && cur != s_done && !done_planned) {
+        done_planned = 1;  // after the check mark has been seen
+        lv_timer_t *dt = lv_timer_create(done_go, cur == s_install ? 2200 : 10, NULL);
+        lv_timer_set_repeat_count(dt, 1);
+    }
+    if (strcmp(inst, "done"))
+        done_planned = 0;
+    // Off while someone is logged in over SSH, back on when nobody is.
+    ssh_clients = atoi(ssh);
+    if (lv_screen_active() == s_done || cur == s_done) {
+        if (ssh_clients > 0 && screen_on)
+            display_power(0);
+        else if (ssh_clients == 0 && !screen_on)
+            display_power(1);
+    } else if (!screen_on) {
+        display_power(1);
+    }
 }
+
+static void screen_entered(lv_obj_t *s)
+{
+    lv_obj_set_hidden(sb, s == s_done);
+    if (s == s_netpass)
+        kb_attach(&fl_wifi, pass_submit);
+    else if (s == s_rootpw)
+        kb_attach(&fl_pw1, rootpw_next);
+    else
+        kb_detach();
+    if (s == s_net && !n_nets)
+        wifi_scan(NULL);
+    // the blocks of the new screen come up one after another
+    uint32_t n = lv_obj_get_child_count(s);
+    for (uint32_t i = 0; i < n && i < 6; i++)
+        enter(lv_obj_get_child(s, (int32_t)i), (going_back ? 60 : 140) + i * 55);
+    going_back = 0;
+}
+
+static void open_net(lv_event_t *e)
+{
+    (void)e;
+    go(s_net, 1);
+}
+
+static void build_ui(void)
+{
+    styles_init();
+    kb_geom();
+    build_welcome();
+    build_net();
+    build_netpass();
+    build_pkgs();
+    build_rootpw();
+    build_install();
+    build_done();
+    status_bar();
+    snackbar_make();
+    kb_make();
+    lv_screen_load(s_welcome);
+}
+
+// --------------------------------------------------- the panel's power ---
+//
+// Off: DPMS off on the connector and backlight 0; nothing is drawn while
+// off. Both are standard; which of them the OPLUS panel honours is checked
+// on the phone (if neither, the screen just stays black).
+
+static uint32_t dpms_prop;
+static char bl_saved[16][16];
+
+static void set_dpms(uint64_t v)
+{
+    if (drm.fd < 0)
+        return;
+    if (!dpms_prop) {
+        uint32_t props[64];
+        uint64_t vals[64];
+        struct drm_mode_get_connector c = {.connector_id = drm.conn};
+        if (xioctl(DRM_IOCTL_MODE_GETCONNECTOR, &c))
+            return;
+        if (c.count_props > 64)
+            c.count_props = 64;
+        struct drm_mode_get_connector c2 = {.connector_id = drm.conn, .count_props = c.count_props,
+                                            .props_ptr = (uintptr_t)props, .prop_values_ptr = (uintptr_t)vals};
+        if (xioctl(DRM_IOCTL_MODE_GETCONNECTOR, &c2))
+            return;
+        for (uint32_t i = 0; i < c2.count_props && i < 64; i++) {
+            struct drm_mode_get_property p = {.prop_id = props[i]};
+            if (xioctl(DRM_IOCTL_MODE_GETPROPERTY, &p) == 0 && !strcmp(p.name, "DPMS")) {
+                dpms_prop = props[i];
+                break;
+            }
+        }
+        if (!dpms_prop)
+            return;
+    }
+    struct drm_mode_obj_set_property s = {.value = v, .prop_id = dpms_prop, .obj_id = drm.conn,
+                                          .obj_type = DRM_MODE_OBJECT_CONNECTOR};
+    if (xioctl(DRM_IOCTL_MODE_OBJ_SETPROPERTY, &s))
+        fprintf(stderr, "op13-ui: DPMS %llu: %s\n", (unsigned long long)v, strerror(errno));
+}
+
+static void set_backlight(int on)
+{
+    DIR *d = opendir("/sys/class/backlight");
+    if (!d)
+        return;
+    struct dirent *e;
+    int i = 0;
+    char p[300], v[32];
+    while ((e = readdir(d)) && i < 16) {
+        if (e->d_name[0] == '.')
+            continue;
+        snprintf(p, sizeof(p), "/sys/class/backlight/%s/brightness", e->d_name);
+        FILE *f;
+        if (!on) {
+            if ((f = fopen(p, "r"))) {
+                if (!fgets(bl_saved[i], sizeof(bl_saved[i]), f))
+                    bl_saved[i][0] = 0;
+                fclose(f);
+            }
+            snprintf(v, sizeof(v), "0");
+        } else {
+            snprintf(v, sizeof(v), "%.15s", atoi(bl_saved[i]) > 0 ? bl_saved[i] : "");
+            if (!v[0]) {  // nothing saved: half of the maximum
+                char mp[300], mv[16] = "";
+                snprintf(mp, sizeof(mp), "/sys/class/backlight/%s/max_brightness", e->d_name);
+                if ((f = fopen(mp, "r"))) {
+                    if (!fgets(mv, sizeof(mv), f))
+                        mv[0] = 0;
+                    fclose(f);
+                }
+                snprintf(v, sizeof(v), "%d", atoi(mv) / 2 > 0 ? atoi(mv) / 2 : 1);
+            }
+        }
+        if ((f = fopen(p, "w"))) {
+            fputs(v, f);
+            fclose(f);
+        }
+        i++;
+    }
+    closedir(d);
+}
+
+static void display_power(int on)
+{
+    screen_on = on;
+    printf("op13-ui: screen %s (%d SSH clients)\n", on ? "on" : "off", ssh_clients);
+    if (dump_mode)
+        return;
+    if (on) {
+        set_dpms(0);
+        set_backlight(1);
+        full[0] = full[1] = 1;
+        lv_obj_invalidate(lv_screen_active());
+    } else {
+        set_backlight(0);
+        set_dpms(3);
+    }
+}
+
+// ------------------------------------------------------------ the loop ---
 
 static void tick_timer(lv_timer_t *t)
 {
@@ -888,12 +2483,12 @@ static void tick_timer(lv_timer_t *t)
     act_poll();
     pthread_mutex_lock(&stat.lock);
     int seq = stat.seq;
-    char text[4096];
-    memcpy(text, stat.text, sizeof(text));
+    char text_[4096];
+    memcpy(text_, stat.text, sizeof(text_));
     pthread_mutex_unlock(&stat.lock);
     if (seq != seen) {
         seen = seq;
-        show_state(text);
+        show_state(text_);
     }
 }
 
@@ -904,60 +2499,233 @@ static void touch_timer(lv_timer_t *t)
         lv_timer_delete(t);
 }
 
+static uint32_t fake_ms;  // --dump/--shots: a clock that moves 33 ms per frame
 static uint32_t tick_ms(void)
 {
+    if (dump_mode)
+        return fake_ms;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
-// op13-ui --dump FILE.ppm [main|wifi|pass|pkgs|rootpw]: draws one screen
-// at the panel's size with no display and no touch, writes it, exits.
-static void dump(const char *file, const char *which)
+// ---------------------------------------------- drawing on a PC (checks) ---
+//
+//   op13-ui --dump FILE.ppm [SCREEN]   one screen at the panel's size
+//   op13-ui --shots DIR                a scripted walk through every step,
+//                                      every second frame at a third of the
+//                                      size, for an animated preview
+// SCREEN: welcome (or main), net (wifi), netpass (pass), pkgs, rootpw,
+// install, done. Both use the op13-installer found in PATH (a fake one on a PC).
+
+static void write_ppm(const char *file, int div)
 {
-    if (!strcmp(which, "wifi"))
-        open_wifi(NULL);
-    else if (!strcmp(which, "pass")) {
-        snprintf(cur_ssid, sizeof(cur_ssid), "OpenWrt");
-        lv_label_set_text(l_pass_head, "Пароль для «OpenWrt»");
-        lv_textarea_set_text(ta_pass, "secret12");
-        lv_screen_load(scr_pass);
-    } else if (!strcmp(which, "pkgs")) {
-        online = 1;
-        open_pkgs(NULL);
-    } else if (!strcmp(which, "rootpw"))
-        open_rootpw(NULL);
-    for (int i = 0; i < 60; i++) {  // 6 s: the state, then the action, arrive
-        lv_timer_handler();
-        usleep(100 * 1000);
-    }
-    lv_obj_invalidate(lv_screen_active());
-    lv_refr_now(NULL);
     FILE *f = fopen(file, "wb");
     if (!f) {
         perror(file);
         exit(1);
     }
-    fprintf(f, "P6\n%u %u\n255\n", drm.w, drm.h);
-    for (size_t p = 0; p < (size_t)drm.w * drm.h; p++) {
-        uint8_t *px = shadow + p * 4;  // XRGB8888 little endian: B G R X
-        fputc(px[2], f);
-        fputc(px[1], f);
-        fputc(px[0], f);
-    }
+    uint32_t w = drm.w / (uint32_t)div, h = drm.h / (uint32_t)div;
+    fprintf(f, "P6\n%u %u\n255\n", w, h);
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++) {
+            uint32_t r = 0, g = 0, b = 0;
+            for (int j = 0; j < div; j++)
+                for (int i = 0; i < div; i++) {
+                    uint8_t *px = shadow + (((size_t)(y * div + j) * drm.w) + x * div + i) * 4;  // B G R X
+                    b += px[0];
+                    g += px[1];
+                    r += px[2];
+                }
+            int n = div * div;
+            fputc((int)(r / n), f);
+            fputc((int)(g / n), f);
+            fputc((int)(b / n), f);
+        }
     fclose(f);
+}
+
+static const char *shots_dir;
+static int shot_n, shot_every;
+static void step(int frames)  // FRAMES of 33 ms
+{
+    for (int i = 0; i < frames; i++) {
+        fake_ms += 33;
+        lv_timer_handler();
+        usleep(2000);
+        act_poll();
+        if (shots_dir && ++shot_every % 2 == 0) {
+            char p[512];
+            snprintf(p, sizeof(p), "%s/%04d.ppm", shots_dir, shot_n++);
+            write_ppm(p, 3);
+        }
+    }
+}
+
+static void wait_action(void)
+{
+    for (int i = 0; i < 400 && act.busy; i++) {
+        usleep(10000);
+        act_poll();
+    }
+}
+
+static const char *ST_BOOT = "modem=offline\nmodem_msg=Жду, пока запустятся DSP\nwlan=no\nnm=running\nonline=no\n"
+                             "install=idle\npct=0\nbat=59\nbat_st=Charging\nusb=172.16.42.1\nssh_clients=0\n";
+static const char *ST_WLAN = "modem=running\nwlan=yes\nnm=running\nwifi_state=disconnected\nonline=no\n"
+                             "install=idle\npct=0\nbat=59\nbat_st=Charging\nusb=172.16.42.1\nssh_clients=0\n";
+static const char *ST_ON = "modem=running\nwlan=yes\nnm=running\nwifi_state=connected\nwifi_ssid=OpenWrt\n"
+                           "ip=192.168.1.127\nonline=yes\nbat=59\nbat_st=Charging\nusb=172.16.42.1\nssh_clients=0\n";
+
+static void state_inst(const char *inst, int pct, const char *t)
+{
+    char s[1024];
+    snprintf(s, sizeof(s), "%sinstall=%s\npct=%d\ntext=%s\nsshpw=on\n", ST_ON, inst, pct, t);
+    show_state(s);
+}
+
+static void press(kbkey_t *k)
+{
+    lv_obj_add_state(k->obj, LV_STATE_PRESSED);
+    key_down(k);
+    step(3);
+    lv_obj_remove_state(k->obj, LV_STATE_PRESSED);
+    key_up(k);
+    key_click(k);
+    step(2);
+}
+
+static void type(const char *s)
+{
+    for (; *s; s++) {
+        int up = isupper((unsigned char)*s);
+        if (up && !shift)
+            for (int i = 0; i < n_keys; i++)
+                if (keys[i].kind == K_SHIFT && keys[i].layout == kb_layout)
+                    press(&keys[i]);
+        for (int i = 0; i < n_keys; i++)
+            if (keys[i].layout == kb_layout && keys[i].kind == K_CHAR &&
+                (keys[i].lo[0] == *s || (up && keys[i].up[0] == *s))) {
+                press(&keys[i]);
+                break;
+            }
+    }
+}
+
+static void demo(void)
+{
+    show_state(ST_BOOT);
+    step(40);
+    show_state(ST_WLAN);
+    step(20);
+    open_net(NULL);
+    step(10);
+    wait_action();
+    step(30);
+    lv_obj_send_event(lv_obj_get_child(n_list, 0), LV_EVENT_CLICKED, NULL);
+    step(25);
+    type("Secret12");
+    step(12);
+    pass_submit();
+    step(6);
+    wait_action();
+    state_inst("idle", 0, "");
+    step(6);
+    wait_action();
+    step(30);
+    lv_obj_send_event(lv_obj_get_child(k_list, 1), LV_EVENT_CLICKED, NULL);
+    step(18);
+    open_rootpw(NULL);
+    step(20);
+    type("hunter22");
+    rootpw_next();
+    step(6);
+    type("hunter22");
+    step(8);
+    rootpw_submit();
+    wait_action();
+    state_inst("running", 3, "Обновляю ключи и зеркала");
+    step(35);
+    state_inst("running", 38, "Скачиваю пакеты: 281 из 740 МиБ");
+    step(30);
+    state_inst("running", 86, "Устанавливаю: 412 из 480");
+    step(30);
+    state_inst("done", 100, "Система работает в памяти, SSH запущен");
+    step(120);
+}
+
+static void dump(const char *file, const char *which)
+{
+    if (!strcmp(which, "welcome") || !strcmp(which, "main"))
+        show_state(ST_BOOT);
+    else
+        state_inst("idle", 0, "");
+    if (!strcmp(which, "net") || !strcmp(which, "wifi")) {
+        show_state(ST_WLAN);
+        open_net(NULL);
+        step(10);
+        wait_action();
+    } else if (!strcmp(which, "netpass") || !strcmp(which, "pass")) {
+        show_state(ST_WLAN);
+        open_net(NULL);
+        step(10);
+        wait_action();
+        step(20);
+        lv_obj_send_event(lv_obj_get_child(n_list, 0), LV_EVENT_CLICKED, NULL);
+        step(20);
+        type("Secret12");
+        lv_obj_add_state(keys[12].obj, LV_STATE_PRESSED);  // "e" held: its bubble
+        key_down(&keys[12]);
+    } else if (!strcmp(which, "pkgs")) {
+        open_pkgs(NULL);
+        step(5);
+        wait_action();
+    } else if (!strcmp(which, "rootpw")) {
+        open_rootpw(NULL);
+        step(15);
+        type("hunter2");
+        rootpw_next();
+        step(8);
+        type("hunter");
+        step(4);
+        rootpw_submit();
+    } else if (!strcmp(which, "install")) {
+        go(s_install, 1);
+        state_inst("running", 42, "Скачиваю пакеты: 312 из 740 МиБ");
+    } else if (!strcmp(which, "done")) {
+        state_inst("done", 100, "Система работает в памяти, SSH запущен");
+        step(60);
+    }
+    step(45);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(NULL);
+    write_ppm(file, 1);
     exit(0);
+}
+
+static lv_font_t *font(const unsigned char *data, unsigned int len, int px)
+{
+    lv_font_t *f = lv_tiny_ttf_create_data(data, len, px);
+    if (!f) {
+        fprintf(stderr, "op13-ui: font %d px failed\n", px);
+        exit(1);
+    }
+    return f;
 }
 
 int main(int argc, char **argv)
 {
-    const char *dev = argc > 1 ? argv[1] : "/dev/dri/card0";
+    const char *dev = "/dev/dri/card0";
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
-    if (argc > 2 && !strcmp(argv[1], "--dump")) {
+    if (argc > 2 && (!strcmp(argv[1], "--dump") || !strcmp(argv[1], "--shots"))) {
         dump_mode = 1;
         drm.w = 1440;
         drm.h = 3168;
+        if (!strcmp(argv[1], "--shots"))
+            shots_dir = argv[2];
+    } else if (argc > 1) {
+        dev = argv[1];
     }
     // The display driver may come a little after boot (op13-display-on).
     for (int i = 0; !dump_mode && drm_setup(dev) != 0; i++) {
@@ -981,32 +2749,46 @@ int main(int argc, char **argv)
     lv_display_set_buffers(disp, shadow, NULL, drm.w * drm.h * 4, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(disp, flush_cb);
 
-    f_title = lv_tiny_ttf_create_data(op13_font_ttf, op13_font_ttf_len, 84);
-    f_text = lv_tiny_ttf_create_data(op13_font_ttf, op13_font_ttf_len, 60);
-    f_small = lv_tiny_ttf_create_data(op13_font_ttf, op13_font_ttf_len, 46);
-    if (!f_title || !f_text || !f_small) {
-        fprintf(stderr, "op13-ui: font failed\n");
-        return 1;
-    }
-    lv_theme_t *th = lv_theme_default_init(disp, lv_palette_main(LV_PALETTE_BLUE),
-                                           lv_palette_main(LV_PALETTE_TEAL), true, f_text);
-    lv_display_set_theme(disp, th);
+    f_disp = font(op13_roboto, op13_roboto_len, 150);
+    f_head = font(op13_roboto, op13_roboto_len, 100);
+    f_title = font(op13_roboto, op13_roboto_len, 74);
+    f_tm = font(op13_roboto_medium, op13_roboto_medium_len, 57);
+    f_body = font(op13_roboto, op13_roboto_len, 54);
+    f_bodys = font(op13_roboto, op13_roboto_len, 47);
+    f_label = font(op13_roboto_medium, op13_roboto_medium_len, 52);
+    f_small = font(op13_roboto_medium, op13_roboto_medium_len, 44);
+    f_key = font(op13_roboto, op13_roboto_len, 76);
+    f_pop = font(op13_roboto, op13_roboto_len, 118);
+    f_ip = font(op13_roboto_medium, op13_roboto_medium_len, 150);
+    i_hero = font(op13_icons, op13_icons_len, 330);
+    i_xl = font(op13_icons, op13_icons_len, 220);
+    i_l = font(op13_icons, op13_icons_len, 84);
+    i_m = font(op13_icons, op13_icons_len, 66);
+    i_key = font(op13_icons, op13_icons_len, 80);
+    i_s = font(op13_icons, op13_icons_len, 52);
     build_ui();
 
+    if (dump_mode) {
+        if (shots_dir)
+            demo();
+        else
+            dump(argv[2], argc > 3 ? argv[3] : "welcome");
+        return 0;
+    }
     pthread_t st;
     pthread_create(&st, NULL, stat_thread, NULL);
     pthread_detach(st);
-    lv_timer_create(tick_timer, 200, NULL);
-    if (dump_mode)
-        dump(argv[2], argc > 3 ? argv[3] : "main");
+    lv_timer_create(tick_timer, 100, NULL);
     touch_find();
     if (!touch)
         lv_timer_create(touch_timer, 3000, NULL);
 
     for (;;) {
         uint32_t wait = lv_timer_handler();
-        if (wait > 100)
-            wait = 100;
+        if (wait > 50)
+            wait = 50;
+        if (!screen_on && wait < 50)
+            wait = 50;
         usleep(wait * 1000);
     }
 }
