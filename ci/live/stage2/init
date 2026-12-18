@@ -777,16 +777,47 @@ is_bound() {
 # command line) keeps anything from giving up on it
 # first. If the SMMU does not bind in time it is held, so that it cannot
 # bind under running drivers later.
+# 2026-12-18: a boot left the SMMU unbound: its retries
+# ("TBU failed probe") stopped at 1.7 s and never came back, so it was held
+# and the Wi-Fi PCIe link later started without it; waking the Wi-Fi chip
+# reset the phone (op13-modem-start now refuses that). smmu_why logs what it
+# still waits for, and smmu_first asks the kernel to probe it and its
+# unbound suppliers once more before it gives up.
+smmu_why() {
+    p="/sys/bus/platform/devices/$APPS_SMMU"
+    log "apps-smmu waiting_for_supplier: $(cat "$p/waiting_for_supplier" 2>/dev/null || echo '?')"
+    for l in "$p"/supplier:*; do
+        [ -e "$l" ] || continue
+        log "apps-smmu supplier ${l##*/supplier:}: $(cat "$l/status" 2>/dev/null)"
+    done
+    mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+    grep -F "$APPS_SMMU" /sys/kernel/debug/devices_deferred 2>/dev/null | while read -r x; do log "deferred: $x"; done
+}
+smmu_kick() {
+    p="/sys/bus/platform/devices/$APPS_SMMU"
+    for l in "$p"/supplier:platform:*; do
+        [ -e "$l" ] || continue
+        s="${l##*/supplier:platform:}"
+        is_bound "$s" || echo "$s" > /sys/bus/platform/drivers_probe 2>/dev/null
+    done
+    echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe 2>/dev/null
+}
 smmu_first() {
     release_held
     i=0
-    while [ $i -lt 15 ]; do
+    while [ $i -lt 25 ]; do
         if is_bound "$APPS_SMMU"; then log "apps-smmu bound ${i} s after the camera CRM/RSC"; return 0; fi
+        if [ $i -eq 10 ]; then
+            log "apps-smmu still unbound after 10 s; probing it again"
+            smmu_why
+            smmu_kick
+        fi
         sleep 1; i=$((i + 1))
     done
+    smmu_why
     f="/sys/bus/platform/devices/$APPS_SMMU/driver_override"
     [ -w "$f" ] && echo op13-hold > "$f"
-    log "apps-smmu still unbound after 15 s; held, so devices start without it"
+    log "apps-smmu still unbound after 25 s; held, so devices start without it (Wi-Fi stays off: op13-modem-start)"
     return 1
 }
 if [ "$SMMU" = early ] && ! has_flag op13.qemu; then

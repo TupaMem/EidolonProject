@@ -174,7 +174,16 @@ if "$BIN/qrtr-lookup" 2 2>/dev/null | awk 'NR > 1 && $1 == 2' | grep -q .; then
 else
     say "no DMS from the modem after 90 s; Wi-Fi will not get its MAC (dmesg, $RUN/rmtfs.log)"
 fi
-if [ -w /sys/kernel/cnss/fs_ready ]; then
+# 2026-12-18: in a boot where 15000000.apps-smmu never bound, the Wi-Fi
+# PCIe link (pci-msm-rc, cnss_pci) had started without its SMMU ("deferred
+# probe timeout, ignoring dependency"), and the phone reset with no reason
+# written right after "PCIe RC0 link initialized", when the Wi-Fi chip woke.
+# So Wi-Fi is not woken without the SMMU; OP13_WIFI_NO_SMMU=1 forces it.
+SMMU_DEV=/sys/bus/platform/devices/15000000.apps-smmu
+if [ -d "$SMMU_DEV" ] && [ ! -e "$SMMU_DEV/driver" ] && [ "${OP13_WIFI_NO_SMMU:-0}" != 1 ]; then
+    say "Wi-Fi not started: the apps SMMU is not bound in this boot, and waking the Wi-Fi chip without it resets the phone. Reboot the live system and try again."
+    touch "$RUN/wifi-held-no-smmu"
+elif [ -w /sys/kernel/cnss/fs_ready ]; then
     echo 1 > /sys/kernel/cnss/fs_ready
     say "Wi-Fi told to go on (cnss fs_ready); see: ip link; dmesg | grep -i cnss"
     sleep 15

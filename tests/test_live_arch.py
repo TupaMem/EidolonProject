@@ -591,6 +591,24 @@ class CoprocTests(unittest.TestCase):
         self.assertNotRegex(s, r"\bof=/dev/")
 
 
+    def test_wifi_stays_off_without_the_apps_smmu(self):
+        s = (ROOT / "scripts/arch/op13-modem-start.sh").read_text()
+        a = s.index("15000000.apps-smmu")
+        b = s.index("echo 1 > /sys/kernel/cnss/fs_ready")
+        self.assertLess(a, b)
+        self.assertIn('[ ! -e "$SMMU_DEV/driver" ]', s)
+        self.assertIn("OP13_WIFI_NO_SMMU", s)
+
+    def test_stage2_probes_the_smmu_again_and_logs_why(self):
+        init = INIT.read_text()
+        a = init.index("smmu_first() {")
+        body = init[a:init.index("\n}\n", a)]
+        self.assertIn("smmu_why", body)
+        self.assertIn("smmu_kick", body)
+        self.assertIn("waiting_for_supplier", init)
+        self.assertIn("/sys/bus/platform/drivers_probe", init[init.index("smmu_kick() {"):a])
+
+
 class EfsModulesTests(unittest.TestCase):
     def test_copy_efs_modules_takes_ufs_and_its_dependencies_only(self):
         init = INIT.read_text()

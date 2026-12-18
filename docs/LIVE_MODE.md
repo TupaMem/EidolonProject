@@ -716,9 +716,13 @@ An SMMU that binds later takes over those streams under running drivers.
 Build 32 binds it the way Android does, before anything that does DMA:
 - **Order:** stage 1 adds `deferred_probe_timeout=30`; stage 2 binds the
   camera CRM and RSC right after the first-stage modules (`camcc-sun` is in
-  by then), waits up to 15 s for `15000000.apps-smmu`, and only then brings
-  up USB. If the SMMU does not bind in time it is held, so that it cannot
+  by then), waits up to 25 s for `15000000.apps-smmu` (at 10 s it logs
+  what the SMMU waits for and probes it and its unbound suppliers again),
+  and only then brings up USB. If the SMMU does not bind in time it is held, so that it cannot
   bind later under running drivers. `op13-camera-on` has nothing left to do.
+  Without the SMMU, `op13-modem-start` does not wake Wi-Fi: on 2026-12-18 a
+  boot whose SMMU never bound reset the moment the Wi-Fi chip's PCIe link
+  came up (`OP13_WIFI_NO_SMMU=1` forces it).
 - **Way back:** `OP13_SMMU=hold` on the PC script leaves the SMMU unbound,
   the order of build 30 (the camera block waits for `op13-camera-on`, which
   then cannot pull the SMMU in). The USB serial number ends in `-hold`.
