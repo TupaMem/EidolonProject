@@ -232,11 +232,15 @@ fakeroot -- bash -Eeuo pipefail -c '
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
 mkdir -p /run/sshd
 ssh-keygen -A >/dev/null 2>&1
-# Over USB and Wi-Fi alike; root only. Key login always; password login only
-# once a root password was set on the screen (op13-installer password).
-pw="-o PasswordAuthentication=no -o PermitRootLogin=prohibit-password"
-[ -e /etc/op13/ssh-password ] && pw="-o PasswordAuthentication=yes -o PermitRootLogin=yes"
-exec /usr/bin/sshd -D -e -o AllowUsers=root \$pw
+# Over USB and Wi-Fi alike: root, and your own account once it was made on
+# the screen (op13-installer user). Key login always; password login only
+# once a password was set; root by password only after op13-installer password.
+users=root
+[ -s /etc/op13/user ] && users="root \$(head -n 1 /etc/op13/user)"
+pa=no; rl=prohibit-password
+[ -e /etc/op13/ssh-password ] && pa=yes
+[ -e /etc/op13/root-password ] && rl=yes
+exec /usr/bin/sshd -D -e -o "AllowUsers \$users" -o PasswordAuthentication=\$pa -o PermitRootLogin=\$rl
 RUN
     chmod 0755 "$root/usr/lib/op13-live/sshd-run"
     # No password works until one is set on the screen: the tarball ships

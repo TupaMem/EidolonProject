@@ -532,6 +532,7 @@ enum {
 #define I_SEARCH "\xEE\xA2\xB6"
 #define I_GROUP "\xEE\x95\xB4"
 #define I_LANG "\xEE\xA2\x94"
+#define I_PERSON "\xEE\x9F\xBD"
 
 static lv_font_t *f_disp, *f_head, *f_title, *f_tm, *f_body, *f_bodys, *f_label, *f_small,
     *f_key, *f_pop, *f_ip, *i_hero, *i_xl, *i_l, *i_m, *i_s, *i_key;
@@ -588,6 +589,17 @@ static const char *const TR[][2] = {
      "Packages go into RAM and stay until a reboot."},
     {"Назад", "Back"},
     {"Пароли не совпадают", "The passwords don't match"},
+    {"Учётная запись", "Your account"},
+    {"Ваш пользователь для SSH и sudo. root входит только по ключу с ПК.",
+     "Your user for SSH and sudo. root logs in with the PC's key only."},
+    {"Имя пользователя", "User name"},
+    {"Латинские буквы, цифры, _ и -", "Latin letters, digits, _ and -"},
+    {"Введите имя", "Enter a name"},
+    {"Имя: маленькие латинские буквы, цифры, _ и -", "Name: small latin letters, digits, _ and -"},
+    {"Это имя занято", "This name is taken"},
+    {"Имя длиннее 32 символов", "The name is longer than 32 characters"},
+    {"Вход по паролю или по ключу с ПК, sudo с тем же паролем",
+     "Log in with the password or the PC's key, sudo with the same password"},
     {"Пароль для SSH", "Password for SSH"},
     {"Пароль пользователя root, чтобы войти без ПК. Ключ с ПК работает и без него.",
      "The root password, to log in without a PC. The PC's key works without it."},
@@ -1479,6 +1491,7 @@ static void kb_hidden_done(lv_anim_t *a)
 }
 
 static void kb_room(int up);
+static lv_obj_t *kb_scroller;  // a field column that scrolls (the account screen)
 static void kb_attach(struct field *f, void (*enter_cb)(void))
 {
     if (kb_field && kb_field != f)
@@ -1486,6 +1499,9 @@ static void kb_attach(struct field *f, void (*enter_cb)(void))
     kb_field = f;
     kb_enter = enter_cb;
     field_focus(f, 1);
+    // A screen with more fields than room above the keyboard scrolls to it.
+    if (kb_scroller && lv_obj_get_parent(lv_obj_get_parent(f->wrap)) == kb_scroller)
+        lv_obj_scroll_to_view(lv_obj_get_parent(f->wrap), LV_ANIM_ON);
     shift = 0;
     key_labels();
     if (!kb_up) {
@@ -1638,7 +1654,9 @@ static void field_make(struct field *f, lv_obj_t *p, const char *label, const ch
     lv_obj_set_style_pad_top(f->ta, (DP(64) - lv_font_get_line_height(f_title)) / 2, 0);
     lv_obj_set_scrollbar_mode(f->ta, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_border_side(f->ta, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
-    lv_obj_set_style_border_width(f->ta, DP(1), LV_PART_CURSOR);
+    // The cursor only in the field that has the keyboard.
+    lv_obj_set_style_border_width(f->ta, 0, LV_PART_CURSOR);
+    lv_obj_set_style_border_width(f->ta, DP(1), LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_set_style_border_color(f->ta, C(C_PRIMARY), LV_PART_CURSOR);
     lv_obj_set_style_anim_duration(f->ta, 500, LV_PART_CURSOR);
     lv_obj_add_event_cb(f->ta, click, LV_EVENT_CLICKED, f);
@@ -1671,7 +1689,7 @@ static char nets[40][2][64];
 static int n_nets, online, wlan_up, scanning, connecting;
 static char pkg_ids[16][32];
 static lv_obj_t *pkg_sw[16];
-static char st_inst[16], st_ip[64], st_usb[64], st_ssid[128], st_sshpw[8];
+static char st_inst[16], st_ip[64], st_usb[64], st_ssid[128], st_sshpw[8], st_user[40];
 static int st_pct, ssh_clients;
 
 // A plain text field for search: no dots, a clear button in place of the eye.
@@ -1690,6 +1708,17 @@ static void field_make_search(struct field *f, lv_obj_t *p, const char *label, c
     lv_obj_remove_event_cb(f->eye, field_eye);
     lv_obj_add_event_cb(f->eye, field_clear, LV_EVENT_CLICKED, f);
     lbl(lv_obj_get_child(f->eye, 0), I_CLOSE);
+    lv_obj_set_hidden(f->count, true);
+}
+
+// A plain text field for a name: no dots, no eye, no counter.
+static void field_make_text(struct field *f, lv_obj_t *p, const char *label, const char *hint,
+                            lv_event_cb_t click)
+{
+    field_make(f, p, label, hint, click);
+    lv_textarea_set_password_mode(f->ta, false);
+    lv_textarea_set_max_length(f->ta, 32);
+    lv_obj_set_hidden(f->eye, true);
     lv_obj_set_hidden(f->count, true);
 }
 
@@ -1716,6 +1745,14 @@ static const char *ru(const char *e)
         return "Сети с логином (802.1X) пока не поддерживаются";
     if (strstr(e, "no wlan0") || strstr(e, "no wlan"))
         return "Wi-Fi ещё нет: ждём модем";
+    if (strstr(e, "user: a name"))
+        return "Введите имя";
+    if (strstr(e, "user: name in small"))
+        return "Имя: маленькие латинские буквы, цифры, _ и -";
+    if (strstr(e, "name is taken"))
+        return "Это имя занято";
+    if (strstr(e, "name too long"))
+        return "Имя длиннее 32 символов";
     if (strstr(e, "at least 6"))
         return "Не меньше 6 символов";
     if (strstr(e, "no package lists"))
@@ -2607,19 +2644,23 @@ static void build_own(void)
     own_summary();
 }
 
-// --- root password, then the install
+// --- your account (name and password), then the install. Skipped: root with
+// the PC's key only.
 
-static struct field fl_pw1, fl_pw2;
+static struct field fl_name, fl_pw1, fl_pw2;
 static lv_obj_t *r_go, *r_spin;
 static void rootpw_submit(void);
 static void start_install(void);
 static void rootpw_next(void)
 {
-    if (kb_field == &fl_pw1)
+    if (kb_field == &fl_name)
+        kb_attach(&fl_pw1, rootpw_next);
+    else if (kb_field == &fl_pw1)
         kb_attach(&fl_pw2, rootpw_submit);
     else
         rootpw_submit();
 }
+static void rootpw_click0(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), rootpw_next); }
 static void rootpw_click1(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), rootpw_next); }
 static void rootpw_click2(lv_event_t *e) { kb_attach(lv_event_get_user_data(e), rootpw_submit); }
 static void rootpw_go(lv_event_t *e)
@@ -2630,6 +2671,7 @@ static void rootpw_go(lv_event_t *e)
 static void rootpw_skip(lv_event_t *e)
 {
     (void)e;
+    field_set(&fl_name, "");
     field_set(&fl_pw1, "");
     field_set(&fl_pw2, "");
     start_install();
@@ -2649,16 +2691,41 @@ static void rootpw_done(int rc, char *out)
         field_set(&fl_pw1, "");
         field_set(&fl_pw2, "");
         start_install();
+    } else if (strstr(out, "user:")) {
+        field_error(&fl_name, ru(short_err(out)));
+        kb_attach(&fl_name, rootpw_next);
     } else {
         field_error(&fl_pw1, ru(short_err(out)));
+        kb_attach(&fl_pw1, rootpw_next);
     }
+}
+
+static int name_ok(const char *n)
+{
+    if (!n[0] || strlen(n) > 32 || !(islower((unsigned char)n[0]) || n[0] == '_'))
+        return 0;
+    for (const char *c = n; *c; c++)
+        if (!(islower((unsigned char)*c) || isdigit((unsigned char)*c) || *c == '_' || *c == '-'))
+            return 0;
+    return 1;
 }
 
 static void rootpw_submit(void)
 {
+    const char *u = lv_textarea_get_text(fl_name.ta);
     const char *a = lv_textarea_get_text(fl_pw1.ta), *b = lv_textarea_get_text(fl_pw2.ta);
-    if (!a[0] && !b[0]) {
-        start_install();  // nothing typed: keys only
+    if (!u[0] && !a[0] && !b[0]) {
+        start_install();  // nothing typed: root with the PC's key only
+        return;
+    }
+    if (!u[0]) {
+        field_error(&fl_name, "Введите имя");
+        kb_attach(&fl_name, rootpw_next);
+        return;
+    }
+    if (!name_ok(u)) {
+        field_error(&fl_name, "Имя: маленькие латинские буквы, цифры, _ и -");
+        kb_attach(&fl_name, rootpw_next);
         return;
     }
     if (strlen(a) < 6) {
@@ -2671,11 +2738,13 @@ static void rootpw_submit(void)
         kb_attach(&fl_pw2, rootpw_submit);
         return;
     }
+    static char name[40];
+    snprintf(name, sizeof(name), "%s", u);
     char in[100];
     snprintf(in, sizeof(in), "%s\n", a);
     lv_obj_set_hidden(r_spin, false);
     lv_obj_set_state(r_go, LV_STATE_DISABLED, true);
-    act_start(rootpw_done, in, "password", NULL);
+    act_start(rootpw_done, in, "user", name, NULL);
     explicit_bzero(in, sizeof(in));
 }
 
@@ -2683,10 +2752,17 @@ static void build_rootpw(void)
 {
     s_rootpw = screen(0);
     lv_obj_set_style_pad_bottom(s_rootpw, kb_h + DP(12), 0);
-    header(s_rootpw, I_KEY, "Пароль для SSH",
-           "Пароль пользователя root, чтобы войти без ПК. Ключ с ПК работает и без него.", NULL, NULL);
+    header(s_rootpw, I_PERSON, "Учётная запись",
+           "Ваш пользователь для SSH и sudo. root входит только по ключу с ПК.", NULL, NULL);
     lv_obj_t *c = grow(s_rootpw);
     lv_obj_set_style_pad_row(c, DP(18), 0);
+    // Three fields do not fit above the keyboard: this part scrolls.
+    lv_obj_set_height(c, 1);
+    lv_obj_set_scrollable(c, true);
+    lv_obj_set_scroll_dir(c, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(c, LV_SCROLLBAR_MODE_OFF);
+    kb_scroller = c;
+    field_make_text(&fl_name, c, "Имя пользователя", "Латинские буквы, цифры, _ и -", rootpw_click0);
     field_make(&fl_pw1, c, "Пароль", "Не меньше 6 символов", rootpw_click1);
     field_make(&fl_pw2, c, "Ещё раз", "Повторите пароль", rootpw_click2);
     nav(s_rootpw, NULL, "Пропустить", rootpw_skip, &r_go, "Установить", NULL, rootpw_go);
@@ -2930,6 +3006,7 @@ static void show_state(const char *t)
     kv(t, "pct", pct, sizeof(pct));
     kv(t, "text", ptext, sizeof(ptext));
     kv(t, "sshpw", st_sshpw, sizeof(st_sshpw));
+    kv(t, "user", st_user, sizeof(st_user));
     kv(t, "ssh_clients", ssh, sizeof(ssh));
     int was_online = online;
     online = !strcmp(on, "yes");
@@ -2998,8 +3075,10 @@ static void show_state(const char *t)
     char ipl[96], how[200], usb[120];
     snprintf(ipl, sizeof(ipl), "%s", st_ip[0] ? st_ip : tr("нет адреса Wi-Fi"));
     set_text(d_ip, ipl);
-    snprintf(how, sizeof(how), "ssh root@%s\n%s", st_ip[0] ? st_ip : "...",
-             tr(!strcmp(st_sshpw, "on") ? "Вход по паролю root или по ключу с ПК" : "Вход по ключу с ПК"));
+    snprintf(how, sizeof(how), "ssh %s@%s\n%s", st_user[0] ? st_user : "root", st_ip[0] ? st_ip : "...",
+             tr(st_user[0] ? "Вход по паролю или по ключу с ПК, sudo с тем же паролем"
+                : !strcmp(st_sshpw, "on") ? "Вход по паролю root или по ключу с ПК"
+                                          : "Вход по ключу с ПК"));
     set_text(d_how, how);
     snprintf(usb, sizeof(usb), "%s%s", st_usb[0] ? tr("По кабелю USB: ") : "", st_usb);
     set_text(d_usb, usb);
@@ -3034,7 +3113,7 @@ static void screen_entered(lv_obj_t *s)
     if (s == s_netpass)
         kb_attach(&fl_wifi, pass_submit);
     else if (s == s_rootpw)
-        kb_attach(&fl_pw1, rootpw_next);
+        kb_attach(&fl_name, rootpw_next);
     else if (s == s_own)
         kb_attach(&fl_own, own_enter);
     else
@@ -3280,7 +3359,7 @@ static const char *ST_ON = "modem=running\nwlan=yes\nnm=running\nwifi_state=conn
 static void state_inst(const char *inst, int pct, const char *t)
 {
     char s[1024];
-    snprintf(s, sizeof(s), "%sinstall=%s\npct=%d\ntext=%s\nsshpw=on\n", ST_ON, inst, pct, t);
+    snprintf(s, sizeof(s), "%sinstall=%s\npct=%d\ntext=%s\nsshpw=on\nuser=isaac\n", ST_ON, inst, pct, t);
     show_state(s);
 }
 
@@ -3355,6 +3434,9 @@ static void demo(void)
     step(30);
     open_rootpw(NULL);
     step(20);
+    type("isaac");
+    rootpw_next();
+    step(6);
     type("hunter22");
     rootpw_next();
     step(6);
@@ -3419,6 +3501,9 @@ static void dump(const char *file, const char *which)
     } else if (!strcmp(which, "rootpw")) {
         open_rootpw(NULL);
         step(15);
+        type("isaac");
+        rootpw_next();
+        step(4);
         type("hunter2");
         rootpw_next();
         step(8);

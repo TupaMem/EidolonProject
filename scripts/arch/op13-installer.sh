@@ -24,8 +24,13 @@
 #                                   pacman keyring and mirror, then a full
 #                                   pacman -Syu with the chosen sets and your
 #                                   own packages
+#   op13-installer user NAME        your own account: the password comes on
+#                                   stdin (one line). Member of wheel, sudo
+#                                   with its password (sudo is added to the
+#                                   install), the PC's SSH key, SSH login by
+#                                   password or key. root keeps key login only.
 #   op13-installer password         root password for SSH from stdin (one
-#                                   line); turns password login on
+#                                   line); turns password login on for root
 #   op13-installer log              the install log
 #
 # OP13_LANG=en (set by op13-ui) gives the screen's texts in English, else
@@ -96,6 +101,7 @@ state() {
         kv install idle; kv pct 0; kv text ""
     fi
     if [ -e /etc/op13/ssh-password ]; then kv sshpw on; else kv sshpw off; fi
+    kv user "$(head -n 1 /etc/op13/user 2>/dev/null)"
     # Battery for the screen's status bar: the first supply of type Battery.
     bat=""
     for b in "${PSY_DIR:-/sys/class/power_supply}"/*; do
@@ -323,6 +329,8 @@ install_bg() {
         [ -z "$missing" ] || { put error 0 "$(L 'Нет в репозиториях' 'Not in the repositories'):$missing"; return 1; }
         pkgs="${pkgs:+$pkgs }${own[*]}"
     fi
+    # Your own account (op13-installer user) uses sudo.
+    [ -s /etc/op13/user ] && pkgs="${pkgs:+$pkgs }sudo"
     put running 3 "$(L 'Считаю, что скачать' 'Working out what to download')"
     extra="$(grep -v '^#' /usr/lib/op13/firstboot.pkgs 2>/dev/null | tr -s ' \n' ' ')"
     # shellcheck disable=SC2086
@@ -359,6 +367,46 @@ install_bg() {
     fi
 }
 
+# profile: the groups of your own account (wheel: sudo).
+USER_GROUPS=wheel
+user() {
+    local name="${1:-}" pw home uid
+    case "$name" in
+        "") die "user: a name" ;;
+        *[!a-z0-9_-]*|[!a-z_]*) die "user: name in small latin letters, digits, _ and -" ;;
+    esac
+    [ "${#name}" -le 32 ] || die "user: name too long"
+    case "$name" in root|bin|daemon|mail|ftp|http|nobody|dbus|systemd-*|alpm|polkitd|sshd)
+        die "user: name is taken" ;; esac
+    IFS= read -r pw || true
+    [ "${#pw}" -ge 6 ] || die "at least 6 characters"
+    case "$pw" in *[![:print:]]*|*:*) die "letters, digits and signs only, no ':'" ;; esac
+    if uid="$(id -u "$name" 2>/dev/null)"; then
+        # An account of the image (alarm) or of an earlier try: taken over.
+        [ "$uid" -ge 1000 ] || die "user: name is taken"
+        usermod -a -G "$USER_GROUPS" "$name" || die "usermod failed"
+    else
+        useradd -m -G "$USER_GROUPS" -s /bin/bash "$name" || die "useradd failed"
+    fi
+    printf '%s:%s\n' "$name" "$pw" | chpasswd || die "chpasswd failed"
+    pw=""
+    home="$(getent passwd "$name" | cut -d: -f6)"
+    if [ -s /root/.ssh/authorized_keys ] && [ -n "$home" ]; then
+        install -d -m 0700 -o "$name" -g "$(id -g "$name")" "$home/.ssh"
+        install -m 0600 -o "$name" -g "$(id -g "$name")" /root/.ssh/authorized_keys "$home/.ssh/authorized_keys"
+    fi
+    # sudo comes with the install; its rule for wheel is here already.
+    install -d -m 0750 /etc/sudoers.d
+    printf '%%wheel ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-op13-wheel
+    chmod 0440 /etc/sudoers.d/10-op13-wheel
+    mkdir -p /etc/op13
+    printf '%s\n' "$name" > /etc/op13/user
+    : > /etc/op13/ssh-password
+    # The SSH server restarts and lets this account in (busybox init respawns it).
+    pkill -f '^/usr/bin/sshd -D' 2>/dev/null || true
+    echo "user $name: password and key login, sudo"
+}
+
 password() {
     local pw
     IFS= read -r pw || true
@@ -368,6 +416,7 @@ password() {
     pw=""
     mkdir -p /etc/op13
     : > /etc/op13/ssh-password
+    : > /etc/op13/root-password
     # The SSH server restarts with password login (busybox init respawns it).
     pkill -f '^/usr/bin/sshd -D' 2>/dev/null || true
     echo "password login on for root"
@@ -396,7 +445,8 @@ case "${1:-}" in
         setsid bash "$0" --install-fg "$@" < /dev/null > /dev/null 2>&1 &
         echo "started; progress: op13-installer state" ;;
     --install-fg) shift; install_bg "$@" ;;
+    user) shift; user "$@" ;;
     password) password ;;
     log) cat "$LOG" 2>/dev/null ;;
-    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|password|log" >&2; exit 2 ;;
+    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|user NAME|password|log" >&2; exit 2 ;;
 esac

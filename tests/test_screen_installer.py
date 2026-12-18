@@ -260,6 +260,41 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn("'Нет в репозиториях' 'Not in the repositories'):$missing", s)
         self.assertIn('pkgs="${pkgs:+$pkgs }${own[*]}"', s)
 
+    def test_user_refuses_bad_names_and_short_passwords(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            # Nothing may run if a check fails: these fakes record any call.
+            b = Path(t) / "bin"
+            b.mkdir()
+            for n in ("useradd", "usermod", "chpasswd", "install", "pkill"):
+                (b / n).write_text(f'#!/bin/sh\necho {n} >> "{t}/calls"\n')
+                (b / n).chmod(0o755)
+            env = {"PATH": f"{b}:{os.environ['PATH']}"}
+            for name, err in (("", "a name"), ("Isaac", "small latin"), ("9lives", "small latin"),
+                              ("a b", "small latin"), ("root", "taken"), ("sshd", "taken"),
+                              ("x" * 33, "too long")):
+                r = lib(f'user "{name}"', env, stdin="longenough\n")
+                self.assertNotEqual(r.returncode, 0, name)
+                self.assertIn(err, r.stderr, name)
+            r = lib("user isaac", env, stdin="short\n")
+            self.assertIn("at least 6", r.stderr)
+            r = lib("user isaac", env, stdin="has:colon\n")
+            self.assertIn("no ':'", r.stderr)
+            self.assertFalse((Path(t) / "calls").exists())
+
+    def test_user_account_parts(self) -> None:
+        s = INSTALLER.read_text()
+        u = s[s.index("\nuser() {"):s.index("\npassword() {")]
+        for want in ('useradd -m -G "$USER_GROUPS" -s /bin/bash "$name"', "chpasswd",
+                     "/root/.ssh/authorized_keys", "%%wheel ALL=(ALL:ALL) ALL",
+                     "chmod 0440 /etc/sudoers.d/10-op13-wheel", "/etc/op13/user",
+                     ": > /etc/op13/ssh-password"):
+            self.assertIn(want, u)
+        self.assertNotIn("root-password", u)  # root stays key only
+        self.assertIn('[ -s /etc/op13/user ] && pkgs="${pkgs:+$pkgs }sudo"', s)
+        self.assertIn('kv user "$(head -n 1 /etc/op13/user 2>/dev/null)"', s)
+        p = s[s.index("\npassword() {"):]
+        self.assertIn(": > /etc/op13/root-password", p)
+
     def test_password_and_safety(self) -> None:
         s = INSTALLER.read_text()
         self.assertIn('[ "$(id -u)" = 0 ] || die "run as root"', s)
@@ -275,7 +310,7 @@ class InstallerBackEndTests(unittest.TestCase):
         for var in re.findall(r'act_startv\([a-z_]+, [^,]+, ([a-z_]+)\)', c):
             used |= set(re.findall(var + r'\[\] = \{"([a-z]+)"', c))
             used |= set(re.findall(var + r'\[n\+\+\] = "([a-z]+)";', c))
-        self.assertTrue({"scan", "join", "profiles", "search", "install", "password"} <= used, used)
+        self.assertTrue({"scan", "join", "profiles", "search", "install", "user"} <= used, used)
         s = INSTALLER.read_text()
         main = s[s.rindex('case "${1:-}" in'):]
         for cmd in used:
@@ -283,14 +318,15 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn('#define BACKEND "op13-installer"', c)
         # Passwords go to the back end on stdin, never on a command line.
         self.assertIn('act_start(join_done, in, "join", cur_ssid, cur_sec, NULL)', c)
-        self.assertIn('act_start(rootpw_done, in, "password", NULL)', c)
+        self.assertIn('act_start(rootpw_done, in, "user", name, NULL)', c)
 
 
 class InstallerImageTests(unittest.TestCase):
     def test_root_parts(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
-        for want in ("-o PasswordAuthentication=no -o PermitRootLogin=prohibit-password",
-                     "[ -e /etc/op13/ssh-password ]", "s/^root:[^:]*:/root:*:/",
+        for want in ('-o "AllowUsers \\$users" -o PasswordAuthentication=\\$pa -o PermitRootLogin=\\$rl',
+                     "pa=no; rl=prohibit-password", "[ -e /etc/op13/ssh-password ] && pa=yes",
+                     "[ -e /etc/op13/root-password ] && rl=yes", "s/^root:[^:]*:/root:*:/",
                      "/usr/lib/op13-live/screen-run", '"once /usr/local/bin/op13-modem-auto"',
                      "op13-installer op13-modem-auto", "usr/lib/op13/install.profiles",
                      "usr/lib/op13/installer.on"):

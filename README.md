@@ -30,7 +30,7 @@ yet**.
 | First setup, logs, health check | not on hardware yet: `op13-firstboot` (keyring, mirror, full `pacman -Syu`, NetworkManager), logs in `/var/log/op13` pulled to the PC, `op13-doctor`, `/etc/op13-release`, rescue shell with Volume down held. |
 | One image with the root inside | not on hardware yet: used when it fits the bootloader's buffer (768 MiB on the test phone), otherwise the root goes over USB (`OP13_ROOT_IN_IMAGE`). |
 | Touch, buttons | not checked on this path yet. |
-| On-screen installer | not on hardware yet (branch installer-ui): `op13-ui` on the panel, Material You, like Android's first setup: welcome (Russian or English) → Wi-Fi list and password → package sets and any extra packages (search like archinstall) → root password → install animation → black screen with the address for `ssh root@ADDRESS`, dark while someone is logged in. Own screen keyboard. The phone updates Arch in RAM from the mirrors itself. Back end `op13-installer`, the same steps over SSH. The screen and scripts update with a root rebuild on the PC, no CI ([DIRECT_BOOT.md](docs/DIRECT_BOOT.md#updating-the-screen-and-the-micro-system-without-ci)). |
+| On-screen installer | not on hardware yet (branch installer-ui): `op13-ui` on the panel, Material You, like Android's first setup: welcome (Russian or English) → Wi-Fi list and password → package sets and any extra packages (search like archinstall) → your account (user, sudo) → install animation → black screen with the address for `ssh root@ADDRESS`, dark while someone is logged in. Own screen keyboard. The phone updates Arch in RAM from the mirrors itself. Back end `op13-installer`, the same steps over SSH. The screen and scripts update with a root rebuild on the PC, no CI ([DIRECT_BOOT.md](docs/DIRECT_BOOT.md#updating-the-screen-and-the-micro-system-without-ci)). |
 | Modem without the PC | not on hardware yet: `op13-modem-auto` reads the phone's own EFS partitions read-only into RAM at boot (`OP13_EFS=1`, the default now), so Wi-Fi gets its MAC with no backup on the PC. |
 
 ### Seen only on the rebuilt kernel (the kexec path)
@@ -78,8 +78,8 @@ Optional switches:
 | `OP13_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |
 | `OP13_ROOT_TRIM=0`, `OP13_EROFS_OPTS` | keep the root whole; other erofs options |
 
-On the phone's screen: the installer (Wi-Fi, packages, root password for
-SSH). Over SSH: `op13-installer state|scan|join|search|install|password|log`,
+On the phone's screen: the installer (Wi-Fi, packages, your user
+account). Over SSH: `op13-installer state|scan|join|search|install|user|password|log`,
 `op13-doctor` (what came up), `op13-firstboot --status`,
 `op13-wifi` and `op13-wifi NAME`, `op13-modem-start DIR`, `op13-logs`.
 Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
@@ -95,7 +95,8 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
   and the modem's writes stay there.
 - Every change in Arch is in RAM and gone after a reboot, the installer's
   too: it installs into the running system in RAM, never to storage.
-- SSH takes your PC's key only, until you set a root password on the screen.
+- SSH takes your PC's key only for root. The account you make on the screen
+  logs in by password or the same key and has sudo.
 
 ## Limits of the stock kernel
 
