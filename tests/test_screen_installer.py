@@ -303,6 +303,22 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertNotRegex(s, r"\bof=/dev/")
         self.assertNotIn("mkfs", s)
 
+    def test_ui_reads_touch_itself(self) -> None:
+        # LVGL's evdev driver kept only the last state per poll (quick taps
+        # were lost) and ignored multi-touch slots; the UI queues every event.
+        c = (UI / "op13-ui.c").read_text()
+        self.assertNotIn("lv_evdev_create", c)
+        for want in ("ABS_MT_SLOT", "ABS_MT_TRACKING_ID", "BTN_TOUCH", "data->continue_reading",
+                     "pthread_create(&t, NULL, touch_thread", "lv_indev_set_scroll_limit"):
+            self.assertIn(want, c)
+        self.assertIn("#define LV_USE_EVDEV 0", (UI / "lv_conf.h").read_text())
+
+    def test_networkmanager_waits_for_the_supplicant(self) -> None:
+        s = (ROOT / "scripts/arch/op13-netd.sh").read_text()
+        nm = s[s.index("    nm)"):]
+        self.assertIn("fi\\.w1\\.wpa_supplicant1", nm)
+        self.assertLess(nm.index("wpa_supplicant1"), nm.index("exec /usr/bin/NetworkManager"))
+
     def test_ui_calls_only_commands_the_back_end_has(self) -> None:
         c = (UI / "op13-ui.c").read_text()
         used = set(re.findall(r'act_start\([a-z_]+, [^,]+, "([a-z]+)"', c)) | {"state"}

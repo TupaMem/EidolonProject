@@ -53,6 +53,14 @@ case "${1:-}" in
         # Until op13-firstboot has installed it, look again every 30 s.
         [ -x /usr/bin/NetworkManager ] || { sleep 30; exit 0; }
         wait_for /run/dbus/system_bus_socket 30 || exit 0
+        # NetworkManager looks for wpa_supplicant once, at start: started
+        # before it, wlan0 stays "unavailable" until NM restarts. So wait (up
+        # to 30 s) for the wpa role's supplicant to take its bus name.
+        if [ -x /usr/bin/wpa_supplicant ] && command -v busctl >/dev/null; then
+            i=0
+            until busctl --system --no-legend list 2>/dev/null | grep -q '^fi\.w1\.wpa_supplicant1 ' ||
+                [ "$i" -ge 30 ]; do sleep 1; i=$((i + 1)); done
+        fi
         exec /usr/bin/NetworkManager --no-daemon ;;
     *) echo "usage: op13-netd udev|dbus|wpa|nm" >&2; sleep 5; exit 2 ;;
 esac

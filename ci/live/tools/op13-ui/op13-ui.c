@@ -262,6 +262,129 @@ static lv_indev_t *touch;
 
 // The touch controller: the first input device whose name has "touch". Its
 // range comes from the multi-touch axes (the OPLUS driver has no ABS_X).
+//
+// Read in a thread of its own, as Android's input reader does, and not by
+// LVGL's evdev driver: that one only looks when the screen is not drawing and
+// keeps the last state, so a quick tap during a frame (a full frame on this
+// panel takes tens of ms) was lost, and a second finger moved the first.
+// Here every press, move and release goes into a queue; one finger is
+// followed (multi-touch protocol B: the slot that touched first), the others
+// are ignored until it lifts.
+static struct {
+    pthread_mutex_t lock;
+    int fd, xmin, xmax, ymin, ymax;
+    struct tev { int x, y, down; } q[256];
+    int head, tail;   // q[tail..head) waits for LVGL
+    int last_x, last_y, last_down;
+} tq = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = -1};
+
+static void tq_push(int x, int y, int down)
+{
+    pthread_mutex_lock(&tq.lock);
+    int n = (tq.head - tq.tail + 256) % 256;
+    int prev = (tq.head + 255) % 256;
+    if (n > 0 && down && tq.q[prev].down)  // two moves in a row: the newer one is enough
+        tq.q[prev] = (struct tev){x, y, 1};
+    else if (n < 255) {
+        tq.q[tq.head] = (struct tev){x, y, down};
+        tq.head = (tq.head + 1) % 256;
+    }
+    pthread_mutex_unlock(&tq.lock);
+}
+
+static void *touch_thread(void *p)
+{
+    (void)p;
+    struct input_event ev[64];
+    int slot = 0, follow = -1;     // the slot of the finger we follow
+    int id[16], x[16], y[16];
+    for (int i = 0; i < 16; i++)
+        id[i] = -1, x[i] = y[i] = 0;
+    int was_down = 0, btn = 0, ax = 0, ay = 0, have_mt = 0;
+    for (;;) {
+        ssize_t r = read(tq.fd, ev, sizeof(ev));
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR)
+                continue;
+            fprintf(stderr, "op13-ui: touch read failed (%s)\n", strerror(errno));
+            return NULL;
+        }
+        for (size_t k = 0; k < (size_t)r / sizeof(ev[0]); k++) {
+            struct input_event *e = &ev[k];
+            if (e->type == EV_ABS) {
+                switch (e->code) {
+                case ABS_MT_SLOT: slot = e->value >= 0 && e->value < 16 ? e->value : 15; have_mt = 1; break;
+                case ABS_MT_TRACKING_ID: id[slot] = e->value; have_mt = 1; break;
+                case ABS_MT_POSITION_X: x[slot] = e->value; have_mt = 1; break;
+                case ABS_MT_POSITION_Y: y[slot] = e->value; have_mt = 1; break;
+                case ABS_X: ax = e->value; break;
+                case ABS_Y: ay = e->value; break;
+                }
+            } else if (e->type == EV_KEY && e->code == BTN_TOUCH) {
+                btn = e->value != 0;
+            } else if (e->type == EV_SYN && e->code == SYN_REPORT) {
+                int down, px, py;
+                if (have_mt) {
+                    if (follow < 0 || id[follow] < 0) {  // pick the first finger on the glass
+                        follow = -1;
+                        for (int i = 0; i < 16; i++)
+                            if (id[i] >= 0) {
+                                follow = i;
+                                break;
+                            }
+                    }
+                    down = follow >= 0 && id[follow] >= 0;
+                    px = follow >= 0 ? x[follow] : 0;
+                    py = follow >= 0 ? y[follow] : 0;
+                    if (!down)
+                        follow = -1;
+                } else {
+                    down = btn, px = ax, py = ay;
+                }
+                if (down || was_down) {
+                    long w = (long)drm.w, h = (long)drm.h;
+                    long sx = tq.xmax > tq.xmin ? (px - tq.xmin) * (w - 1) / (tq.xmax - tq.xmin) : px;
+                    long sy = tq.ymax > tq.ymin ? (py - tq.ymin) * (h - 1) / (tq.ymax - tq.ymin) : py;
+                    sx = sx < 0 ? 0 : sx >= w ? w - 1 : sx;
+                    sy = sy < 0 ? 0 : sy >= h ? h - 1 : sy;
+                    if (!down) {  // a lift: where the finger last was
+                        pthread_mutex_lock(&tq.lock);
+                        sx = tq.last_x, sy = tq.last_y;
+                        pthread_mutex_unlock(&tq.lock);
+                    } else {
+                        pthread_mutex_lock(&tq.lock);
+                        tq.last_x = (int)sx, tq.last_y = (int)sy;
+                        pthread_mutex_unlock(&tq.lock);
+                    }
+                    tq_push((int)sx, (int)sy, down);
+                }
+                was_down = down;
+            }
+        }
+    }
+}
+
+// LVGL takes one queued event per call and asks again while more wait, so a
+// press and its release that came during one frame are both seen.
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    pthread_mutex_lock(&tq.lock);
+    if (tq.tail != tq.head) {
+        struct tev e = tq.q[tq.tail];
+        tq.tail = (tq.tail + 1) % 256;
+        tq.last_down = e.down;
+        data->point.x = e.x;
+        data->point.y = e.y;
+        data->continue_reading = tq.tail != tq.head;
+    } else {
+        data->point.x = tq.last_x;
+        data->point.y = tq.last_y;
+    }
+    data->state = tq.last_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    pthread_mutex_unlock(&tq.lock);
+}
+
 static void touch_find(void)
 {
     if (touch)
@@ -296,12 +419,26 @@ static void touch_find(void)
         if (!ok)
             ok = ioctl(fd, EVIOCGABS(ABS_X), &ax) == 0 && ioctl(fd, EVIOCGABS(ABS_Y), &ay) == 0 &&
                  ax.maximum > ax.minimum;
-        close(fd);
-        touch = lv_evdev_create(LV_INDEV_TYPE_POINTER, path);
-        if (!touch)
+        if (!ok) {
+            close(fd);
             continue;
-        if (ok)
-            lv_evdev_set_calibration(touch, ax.minimum, ay.minimum, ax.maximum, ay.maximum);
+        }
+        tq.fd = fd;
+        tq.xmin = ax.minimum, tq.xmax = ax.maximum, tq.ymin = ay.minimum, tq.ymax = ay.maximum;
+        pthread_t t;
+        if (pthread_create(&t, NULL, touch_thread, NULL)) {
+            close(fd);
+            tq.fd = -1;
+            continue;
+        }
+        pthread_detach(t);
+        touch = lv_indev_create();
+        lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(touch, touch_read);
+        // Android's touch slop: 8 dp before a press becomes a drag (LVGL's
+        // default of 10 px is under 3 dp here, so a resting finger scrolled
+        // and the tap was lost).
+        lv_indev_set_scroll_limit(touch, (int32_t)(8 * drm.w / 411));
         printf("op13-ui: touch %s (%s), x %d..%d, y %d..%d\n", path, strtok(name, "\n"), ax.minimum,
                ax.maximum, ay.minimum, ay.maximum);
         break;

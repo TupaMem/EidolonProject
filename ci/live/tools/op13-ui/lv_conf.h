@@ -19,7 +19,7 @@
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
 #define LV_LOG_PRINTF 1
-#define LV_USE_EVDEV 1
+#define LV_USE_EVDEV 0  // op13-ui reads touch itself (see touch_thread)
 #define LV_USE_TINY_TTF 1               /* Roboto and Material Icons, built in */
 #define LV_TINY_TTF_FILE_SUPPORT 0
 #define LV_TINY_TTF_CACHE_GLYPH_CNT 256
