@@ -426,6 +426,10 @@ live_iface() {
     done
     return 1
 }
+iface_up() {
+    ip -o link show dev "$1" 2>/dev/null |
+        sed -n 's/.*<\([^>]*\)>.*/\1/p' | tr ',' '\n' | grep -qx UP
+}
 # Since build 31 the live gadget's serial number names the build and the
 # root (op13-live-RUNID-ROOTSHA12). If the phone already runs this very
 # image and its SSH answers, there is nothing to boot.
@@ -448,7 +452,7 @@ if live_running; then
     say "the phone is in a live boot: ${have:-no serial number}"
     if [ "$have" = "$WANT_TAG" ] && iface="$(live_iface)"; then
         ip -4 -o addr show dev "$iface" | grep -q " $PC_ADDR/" || sudo ip addr add "$PC_ADDR/24" dev "$iface"
-        sudo ip link set "$iface" up
+        iface_up "$iface" || sudo ip link set "$iface" up
         for _ in 1 2 3 4 5; do
             (exec 3<>"/dev/tcp/$PHONE_ADDR/22") 2>/dev/null && { SKIP_BOOT=1; break; }
             sleep 2
@@ -662,12 +666,16 @@ while :; do
         [ "$MONO" = 1 ] && say "the root was inside the image; if the bootloader did not take it whole, try OP13_ROOT_IN_IMAGE=0"
         die "No SSH after $WAIT_SSH s. Serial shell: sudo picocom -b 115200 /dev/ttyACM0; server log: $LOG"
     fi
-    if [ -z "$iface" ] && iface="$(live_iface)"; then
+    if [ -z "$iface" ] && cand="$(live_iface)"; then
+        # NetworkManager's profile for the USB adapter assigns the address
+        # asynchronously; give it a moment before falling back to sudo.
+        ip -4 -o addr show dev "$cand" 2>/dev/null | grep -q " $PC_ADDR/" || sleep 3
+        iface="$cand"
         say "phone's adapter: $iface"
         iface_at="$(date +%s)"
-        ip -4 -o addr show dev "$iface" | grep -q " $PC_ADDR/" ||
+        ip -4 -o addr show dev "$iface" 2>/dev/null | grep -q " $PC_ADDR/" ||
             sudo ip addr add "$PC_ADDR/24" dev "$iface"
-        sudo ip link set "$iface" up
+        iface_up "$iface" || sudo ip link set "$iface" up
         [ "$SKIP_BOOT" = 1 ] || [ "$MONO" = 1 ] || open_firewall
     fi
     kill -0 "$SERVE" 2>/dev/null || die "The root server stopped; see $LOG"

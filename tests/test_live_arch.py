@@ -420,7 +420,11 @@ class MicroSystemTests(unittest.TestCase):
                      "80-drivers.rules", "99-default.link", "dns=none"):
             self.assertIn(want, s)
         s2 = (ROOT / "ci/live/stage2/init").read_text()
-        self.assertNotIn("NetworkManager.service", s2)
+        # systemd boot orders the net udev trigger before NetworkManager but
+        # never starts NetworkManager itself.
+        self.assertIn("Before=NetworkManager.service", s2)
+        self.assertNotIn("systemctl enable", s2)
+        self.assertNotIn("systemctl start", s2)
         self.assertIn("mount --bind /ram/pacman /newroot/var/lib/pacman", s2)
         wifi = (ROOT / "scripts/arch/op13-wifi.sh").read_text()
         self.assertIn('nmcli --ask device wifi connect "$1"', wifi)
