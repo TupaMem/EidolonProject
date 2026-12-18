@@ -105,6 +105,18 @@ small but complete Arch with pacman, its first setup and its own logs.
 | Rescue | stage 2 | Volume-down held when stage 2 starts → USB serial shell only, no Arch root; skipped under QEMU |
 | SSH key | `op13-live-arch.sh` | the PC key is baked into the root (as before) |
 
+### Overlay upper layer on ext2
+
+The stock LineageOS kernel has no `TMPFS_XATTR`. On a tmpfs upper layer
+overlayfs then cannot hide a directory of the erofs root: removing one gives
+an I/O error, and pacman left a broken entry in its database (2026-12-18).
+Stage 2 therefore puts the upper layer on an ext2 file system in a sparse
+file in RAM (up to 8 GiB, 90% of free RAM at most), which has xattrs. If that
+fails it falls back to tmpfs and logs it. In a running boot with the tmpfs
+upper, a clean pacman database helps:
+`mount -t tmpfs pacdb /run/pacman-db; cp -a /var/lib/pacman/. /run/pacman-db/;
+mount --bind /run/pacman-db /var/lib/pacman`.
+
 ### Smaller root
 
 `make_live_rootfs.sh` trims the root by default (`OP13_ROOT_TRIM=0` keeps

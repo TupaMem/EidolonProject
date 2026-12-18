@@ -81,7 +81,7 @@ echo "[*] Static aarch64 tools"
         -e 's/^CONFIG_FEATURE_TC_INGRESS=y$/# CONFIG_FEATURE_TC_INGRESS is not set/' .config
     make -s ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" oldconfig </dev/null >/dev/null
     for opt in STATIC INIT FEATURE_USE_INITTAB MDEV FEATURE_MDEV_DAEMON CPIO FEATURE_CPIO_O \
-               INSMOD LOSETUP WGET SHA256SUM UDHCPD BLOCKDEV CHROOT IP TIMEOUT OD DD MKNOD SYSLOGD; do
+               INSMOD LOSETUP WGET SHA256SUM UDHCPD BLOCKDEV CHROOT IP TIMEOUT OD DD MKNOD SYSLOGD MKE2FS DF AWK; do
         grep -q "^CONFIG_$opt=y$" .config || { echo "[!] busybox lacks CONFIG_$opt" >&2; exit 1; }
     done
     make -s ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" busybox 2>/dev/null

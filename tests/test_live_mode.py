@@ -520,6 +520,12 @@ class DirectBootTests(unittest.TestCase):
         with self.assertRaises(patcher.PatchError):
             patcher.direct_image(direct_base(), self.stock(), SHA, patcher.DEFAULT_ROOT_URL, stage2=b"#!/bin/sh\n")
 
+    def test_overlay_upper_on_ext2(self) -> None:
+        s2 = (ROOT / "ci/live/stage2/init").read_text()
+        self.assertIn("mke2fs -F -m 0 -i 65536 -I 256", s2)
+        self.assertLess(s2.index("if ! upper_on_ext2; then"), s2.index("mount -t overlay overlay"))
+        self.assertIn("MKE2FS", (ROOT / "ci/live/build_live_template.sh").read_text())
+
     def test_stage2_extras(self) -> None:
         s2 = (LIVE / "stage2/init").read_text()
         for want in ('COPROC) [ "$v" = 0 ] && COPROC=0', 'RESCUE_INPUT="gpio-keys"', "rescue_key_held",

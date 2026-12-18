@@ -1043,7 +1043,31 @@ if [ "$STAY" = 0 ]; then
     fi
 fi
 
+# The overlay's upper layer. The stock LineageOS kernel has no TMPFS_XATTR,
+# so on a tmpfs upper overlayfs cannot hide a directory of the erofs root:
+# removing one gives an I/O error (2026-12-18: pacman left a broken database
+# entry). An ext2 file system in a sparse file in RAM has xattrs, so the
+# upper layer goes there; the tmpfs upper stays as the fallback.
+upper_on_ext2() {
+    kb="$(df -k /ram | awk 'NR == 2 { print int($4 * 0.9) }')"
+    [ -n "$kb" ] && [ "$kb" -gt 8388608 ] && kb=8388608
+    [ -n "$kb" ] && [ "$kb" -gt 65536 ] || return 1
+    dd if=/dev/zero of=/ram/rw.img bs=1k count=0 seek="$kb" 2>/dev/null &&
+        mke2fs -F -m 0 -i 65536 -I 256 -L op13rw /ram/rw.img >/dev/null 2>&1 || return 1
+    RWLOOP="$(losetup -f)" && losetup "$RWLOOP" /ram/rw.img || return 1
+    mount -t ext4 "$RWLOOP" /ram/rw 2>/dev/null || mount -t ext2 "$RWLOOP" /ram/rw 2>/dev/null ||
+        { losetup -d "$RWLOOP"; return 1; }
+    mkdir -p /ram/rw/upper /ram/rw/work
+    log "overlay upper: ext2 in RAM ($((kb / 1024)) MiB, sparse)"
+}
+
 if [ "$STAY" = 0 ]; then
+    rmdir /ram/rw/upper /ram/rw/work 2>/dev/null
+    if ! upper_on_ext2; then
+        rm -f /ram/rw.img
+        mkdir -p /ram/rw/upper /ram/rw/work
+        log "overlay upper: tmpfs (no ext2); removing directories of the root will fail"
+    fi
     LOOP="$(losetup -f)"
     if losetup -r "$LOOP" /ram/root.erofs &&
        mount -t erofs -o ro "$LOOP" /ram/lower &&
