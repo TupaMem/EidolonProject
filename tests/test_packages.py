@@ -616,6 +616,14 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertIn("op13-binder-stub activity=android.app.IActivityManager sensor_privacy="
                       "android.hardware.ISensorPrivacyManager", rc)
         self.assertIn("symlink /odm/lib/rfsa/adsp /data/vendor/audio_dsp/adsp", rc)
+        self.assertIn("service op13_audio_volume /data/local/tmp/op13-audio-volume", rc)
+        self.assertIn("start op13_audio_volume", rc)
+        av = self.PKG / "op13-audio-volume"
+        subprocess.run(["sh", "-n", str(av)], check=True)
+        self.assertTrue(os.access(av, os.X_OK))
+        self.assertIn("service call media.audio_policy 19 i32 3 i32 0 i32 15", av.read_text())
+        self.assertIn("service call media.audio_policy 20 i32 3 i32 1 i32 16 i32 140 i32 0 i32 0 i32 12 i32 0",
+                      av.read_text())
         # Services get the real selinuxfs, with no way to load a policy.
         self.assertIn("mount selinuxfs selinuxfs /sys/fs/selinux", rc)
         self.assertIn("/sys/fs/selinux/deny_unknown bind", rc)
@@ -631,3 +639,4 @@ class AndroidMiniTests(unittest.TestCase):
             self.assertNotIn(never, rc)
         p = (self.PKG / "PKGBUILD").read_text()
         self.assertIn('install -Dm644 init.op13.rc "$pkgdir/usr/lib/op13/android/init.op13.rc"', p)
+        self.assertIn('install -Dm755 op13-audio-volume "$pkgdir/usr/lib/op13/android/op13-audio-volume"', p)

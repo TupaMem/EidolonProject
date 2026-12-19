@@ -11,14 +11,15 @@ license=(unknown)
 depends=(lxc device-mapper util-linux libarchive op13-lp)
 # The live boot loads the vendor modules itself; an installed system uses this.
 optdepends=('op13-modules: load the vendor modules at boot (installed system)')
-source=(op13-android-mounts op13-android-binder op13-android-mini init.op13.rc config op13-android.service)
-sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP)
+source=(op13-android-mounts op13-android-binder op13-android-mini op13-audio-volume init.op13.rc config op13-android.service)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
 options=(!strip !debug)
 
 package() {
     install -Dm755 op13-android-mounts "$pkgdir/usr/lib/op13/op13-android-mounts"
     install -Dm755 op13-android-binder "$pkgdir/usr/lib/op13/op13-android-binder"
     install -Dm755 op13-android-mini "$pkgdir/usr/lib/op13/op13-android-mini"
+    install -Dm755 op13-audio-volume "$pkgdir/usr/lib/op13/android/op13-audio-volume"
     install -Dm644 init.op13.rc "$pkgdir/usr/lib/op13/android/init.op13.rc"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 op13-android.service "$pkgdir/usr/lib/systemd/system/op13-android.service"

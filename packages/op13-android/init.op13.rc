@@ -83,6 +83,14 @@ on boot
     chown media audio /sys/kernel/snd_card/card_state
     start vendor.audio-hal-aidl
     start audioserver
+    start op13_audio_volume
+
+# Without framework AudioService, AudioPolicy never gets stream volume
+# ranges or a media volume index; this waits for it and sets both.
+service op13_audio_volume /data/local/tmp/op13-audio-volume
+    disabled
+    oneshot
+    seclabel u:r:su:s0
 
 # Stand-ins for framework services that native services wait for by name
 # (audioserver waits for "activity" and "sensor_privacy"); every call fails.
