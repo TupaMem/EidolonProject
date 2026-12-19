@@ -8,7 +8,7 @@
 # NOT TESTED ON A PHONE YET.
 pkgname=op13-turnip-kgsl
 pkgver=26.3.2
-pkgrel=5
+pkgrel=6
 pkgdesc="Mesa Turnip (Vulkan for Adreno) on Qualcomm's KGSL kernel driver, beside Arch's mesa"
 arch=(aarch64)
 url="https://www.mesa3d.org"
@@ -35,6 +35,21 @@ sha256sums=('a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
             '9b2a62cdd4e8cc983a39b83692f01b0b2defe1e5c1488bd94f416edb2d95ab94'
             'a8a68f99ebc2817f3844fc797e4e72b9eb223367a7b5243d6324f29b007ee991')
 _prefix=/opt/op13-turnip-kgsl
+
+# Turnip on KGSL has no DRM node of its own (local_fd), so its WSI says it
+# cannot present on the compositor's device and Wayland takes a copy path
+# that crashed (2026-12-19: SIGBUS in wsi_create_buffer_blit_context,
+# alloc_shm unset). Its buffers are dma-bufs that the display's DRM device
+# imports, so on KGSL it may present on any device: the native dma-buf path.
+prepare() {
+    cd "mesa-$pkgver"
+    local f=src/freedreno/vulkan/tu_wsi.cc cond='pdevice->local_fd < 0'
+    grep -q 'is_kgsl(struct tu_instance' src/freedreno/vulkan/tu_knl.h && cond='is_kgsl(pdevice->instance)'
+    grep -q '^   return wsi_common_drm_devices_equal(fd, pdevice->local_fd);$' "$f" ||
+        { echo "$f changed; the op13 KGSL present fix does not apply" >&2; return 1; }
+    sed -i "s|^   return wsi_common_drm_devices_equal(fd, pdevice->local_fd);\$|   /* op13: KGSL has no DRM node; its dma-bufs go to the display's DRM device. */\n   if ($cond)\n      return true;\n&|" "$f"
+    grep -q 'op13: KGSL has no DRM node' "$f"
+}
 
 build() {
     meson setup "mesa-$pkgver" build \

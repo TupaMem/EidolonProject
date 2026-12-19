@@ -421,6 +421,12 @@ class TurnipKgslTests(unittest.TestCase):
         self.assertIn("if (d->hasPrimary || d->hasRender) return;", src)
         self.assertIn("0x5143", src)
 
+    def test_kgsl_presents_on_the_display(self):
+        t = self.PKG.read_text()
+        self.assertIn("return wsi_common_drm_devices_equal(fd, pdevice->local_fd);", t)
+        self.assertIn("is_kgsl(pdevice->instance)", t)
+        self.assertLess(t.index("prepare() {"), t.index("build() {"))
+
     def test_zink_takes_the_display_node(self):
         conf = (self.PKG.parent / "50-op13-msm-drm-zink.conf").read_text()
         self.assertIn('<device driver="msm_drm">', conf)
