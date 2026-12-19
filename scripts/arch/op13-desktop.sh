@@ -247,10 +247,10 @@ run() {
     local comp="${OP13_COMPOSITOR:-}"
     [ -n "$comp" ] || comp="$(sed -n 's/^COMPOSITOR=//p' "$CONF" 2>/dev/null | head -n 1)"
     comp="${comp:-sway}"
-    # seatd needs a VT (/dev/tty0) to make a session active; without one
-    # (live boot, this kernel) open the devices directly with the user's
+    # seatd needs a VT (tty0) to make a session active; without one (live
+    # boot, this kernel) open the devices directly with the user's
     # video/input groups.
-    if [ -S /run/seatd.sock ] && [ -e /dev/tty0 ]; then export LIBSEAT_BACKEND=seatd
+    if [ -S /run/seatd.sock ] && [ -e /sys/class/tty/tty0 ]; then export LIBSEAT_BACKEND=seatd
     else export LIBSEAT_BACKEND=noop; fi
     if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
         export XDG_RUNTIME_DIR="/run/user/$(id -u)"

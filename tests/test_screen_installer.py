@@ -603,7 +603,7 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("usermod -a -G seat,video,input", src)
         self.assertIn("SupplementaryGroups=seat video input", src)
         self.assertIn("ExecStartPre=+install -d -m 0700", src)
-        self.assertIn("[ -S /run/seatd.sock ] && [ -e /dev/tty0 ]", src)
+        self.assertIn("[ -S /run/seatd.sock ] && [ -e /sys/class/tty/tty0 ]", src)
         # printf treats a format starting with -- as an option; setup failed
         # on the phone after installing the GPU driver and hyprphone.
         self.assertNotIn("printf '--", src)
