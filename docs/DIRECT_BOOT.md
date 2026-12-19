@@ -213,6 +213,20 @@ The stock kernel never hands over (no devtmpfs or fhandle).
 Unknown until it runs: whether the modem minds rmtfs being gone for about
 two seconds.
 
+## GPU: Turnip on KGSL (not yet tried)
+
+Systemd took over on the phone on 2026-12-19; graphics are next. The GPU
+is Qualcomm's KGSL driver (`/dev/kgsl-3d0`), not upstream msm. Arch Linux
+ARM's mesa (26.3.2) builds Turnip with `freedreno-kmds=msm,virtio`, so it
+cannot use it. `packages/op13-turnip-kgsl` builds the same Mesa release with
+`freedreno-kmds=kgsl`, Vulkan only, into `/opt/op13-turnip-kgsl`, with its
+own ICD file in `/usr/share/vulkan/icd.d`; Arch's mesa stays. It is built on
+the phone itself, no CI:
+`bash scripts/live/op13-phone-makepkg.sh op13-turnip-kgsl` (any package
+directory works the same way). Next: OpenGL through Zink on top of it, then
+a path to the screen (KGSL has no DRM render node, so compositors with a
+Vulkan renderer do not pair it with the display on their own).
+
 ## Kernel: what one final rebuild would fix
 
 The stock kernel works; a single rebuild of LineageOS's kernel is acceptable

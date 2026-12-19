@@ -1,0 +1,48 @@
+# Mesa's Turnip (Vulkan) on Qualcomm's KGSL GPU driver, for phones that run
+# their LineageOS / Android kernel (msm_kgsl, /dev/kgsl-3d0). Arch's own mesa
+# builds Turnip for the upstream msm driver only (freedreno-kmds=msm,virtio),
+# so on such a kernel vulkaninfo finds no GPU. This package sits beside it:
+# its own prefix and its own ICD file, nothing of mesa's is replaced.
+# Generic: nothing here is about one phone.
+# Build on the phone itself: bash scripts/live/op13-phone-makepkg.sh op13-turnip-kgsl
+# NOT TESTED ON A PHONE YET.
+pkgname=op13-turnip-kgsl
+pkgver=26.3.2
+pkgrel=1
+pkgdesc="Mesa Turnip (Vulkan for Adreno) on Qualcomm's KGSL kernel driver, beside Arch's mesa"
+arch=(aarch64)
+url="https://www.mesa3d.org"
+license=(MIT)
+depends=(expat libdrm libx11 libxcb libxrandr libxshmfence vulkan-icd-loader wayland zlib zstd)
+makedepends=(bison flex glslang meson ninja python-mako python-packaging python-ply python-yaml
+             wayland-protocols xorgproto)
+options=(!debug !lto)
+# The same Mesa release as Arch Linux ARM's mesa at the time of writing.
+source=("https://archive.mesa3d.org/mesa-$pkgver.tar.xz")
+sha256sums=('a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d')
+_prefix=/opt/op13-turnip-kgsl
+
+build() {
+    meson setup "mesa-$pkgver" build \
+        --prefix="$_prefix" --libdir=lib --buildtype=release -D b_ndebug=true \
+        -D platforms=x11,wayland \
+        -D vulkan-drivers=freedreno -D freedreno-kmds=kgsl \
+        -D gallium-drivers= -D opengl=false -D gles1=disabled -D gles2=disabled \
+        -D egl=disabled -D glx=disabled -D gbm=disabled \
+        -D llvm=disabled -D valgrind=disabled -D libunwind=disabled \
+        -D vulkan-layers= -D tools= -D build-tests=false
+    meson compile -C build
+}
+
+package() {
+    meson install -C build --destdir "$pkgdir"
+    # The Vulkan loader looks in /usr/share/vulkan/icd.d; the library stays
+    # under the prefix (absolute path in the file).
+    local icd
+    icd="$(find "$pkgdir$_prefix/share/vulkan/icd.d" -name 'freedreno_icd.*.json' | head -n 1)"
+    [ -n "$icd" ] || { echo "no freedreno ICD file was installed" >&2; return 1; }
+    grep -q "\"$_prefix/lib/libvulkan_freedreno.so\"" "$icd" ||
+        { echo "the ICD file does not point at $_prefix/lib" >&2; return 1; }
+    install -Dm644 "$icd" "$pkgdir/usr/share/vulkan/icd.d/op13_turnip_kgsl.${CARCH}.json"
+    install -Dm644 "mesa-$pkgver/docs/license.rst" "$pkgdir/usr/share/licenses/$pkgname/license.rst"
+}

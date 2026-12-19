@@ -394,6 +394,37 @@ class BuildOrderTests(unittest.TestCase):
             self.assertNotIn("systemd", removal[0])
 
 
+class TurnipKgslTests(unittest.TestCase):
+    """op13-turnip-kgsl: Turnip on KGSL beside Arch's mesa (2026-12-19)."""
+    PKG = ROOT / "packages/op13-turnip-kgsl/PKGBUILD"
+
+    def test_kgsl_only_and_own_prefix(self):
+        t = self.PKG.read_text()
+        self.assertIn("-D vulkan-drivers=freedreno -D freedreno-kmds=kgsl", t)
+        self.assertIn("_prefix=/opt/op13-turnip-kgsl", t)
+        self.assertIn('--prefix="$_prefix"', t)
+        self.assertIn('"$pkgdir/usr/share/vulkan/icd.d/op13_turnip_kgsl.${CARCH}.json"', t)
+        self.assertRegex(t, r"sha256sums=\('[0-9a-f]{64}'\)")
+        self.assertNotIn("SKIP", t)
+
+    def test_pkgbuild_sources_in_bash(self):
+        r = subprocess.run(["bash", "-c", f"source {self.PKG}; echo \"$pkgname $pkgver ${{#source[@]}}\""],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split()[0], "op13-turnip-kgsl")
+
+    def test_phone_makepkg_never_builds_as_root(self):
+        s = (ROOT / "scripts/live/op13-phone-makepkg.sh").read_text()
+        self.assertIn("runuser -u op13build -- makepkg", s)
+        self.assertNotIn("makepkg -s", s)
+        r = subprocess.run(["bash", "-n", str(ROOT / "scripts/live/op13-phone-makepkg.sh")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run(["bash", str(ROOT / "scripts/live/op13-phone-makepkg.sh"), "../etc"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+
+
 class PackageLayoutTests(unittest.TestCase):
     def test_no_directory_makepkg_wipes(self):
         for pkgbuild in (ROOT / "packages").glob("*/PKGBUILD"):
