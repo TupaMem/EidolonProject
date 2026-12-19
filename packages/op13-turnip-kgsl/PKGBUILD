@@ -8,7 +8,7 @@
 # NOT TESTED ON A PHONE YET.
 pkgname=op13-turnip-kgsl
 pkgver=26.3.2
-pkgrel=8
+pkgrel=9
 pkgdesc="Mesa Turnip (Vulkan for Adreno) on Qualcomm's KGSL kernel driver, beside Arch's mesa"
 arch=(aarch64)
 url="https://www.mesa3d.org"
@@ -43,12 +43,26 @@ _prefix=/opt/op13-turnip-kgsl
 # imports, so on KGSL it may present on any device: the native dma-buf path.
 prepare() {
     cd "mesa-$pkgver"
-    local f=src/freedreno/vulkan/tu_wsi.cc cond='pdevice->local_fd < 0'
-    grep -q 'is_kgsl(struct tu_instance' src/freedreno/vulkan/tu_knl.h && cond='is_kgsl(pdevice->instance)'
+    # meson.build only looks for libdrm when some driver needs it; a
+    # KGSL-only Turnip does not, so dep_libdrm became null_dep and nothing was
+    # built with HAVE_LIBDRM (2026-12-19: compile_commands had no
+    # -DHAVE_LIBDRM). Without it the WSI has no DRM image path at all: the
+    # image-type switch ends in unreachable(), the compiler took the CPU case
+    # for Wayland's DRM params, and every frame went out as fd -1 ("dup
+    # failed: Bad file descriptor"). libdrm is a dependency anyway.
+    perl -0pi -e 's/  dep_libdrm = null_dep\nendif\nif dep_libdrm\.found\(\)/  dep_libdrm = dependency(\x27libdrm\x27) # op13: the WSI DRM path needs it\nendif\nif dep_libdrm.found()/' meson.build
+    grep -q "dep_libdrm = dependency('libdrm') # op13" meson.build ||
+        { echo "meson.build changed; the op13 libdrm fix does not apply" >&2; return 1; }
+
+    # On KGSL the device fd is the KGSL node, never a DRM device (major 226),
+    # so it can not equal the compositor's DRM device by definition.
+    local f=src/freedreno/vulkan/tu_wsi.cc
+    local cond='pdevice->local_fd < 0 || fstat(pdevice->local_fd, \&op13_st) != 0 || major(op13_st.st_rdev) != 226'
     grep -q '^   return wsi_common_drm_devices_equal(fd, pdevice->local_fd);$' "$f" ||
         { echo "$f changed; the op13 KGSL present fix does not apply" >&2; return 1; }
-    sed -i "s|^   return wsi_common_drm_devices_equal(fd, pdevice->local_fd);\$|   /* op13: KGSL has no DRM node; its dma-bufs go to the display's DRM device. */\n   if ($cond)\n      return true;\n&|" "$f"
-    grep -q 'op13: KGSL has no DRM node' "$f"
+    sed -i -e "s#^   return wsi_common_drm_devices_equal(fd, pdevice->local_fd);\$#   /* op13: KGSL has no DRM node; its dma-bufs go to the display's DRM device. */\n   struct stat op13_st;\n   if ($cond)\n      return true;\n&#" \
+        -e '1i #include <sys/stat.h>\n#include <sys/sysmacros.h>' "$f"
+    grep -q 'op13: KGSL has no DRM node' "$f" && grep -q 'major(op13_st.st_rdev) != 226' "$f"
 
     # The WSI's own check (same_gpu in Wayland) compares the compositor's
     # device with the DRM nodes the driver itself reports, past any layer;
@@ -98,6 +112,11 @@ INC
 }
 
 build() {
+    # Mesa's own targets may not list libdrm when only KGSL is built; give
+    # every target its headers and the library, so HAVE_LIBDRM code links.
+    local drm_cflags; drm_cflags="$(pkg-config --cflags libdrm)"
+    export CFLAGS="$CFLAGS $drm_cflags" CXXFLAGS="$CXXFLAGS $drm_cflags"
+    export LDFLAGS="$LDFLAGS -Wl,--no-as-needed -ldrm -Wl,--as-needed"
     meson setup "mesa-$pkgver" build \
         --prefix="$_prefix" --libdir=lib --buildtype=debugoptimized -D b_ndebug=true \
         -D platforms=x11,wayland \
@@ -106,6 +125,9 @@ build() {
         -D egl=disabled -D glx=disabled -D gbm=disabled \
         -D llvm=disabled -D valgrind=disabled -D libunwind=disabled \
         -D vulkan-layers= -D tools= -D build-tests=false
+    # Stop now, not after the long compile, if the WSI DRM path is off again.
+    grep -q -- '-DHAVE_LIBDRM' build/compile_commands.json ||
+        { echo "HAVE_LIBDRM is not set: Vulkan windows would go out as fd -1" >&2; return 1; }
     meson compile -C build
     # shellcheck disable=SC2086
     cc $CFLAGS -std=c11 -Wall -o op13-vk-smoke op13-vk-smoke.c $LDFLAGS -lvulkan

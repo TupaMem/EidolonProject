@@ -430,6 +430,15 @@ class TurnipKgslTests(unittest.TestCase):
         self.assertIn(".EXT_physical_device_drm = true, /* op13: KGSL too */", t)
         self.assertIn("info->image_type == WSI_IMAGE_TYPE_CPU", t)
 
+    def test_kgsl_build_has_libdrm(self):
+        # Without HAVE_LIBDRM the WSI has no DRM image path (fd -1 to the
+        # compositor), so the build must turn it on and check it.
+        t = self.PKG.read_text()
+        self.assertIn("dep_libdrm = dependency(\\x27libdrm\\x27) # op13", t)
+        self.assertIn("grep -q -- '-DHAVE_LIBDRM' build/compile_commands.json", t)
+        self.assertLess(t.index("-DHAVE_LIBDRM' build/compile_commands.json"), t.index("meson compile -C build"))
+        self.assertIn("major(op13_st.st_rdev) != 226", t)
+
     def test_zink_takes_the_display_node(self):
         conf = (self.PKG.parent / "50-op13-msm-drm-zink.conf").read_text()
         self.assertIn('<device driver="msm_drm">', conf)
