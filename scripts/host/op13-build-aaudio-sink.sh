@@ -25,7 +25,11 @@ if [ "${1:-}" = --from-ci ]; then
     [ -n "$run" ] && [ "$run" != null ] || { echo "no successful android-tools.yml run" >&2; exit 1; }
     tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
     gh run download "$run" -R "$repo" -n op13-aaudio-sink -D "$tmp"
-    (cd "$tmp" && sha256sum -c op13-aaudio-sink.sha256)
+    # The .sha256 names the file by its path in the CI job (out/...).
+    want="$(cut -d' ' -f1 "$tmp/op13-aaudio-sink.sha256")"
+    got="$(sha256sum "$tmp/op13-aaudio-sink" | cut -d' ' -f1)"
+    [ "$want" = "$got" ] || { echo "sha256 mismatch: $got, run says $want" >&2; exit 1; }
+    echo "[*] sha256 $got"
     install -m 0755 "$tmp/op13-aaudio-sink" "$out"
     echo "[*] from run $run: $out"
     copy_to_phone
