@@ -587,7 +587,11 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertNotIn("selinux_setup", s)
         self.assertIn("unshare -m -p -f", s)
         self.assertIn('androidboot.init_rc = \\"/mnt/op13/init.rc\\"'.replace('\\"', '"'), s)
-        self.assertIn('mount -t tmpfs -o ro noselinux "$R/sys/fs/selinux"', s)
+        self.assertIn('mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"', s)
+        # Android 15+ init binds /bootstrap-apex over /apex; the read-only
+        # Lineage root has no such dir, so / is our tmpfs.
+        self.assertIn('mount --rbind "$N/apex" "$N/bootstrap-apex"', s)
+        self.assertIn('exec chroot "$N" /system/bin/init second_stage', s)
         self.assertNotRegex(s, r"mkfs|\bdd\b|-o rw")
 
     def test_init_rc(self):
