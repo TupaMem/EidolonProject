@@ -198,14 +198,18 @@ setup() {
         id "$user" >/dev/null 2>&1 || die "no user $user"
     fi
     getent group seat >/dev/null || groupadd -r seat
+    getent group input >/dev/null || groupadd -r input
     if [ "$comp" = hyprland ]; then
         gpu_setup
         hyprphone_setup "$user"
     fi
     mkdir -p /etc/op13 /etc/systemd/system/multi-user.target.wants "/etc/systemd/system/$UNIT.d"
     if [ -n "$user" ] && [ "$user" != root ]; then
-        usermod -a -G seat,video "$user"
-        printf '[Service]\nUser=%s\n' "$user" > "/etc/systemd/system/$UNIT.d/user.conf"
+        usermod -a -G seat,video,input "$user"
+        # No seatd session without a VT; the compositor opens card0 and the
+        # input devices itself, and the runtime dir may not exist yet.
+        printf '[Service]\nUser=%s\nSupplementaryGroups=seat video input\nExecStartPre=+install -d -m 0700 -o %s -g %s /run/user/%s\n' \
+            "$user" "$user" "$(id -g "$user")" "$(id -u "$user")" > "/etc/systemd/system/$UNIT.d/user.conf"
     else
         rm -f "/etc/systemd/system/$UNIT.d/user.conf"
     fi
@@ -243,9 +247,11 @@ run() {
     local comp="${OP13_COMPOSITOR:-}"
     [ -n "$comp" ] || comp="$(sed -n 's/^COMPOSITOR=//p' "$CONF" 2>/dev/null | head -n 1)"
     comp="${comp:-sway}"
-    # seatd for a user; as root without seatd, libseat's noop backend.
-    if [ -S /run/seatd.sock ]; then export LIBSEAT_BACKEND=seatd
-    elif [ "$(id -u)" = 0 ]; then export LIBSEAT_BACKEND=noop; fi
+    # seatd needs a VT (/dev/tty0) to make a session active; without one
+    # (live boot, this kernel) open the devices directly with the user's
+    # video/input groups.
+    if [ -S /run/seatd.sock ] && [ -e /dev/tty0 ]; then export LIBSEAT_BACKEND=seatd
+    else export LIBSEAT_BACKEND=noop; fi
     if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
         export XDG_RUNTIME_DIR="/run/user/$(id -u)"
         mkdir -p -m 0700 "$XDG_RUNTIME_DIR"

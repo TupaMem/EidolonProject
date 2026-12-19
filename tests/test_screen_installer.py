@@ -598,6 +598,12 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn('pacman -U --noconfirm "$pkg"', src)
         self.assertIn('bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE"', src)
         self.assertIn("gpu_setup\n        hyprphone_setup", src)
+        # No VT in this kernel: seatd refuses an inactive session, so the
+        # desktop user needs the device groups and a runtime directory.
+        self.assertIn("usermod -a -G seat,video,input", src)
+        self.assertIn("SupplementaryGroups=seat video input", src)
+        self.assertIn("ExecStartPre=+install -d -m 0700", src)
+        self.assertIn("[ -S /run/seatd.sock ] && [ -e /dev/tty0 ]", src)
         # printf treats a format starting with -- as an option; setup failed
         # on the phone after installing the GPU driver and hyprphone.
         self.assertNotIn("printf '--", src)
