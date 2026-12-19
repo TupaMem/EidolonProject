@@ -602,6 +602,7 @@ class AndroidMiniTests(unittest.TestCase):
                     "vendor.qti.audio-adsprpc-service.rc"):
             self.assertIn(imp, rc)
         self.assertIn("setprop ro.cold_boot_done true", rc)
+        self.assertLess(rc.index("enter_default_mount_ns"), rc.index("perform_apex_config"))
         for never in ("zygote", "surfaceflinger", "ueventd", "class_start"):
             self.assertNotIn(never, rc)
         p = (self.PKG / "PKGBUILD").read_text()
