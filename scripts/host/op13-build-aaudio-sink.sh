@@ -24,11 +24,13 @@ if [ "${1:-}" = --from-ci ]; then
     run="${2:-$(gh run list -R "$repo" -w android-tools.yml -s success -L 1 --json databaseId --jq '.[0].databaseId')}"
     [ -n "$run" ] && [ "$run" != null ] || { echo "no successful android-tools.yml run" >&2; exit 1; }
     tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-    if gh run download "$run" -R "$repo" -n op13-android-tools -D "$tmp" 2>/dev/null; then
+    # The run's one artifact; its name changed between runs.
+    art="$(gh api "repos/$repo/actions/runs/$run/artifacts" --jq '.artifacts[0].name')"
+    gh run download "$run" -R "$repo" -n "$art" -D "$tmp"
+    if [ -f "$tmp/op13-android-tools.sha256" ]; then
         (cd "$tmp" && sha256sum -c op13-android-tools.sha256)
     else
         # An older run carried the bridge alone, its .sha256 with out/ paths.
-        gh run download "$run" -R "$repo" -n op13-aaudio-sink -D "$tmp"
         want="$(cut -d' ' -f1 "$tmp/op13-aaudio-sink.sha256")"
         [ "$want" = "$(sha256sum "$tmp/op13-aaudio-sink" | cut -d' ' -f1)" ] || { echo "sha256 mismatch" >&2; exit 1; }
     fi
