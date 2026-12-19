@@ -718,7 +718,10 @@ Build 32 binds it the way Android does, before anything that does DMA:
 - **Order:** stage 1 adds `deferred_probe_timeout=30`; stage 2 binds the
   camera CRM and RSC right after the first-stage modules (`camcc-sun` is in
   by then), waits up to 15 s for `15000000.apps-smmu` (at 7 s it logs
-  what the SMMU waits for and probes it and its unbound suppliers again;
+  what the SMMU waits for and probes it, its unbound suppliers and its
+  TBU children again — on 2026-12-19 the TBUs' deferred-probe timer had run
+  out before the interconnects came up, so every SMMU retry logged "TBU
+  failed probe" and the SMMU was held, leaving no DRM device;
   a 25 s wait ran past the deferred-probe timeout and USB failed, code 10),
   and only then brings up USB. If the SMMU does not bind in time it is held, so that it cannot
   bind later under running drivers. `op13-camera-on` has nothing left to do.

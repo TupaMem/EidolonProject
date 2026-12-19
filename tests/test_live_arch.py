@@ -819,7 +819,13 @@ class CoprocTests(unittest.TestCase):
         self.assertIn("smmu_why", body)
         self.assertIn("smmu_kick", body)
         self.assertIn("waiting_for_supplier", init)
-        self.assertIn("/sys/bus/platform/drivers_probe", init[init.index("smmu_kick() {"):a])
+        kick = init[init.index("smmu_kick() {"):a]
+        self.assertIn("/sys/bus/platform/drivers_probe", kick)
+        # 2026-12-19: the TBU children stayed unbound after their deferred
+        # probe timer expired, so the SMMU's every retry said "TBU failed probe".
+        qtb = kick.index('for d in "$p"/*qtb; do')
+        self.assertLess(kick.index('echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe'), qtb)
+        self.assertLess(qtb, kick.rindex('echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe'))
 
 
 class EfsModulesTests(unittest.TestCase):

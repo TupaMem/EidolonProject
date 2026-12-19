@@ -873,6 +873,16 @@ smmu_kick() {
         s="${l##*/supplier:platform:}"
         is_bound "$s" || echo "$s" > /sys/bus/platform/drivers_probe 2>/dev/null
     done
+    # The SMMU probe creates its TBU children (*qtb) and returns EPROBE_DEFER
+    # ("TBU failed probe") while any of them has no driver. Once their own
+    # deferred-probe timer has run out they never come back by themselves,
+    # so probe them here too. Probe the parent first in case they do not
+    # exist yet; it defers until they are bound.
+    echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe 2>/dev/null
+    for d in "$p"/*qtb; do
+        [ -e "$d" ] || continue
+        [ -e "$d/driver" ] || echo "${d##*/}" > /sys/bus/platform/drivers_probe 2>/dev/null
+    done
     echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe 2>/dev/null
 }
 smmu_first() {
