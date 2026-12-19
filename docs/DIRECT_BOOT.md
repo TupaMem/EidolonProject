@@ -223,9 +223,19 @@ cannot use it. `packages/op13-turnip-kgsl` builds the same Mesa release with
 own ICD file in `/usr/share/vulkan/icd.d`; Arch's mesa stays. It is built on
 the phone itself, no CI:
 `bash scripts/live/op13-phone-makepkg.sh op13-turnip-kgsl` (any package
-directory works the same way). Next: OpenGL through Zink on top of it, then
-a path to the screen (KGSL has no DRM render node, so compositors with a
-Vulkan renderer do not pair it with the display on their own).
+directory works the same way). On the phone on 2026-12-19 it found the
+Adreno 830 and `op13-vk-smoke` (clear, read back, fill) passed.
+
+One stack for every compositor (not yet tried on the phone):
+
+| Layer | Piece | What it gives |
+| --- | --- | --- |
+| Vulkan | Turnip on KGSL (this package) | Vulkan 1.4 on the GPU; dma-buf import and export, format modifiers |
+| GPU to display | `VK_LAYER_OP13_drm_node` (implicit layer, this package) | the Qualcomm GPU reports the display's DRM nodes (`card0`, `renderD128`), so wlroots' and gamescope's Vulkan renderers and Zink pick it |
+| OpenGL, EGL, GBM | Arch's own mesa, Zink (`/usr/share/drirc.d/50-op13-msm-drm-zink.conf`: driver `msm_drm` uses `zink`) | GBM and EGL on the display node for KWin, Mutter, sway, Hyprland, Weston, and OpenGL for their clients |
+
+`OP13_NO_DRM_NODE_LAYER=1` turns the layer off; `MESA_LOADER_DRIVER_OVERRIDE`
+still overrides the driconf file.
 
 ## Kernel: what one final rebuild would fix
 

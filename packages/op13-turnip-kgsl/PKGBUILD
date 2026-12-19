@@ -8,12 +8,13 @@
 # NOT TESTED ON A PHONE YET.
 pkgname=op13-turnip-kgsl
 pkgver=26.3.2
-pkgrel=3
+pkgrel=4
 pkgdesc="Mesa Turnip (Vulkan for Adreno) on Qualcomm's KGSL kernel driver, beside Arch's mesa"
 arch=(aarch64)
 url="https://www.mesa3d.org"
 license=(MIT)
-depends=(expat libdrm libx11 libxcb libxrandr libxshmfence vulkan-icd-loader wayland zlib zstd)
+# mesa: its Zink gives OpenGL, EGL and GBM on top of this Turnip.
+depends=(expat libdrm libx11 libxcb libxrandr libxshmfence mesa vulkan-icd-loader wayland zlib zstd)
 makedepends=(bison flex glslang meson ninja python-mako python-packaging python-ply python-yaml
              vulkan-headers wayland-protocols xorgproto)
 options=(!debug !lto)
@@ -22,12 +23,15 @@ install=op13-turnip-kgsl.install
 # op13-vk-smoke: a GPU check without a window; the udev rule: the GPU node
 # for the video group; op13-vk-drm-node: the Vulkan layer that pairs the
 # GPU with the display's DRM nodes, so compositors with a Vulkan renderer
-# accept it.
-source=("https://archive.mesa3d.org/mesa-$pkgver.tar.xz" op13-vk-smoke.c 70-op13-kgsl.rules op13-vk-drm-node.c)
+# accept it; the driconf file: Arch's Zink (OpenGL on Vulkan) for the
+# display node, so GBM and EGL work for every other compositor.
+source=("https://archive.mesa3d.org/mesa-$pkgver.tar.xz" op13-vk-smoke.c 70-op13-kgsl.rules op13-vk-drm-node.c
+        50-op13-msm-drm-zink.conf)
 sha256sums=('a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
             'bc7a46ca3a8515d7780ea4888124489705307a277a594667004266d06375ad56'
             '5446afaed960350e1677ed6769c6f3a8749d11fbfb7363f5569d3cf0e429c29f'
-            '9b2a62cdd4e8cc983a39b83692f01b0b2defe1e5c1488bd94f416edb2d95ab94')
+            '9b2a62cdd4e8cc983a39b83692f01b0b2defe1e5c1488bd94f416edb2d95ab94'
+            'a8a68f99ebc2817f3844fc797e4e72b9eb223367a7b5243d6324f29b007ee991')
 _prefix=/opt/op13-turnip-kgsl
 
 build() {
@@ -58,6 +62,7 @@ package() {
         { echo "the ICD file does not point at $_prefix/lib" >&2; return 1; }
     install -Dm644 "$icd" "$pkgdir/usr/share/vulkan/icd.d/op13_turnip_kgsl.${CARCH}.json"
     install -Dm755 op13-vk-smoke "$pkgdir/usr/bin/op13-vk-smoke"
+    install -Dm644 50-op13-msm-drm-zink.conf "$pkgdir/usr/share/drirc.d/50-op13-msm-drm-zink.conf"
     install -Dm755 libVkLayer_op13_drm_node.so "$pkgdir$_prefix/lib/libVkLayer_op13_drm_node.so"
     install -dm755 "$pkgdir/usr/share/vulkan/implicit_layer.d"
     cat > "$pkgdir/usr/share/vulkan/implicit_layer.d/op13_drm_node.json" <<JSON
