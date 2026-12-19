@@ -6,6 +6,11 @@
 import /mnt/op13/apex.rc
 import /system/etc/init/logd.rc
 import /system/etc/init/servicemanager.rc
+# audioserver waits for ISystemSuspend (wake locks) before it registers
+# media.audio_flinger. It only suspends the phone when Android's framework
+# turns autosuspend on, and no framework runs here; /sys/power stays
+# root-only, so it cannot write there anyway.
+import /system/etc/init/android.system.suspend-service.rc
 import /vendor/etc/init/vndservicemanager.rc
 # Sound: the ADSP audio PD listener (starts itself at early-init), the
 # audio HAL and audioserver.
@@ -59,6 +64,7 @@ on init
     start logd
     start servicemanager
     start vndservicemanager
+    start system_suspend
 
 on late-init
     trigger post-fs-data
