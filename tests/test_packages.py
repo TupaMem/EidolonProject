@@ -594,7 +594,9 @@ class AndroidMiniTests(unittest.TestCase):
         # Services need a seclabel: with no selinuxfs init cannot compute one.
         self.assertIn('sed -e "/^service /a seclabel $LABEL"', s)
         self.assertIn("critical/d", s)
-        self.assertIn('BINDER_NODES="/dev/binder /dev/hwbinder /dev/vndbinder"', s)
+        # binderfs makes its devices root-only; Android's init.rc opens them.
+        self.assertIn('chmod 0666 "$N/dev/binderfs/$b"', s)
+        self.assertIn('mount -t binder binder "$N/dev/binderfs"', s)
         self.assertIn("perform_apex_config", s)
         # init setns()es back into its namespace, which resets its root to
         # the namespace top: $N must be moved onto /, not only chrooted.

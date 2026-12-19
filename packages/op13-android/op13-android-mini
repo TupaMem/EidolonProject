@@ -18,7 +18,8 @@
 # In its own PID namespace a "reboot" from Android only ends the container.
 #
 # / is a tmpfs with the Lineage root's dirs bound in (read-only as mounted).
-# Shared with Arch: /dev (the host's, plus binderfs and two tmpfs dirs),
+# Shared with Arch: /dev (the host's, plus the container's own binderfs and
+# two tmpfs dirs),
 # /sys. Private: /proc (with a bootconfig that adds androidboot.init_rc),
 # /apex (init mounts the APEX payloads, read-only from RAM, on loop devices
 # set up here; see apex.rc), /linkerconfig, /data (tmpfs: nothing Android writes is kept), /mnt.
@@ -34,9 +35,6 @@ LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
 # media, audioserver); Arch's udev gives them root or Arch groups, whose ids
 # mean nothing to Android. Opened up only while the container runs.
 OPEN_NODES="/dev/snd/* /dev/fastrpc-* /dev/dma_heap/* /dev/aud_pasthru_adsp /dev/apr_apps2 /dev/msm_audio_*"
-# Binder (the kernel's own devices, root-only from devtmpfs); Android's
-# ueventd would make them 0666, servicemanager runs as "system".
-BINDER_NODES="/dev/binder /dev/hwbinder /dev/vndbinder"
 
 die() { echo "op13-android-mini: $*" >&2; exit 1; }
 say() { echo "op13-android-mini: $*"; }
@@ -131,8 +129,14 @@ start() {
     rc_files
     # The service's own copy of the bootconfig, with our init.rc.
     { cat /proc/bootconfig 2>/dev/null; echo 'androidboot.init_rc = "/mnt/op13/init.rc"'; } > "$W/bootconfig"
-    for n in $OPEN_NODES $BINDER_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
+    for n in $OPEN_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
     mkdir -p /dev/socket /dev/__properties__ /dev/binderfs
+    # This kernel has binder only as binderfs (no /dev/binder). The
+    # container mounts its own binderfs on /dev/binderfs; the links, made in
+    # the shared /dev, point nowhere outside it and go at stop.
+    for b in binder hwbinder vndbinder; do
+        [ -e "/dev/$b" ] || [ -L "/dev/$b" ] || ln -s "binderfs/$b" "/dev/$b"
+    done
     # Everything below happens in the new mount namespace only.
     # The Lineage root is read-only and lacks dirs that init needs
     # (/bootstrap-apex since Android 15, /tmp), so the container's / is a
@@ -155,10 +159,10 @@ start() {
         mount --rbind /dev "$N/dev"
         mount -t tmpfs -o mode=0755 socket "$N/dev/socket"
         mount -t tmpfs -o mode=0755 props "$N/dev/__properties__"
-        if [ ! -e /dev/binder ]; then
-            mount -t binder binder "$N/dev/binderfs"
-            for b in binder hwbinder vndbinder; do ln -sf "binderfs/$b" "$N/dev/$b"; done
-        fi
+        # As in Android init.rc: binderfs makes its devices 0600 root.
+        mount -t binder binder "$N/dev/binderfs"
+        chmod 0755 "$N/dev/binderfs"
+        for b in binder hwbinder vndbinder; do chmod 0666 "$N/dev/binderfs/$b"; done
         mount -t proc proc "$N/proc"
         mount --bind "$W/bootconfig" "$N/proc/bootconfig"
         mount --rbind /sys "$N/sys"
@@ -194,6 +198,10 @@ stop() {
     fi
     rm -f "$W/pid"
     detach
+    for b in binder hwbinder vndbinder; do
+        [ "$(readlink "/dev/$b" 2>/dev/null)" = "binderfs/$b" ] && rm -f "/dev/$b"
+    done
+    rmdir /dev/binderfs 2>/dev/null || true
     say "stopped"
 }
 
