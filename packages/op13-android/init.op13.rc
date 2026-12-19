@@ -23,6 +23,21 @@ on early-init
     # (apex.rc mounts the APEXes there): services start there, and
     # updatable ones are not held back.
     enter_default_mount_ns
+    # servicemanager requires selinuxfs (selinux_status_open). init itself
+    # started without it, so its own checks stay off. No policy is loaded:
+    # every class is unknown, and deny_unknown reading 0 lets libselinux
+    # allow them. Files that could load a policy or switch enforcing are
+    # read-only, so nothing here changes SELinux for Arch.
+    mount selinuxfs selinuxfs /sys/fs/selinux
+    mount none /mnt/op13/deny_unknown /sys/fs/selinux/deny_unknown bind
+    mount none /sys/fs/selinux/load /sys/fs/selinux/load bind
+    mount none none /sys/fs/selinux/load remount bind ro
+    mount none /sys/fs/selinux/enforce /sys/fs/selinux/enforce bind
+    mount none none /sys/fs/selinux/enforce remount bind ro
+    mount none /sys/fs/selinux/disable /sys/fs/selinux/disable bind
+    mount none none /sys/fs/selinux/disable remount bind ro
+    mount none /sys/fs/selinux/checkreqprot /sys/fs/selinux/checkreqprot bind
+    mount none none /sys/fs/selinux/checkreqprot remount bind ro
     setrlimit nice 40 40
     setrlimit nofile 32768 524288
     mkdir /linkerconfig/bootstrap 0755

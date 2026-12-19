@@ -13,9 +13,10 @@
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
 # phone's partitions from fstab and loads an SELinux policy into the shared
-# kernel. Second-stage init does neither. The container sees selinuxfs, but
-# no policy is ever loaded, so the kernel allows every check; the files
-# that could load one are read-only there.
+# kernel. Second-stage init does neither, and starts with no selinuxfs in
+# view, so libselinux reports SELinux off to it. The services see the real
+# selinuxfs (servicemanager requires it), mounted by init.op13.rc with the
+# files that could load a policy read-only.
 # In its own PID namespace a "reboot" from Android only ends the container.
 #
 # / is a tmpfs with the Lineage root's dirs bound in (read-only as mounted).
@@ -166,16 +167,10 @@ start() {
         mount -t proc proc "$N/proc"
         mount --bind "$W/bootconfig" "$N/proc/bootconfig"
         mount --rbind /sys "$N/sys"
-        # servicemanager needs a real selinuxfs (selinux_status_open). No
-        # policy is loaded, so the kernel allows everything; the files that
-        # would load a policy or switch enforcing are bound read-only, so
-        # nothing here can change SELinux for Arch.
-        mount -t selinuxfs selinuxfs "$N/sys/fs/selinux"
-        for f in load enforce disable checkreqprot; do
-            [ -e "$N/sys/fs/selinux/$f" ] || continue
-            mount --bind "$N/sys/fs/selinux/$f" "$N/sys/fs/selinux/$f"
-            mount -o remount,bind,ro "$N/sys/fs/selinux/$f"
-        done
+        # init must start with SELinux off (an empty dir here): with selinuxfs
+        # in view its property checks fail, as no policy is loaded. The
+        # services get the real selinuxfs later, from init.op13.rc.
+        mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"
         mount -t tmpfs -o mode=0755 linkerconfig "$N/linkerconfig"
         mount -t tmpfs -o mode=0771 data "$N/data"
         mount -t tmpfs -o mode=0755 mnt "$N/mnt"
@@ -183,6 +178,7 @@ start() {
         cp "$W/init.rc" "$N/mnt/op13/init.rc"
         cp -r "$W/rc" "$N/mnt/op13/rc"
         cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/op13/"
+        echo 0 > "$N/mnt/op13/deny_unknown"
         # chroot alone is not enough: init setns()es back into this
         # namespace, which resets its root to the namespace top, where there
         # is no /bootstrap-apex. So $N goes on top of /, as switch_root does.

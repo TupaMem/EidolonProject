@@ -587,11 +587,8 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertNotIn("selinux_setup", s)
         self.assertIn("unshare -m -p -f", s)
         self.assertIn('androidboot.init_rc = \\"/mnt/op13/init.rc\\"'.replace('\\"', '"'), s)
-        # Real selinuxfs (servicemanager needs it), but no policy can be
-        # loaded from the container.
-        self.assertIn('mount -t selinuxfs selinuxfs "$N/sys/fs/selinux"', s)
-        self.assertIn("for f in load enforce disable checkreqprot", s)
-        self.assertIn('mount -o remount,bind,ro "$N/sys/fs/selinux/$f"', s)
+        # init starts with no selinuxfs (its property checks would fail).
+        self.assertIn('mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"', s)
         # Android 15+ init binds /bootstrap-apex over /apex; the read-only
         # Lineage root has no such dir, so / is our tmpfs.
         self.assertIn('losetup -f --show -r', s)
@@ -613,6 +610,11 @@ class AndroidMiniTests(unittest.TestCase):
                     "vendor.qti.audio-adsprpc-service.rc"):
             self.assertIn(imp, rc)
         self.assertIn("setprop ro.cold_boot_done true", rc)
+        # Services get the real selinuxfs, with no way to load a policy.
+        self.assertIn("mount selinuxfs selinuxfs /sys/fs/selinux", rc)
+        self.assertIn("/sys/fs/selinux/deny_unknown bind", rc)
+        for f in ("load", "enforce", "disable", "checkreqprot"):
+            self.assertIn("mount none none /sys/fs/selinux/%s remount bind ro" % f, rc)
         # apex.rc (written at start) mounts the APEXes in init's own
         # namespace; it is imported first so its early-init runs before
         # any service's.
