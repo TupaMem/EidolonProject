@@ -119,6 +119,24 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
     done < "$RC" > "$W/init.rc"
 }
 
+sku_line() {  # androidboot.product.vendor.sku, if the bootloader gave none
+    # The vendor audio HAL finds its configs (audio_effects_config.xml and
+    # more) under /vendor/etc/audio/sku_<sku>/. Our boot passes no sku, so
+    # take it from OP13_ANDROID_SKU, or from the one sku_ dir there is.
+    grep -q 'androidboot.product.vendor.sku' /proc/bootconfig 2>/dev/null && return 0
+    sku="${OP13_ANDROID_SKU:-}"
+    if [ -z "$sku" ]; then
+        set -- "$R"/vendor/etc/audio/sku_*/
+        if [ $# -eq 1 ] && [ -d "$1" ]; then
+            sku="${1%/}"; sku="${sku##*/sku_}"
+        else
+            echo "op13-android-mini: no single vendor audio sku ($*); set OP13_ANDROID_SKU" >&2
+            return 0
+        fi
+    fi
+    echo "androidboot.product.vendor.sku = \"$sku\""
+}
+
 start() {
     running && die "already running (pid $(cat "$W/pid"))"
     [ -d "$R/system/bin" ] || die "no Android root at $R (op13-android-mounts start first)"
@@ -129,7 +147,7 @@ start() {
     apex_rc
     rc_files
     # The service's own copy of the bootconfig, with our init.rc.
-    { cat /proc/bootconfig 2>/dev/null; echo 'androidboot.init_rc = "/mnt/op13/init.rc"'; } > "$W/bootconfig"
+    { cat /proc/bootconfig 2>/dev/null; echo 'androidboot.init_rc = "/mnt/op13/init.rc"'; sku_line; } > "$W/bootconfig"
     for n in $OPEN_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
     mkdir -p /dev/socket /dev/__properties__ /dev/binderfs
     # This kernel has binder only as binderfs (no /dev/binder). The

@@ -595,6 +595,8 @@ class AndroidMiniTests(unittest.TestCase):
         # Services need a seclabel: with no selinuxfs init cannot compute one.
         self.assertIn('sed -e "/^service /a seclabel $LABEL"', s)
         self.assertIn("critical/d", s)
+        # The vendor audio HAL finds its configs by sku; our boot passes none.
+        self.assertIn('echo "androidboot.product.vendor.sku = \\"$sku\\""', s)
         # binderfs makes its devices root-only; Android's init.rc opens them.
         self.assertIn('chmod 0666 "$N/dev/binderfs/$b"', s)
         self.assertIn('mount -t binder binder "$N/dev/binderfs"', s)
