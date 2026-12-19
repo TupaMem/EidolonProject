@@ -592,7 +592,8 @@ class AndroidMiniTests(unittest.TestCase):
         # Lineage root has no such dir, so / is our tmpfs.
         self.assertIn('losetup -f --show -r', s)
         # Services need a seclabel: with no selinuxfs init cannot compute one.
-        self.assertIn('sed "/^service /a seclabel $LABEL"', s)
+        self.assertIn('sed -e "/^service /a seclabel $LABEL"', s)
+        self.assertIn("critical/d", s)
         self.assertIn("perform_apex_config", s)
         # init setns()es back into its namespace, which resets its root to
         # the namespace top: $N must be moved onto /, not only chrooted.

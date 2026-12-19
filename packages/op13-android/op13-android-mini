@@ -105,7 +105,9 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
             "import /"*)
                 f="${line#import }"; n="${f##*/}"
                 if [ -f "$R$f" ]; then
-                    sed "/^service /a seclabel $LABEL" "$R$f" > "$W/rc/$n"
+                    # No service is critical here: a crash loop would end
+                    # the whole container (init "reboots" it).
+                    sed -e "/^service /a seclabel $LABEL" -e '/^[[:space:]]*critical/d' "$R$f" > "$W/rc/$n"
                     echo "import /mnt/op13/rc/$n"
                 else
                     echo "$line"
