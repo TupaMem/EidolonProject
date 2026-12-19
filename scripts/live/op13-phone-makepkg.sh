@@ -21,7 +21,7 @@ if [ "$fetch" = 1 ]; then
     [ -n "$pkg_path" ] || { echo "[!] no built $name on the phone" >&2; exit 1; }
 else
 echo "[*] building $name on the phone (its log: /var/tmp/op13-build/$name.log)" >&2
-tar -C "$REPO/packages" -cf - --exclude=src --exclude=pkg "$name" |
+$|
     "${SSH[@]}" "mkdir -p /var/tmp/op13-build && rm -rf /var/tmp/op13-build/$name && tar -C /var/tmp/op13-build -xf -"
 pkg_path="$("${SSH[@]}" "OP13_PKG=$name bash -s" <<'REMOTE' | tail -n 1
 set -Eeuo pipefail
