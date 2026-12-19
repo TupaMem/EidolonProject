@@ -557,7 +557,7 @@ class DesktopSetTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
             for want in ("hyprland", "quickshell", "matugen", "ttf-material-symbols-variable",
-                         "seatd", "base-devel"):
+                         "seatd", "base-devel", "qt6-5compat"):
                 self.assertIn(want, pkgs)
             self.assertNotIn("op13-turnip-kgsl", pkgs)
 
