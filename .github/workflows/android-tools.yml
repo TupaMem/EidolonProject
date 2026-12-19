@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   aaudio-sink:
-    name: op13-aaudio-sink
+    name: op13 Android tools
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -28,14 +28,15 @@ jobs:
           echo "NDK: $ndk"
           cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
           mkdir -p out
-          "$cc" -O2 -Wall -Wextra -o out/op13-aaudio-sink \
-              packages/op13-android/aaudio-sink/op13-aaudio-sink.c -laaudio -lm
-          file out/op13-aaudio-sink
-          sha256sum out/op13-aaudio-sink | tee out/op13-aaudio-sink.sha256
+          src=packages/op13-android/aaudio-sink
+          "$cc" -O2 -Wall -Wextra -o out/op13-aaudio-sink $src/op13-aaudio-sink.c -laaudio -lm
+          "$cc" -O2 -Wall -Wextra -o out/op13-binder-stub $src/op13-binder-stub.c -lbinder_ndk -ldl
+          file out/op13-*
+          (cd out && sha256sum op13-aaudio-sink op13-binder-stub | tee op13-android-tools.sha256)
 
       - name: Upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: op13-aaudio-sink
+          name: op13 Android tools
           path: out/
           retention-days: 14

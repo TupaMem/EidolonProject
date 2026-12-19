@@ -65,6 +65,7 @@ on init
     start servicemanager
     start vndservicemanager
     start system_suspend
+    start op13_binder_stub
 
 on late-init
     trigger post-fs-data
@@ -74,3 +75,10 @@ on boot
     chown media audio /sys/kernel/snd_card/card_state
     start vendor.audio-hal-aidl
     start audioserver
+
+# Stand-ins for framework services that native services wait for by name
+# (audioserver waits for "activity"); every call to them fails.
+service op13_binder_stub /data/local/tmp/op13-binder-stub activity=android.app.IActivityManager
+    user system
+    group system
+    seclabel u:r:su:s0

@@ -24,15 +24,21 @@ if [ "${1:-}" = --from-ci ]; then
     run="${2:-$(gh run list -R "$repo" -w android-tools.yml -s success -L 1 --json databaseId --jq '.[0].databaseId')}"
     [ -n "$run" ] && [ "$run" != null ] || { echo "no successful android-tools.yml run" >&2; exit 1; }
     tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-    gh run download "$run" -R "$repo" -n op13-aaudio-sink -D "$tmp"
-    # The .sha256 names the file by its path in the CI job (out/...).
-    want="$(cut -d' ' -f1 "$tmp/op13-aaudio-sink.sha256")"
-    got="$(sha256sum "$tmp/op13-aaudio-sink" | cut -d' ' -f1)"
-    [ "$want" = "$got" ] || { echo "sha256 mismatch: $got, run says $want" >&2; exit 1; }
-    echo "[*] sha256 $got"
-    install -m 0755 "$tmp/op13-aaudio-sink" "$out"
-    echo "[*] from run $run: $out"
-    copy_to_phone
+    if gh run download "$run" -R "$repo" -n op13-android-tools -D "$tmp" 2>/dev/null; then
+        (cd "$tmp" && sha256sum -c op13-android-tools.sha256)
+    else
+        # An older run carried the bridge alone, its .sha256 with out/ paths.
+        gh run download "$run" -R "$repo" -n op13-aaudio-sink -D "$tmp"
+        want="$(cut -d' ' -f1 "$tmp/op13-aaudio-sink.sha256")"
+        [ "$want" = "$(sha256sum "$tmp/op13-aaudio-sink" | cut -d' ' -f1)" ] || { echo "sha256 mismatch" >&2; exit 1; }
+    fi
+    for f in "$tmp"/op13-*; do
+        case "$f" in *.sha256) continue ;; esac
+        n="${f##*/}"
+        install -m 0755 "$f" "$CACHE/pkgs/$n"
+        bash "$here/scripts/live/op13-ssh.sh" "mkdir -p /usr/lib/op13/android && cat > /usr/lib/op13/android/$n && chmod 0755 /usr/lib/op13/android/$n" < "$f"
+        echo "[*] from run $run: $n -> phone /usr/lib/op13/android/$n"
+    done
     exit 0
 fi
 ndk="${ANDROID_NDK_HOME:-$CACHE/ndk/android-ndk-$NDK_VER}"

@@ -612,6 +612,7 @@ class AndroidMiniTests(unittest.TestCase):
                     "vendor.qti.audio-adsprpc-service.rc"):
             self.assertIn(imp, rc)
         self.assertIn("setprop ro.cold_boot_done true", rc)
+        self.assertIn("op13-binder-stub activity=android.app.IActivityManager", rc)
         # Services get the real selinuxfs, with no way to load a policy.
         self.assertIn("mount selinuxfs selinuxfs /sys/fs/selinux", rc)
         self.assertIn("/sys/fs/selinux/deny_unknown bind", rc)

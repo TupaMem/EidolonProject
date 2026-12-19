@@ -199,6 +199,12 @@ start() {
         mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"
         mount -t tmpfs -o mode=0755 linkerconfig "$N/linkerconfig"
         mount -t tmpfs -o mode=0771 data "$N/data"
+        # Our own Android binaries (op13-binder-stub, op13-aaudio-sink),
+        # where Android runs binaries that are not part of the system.
+        mkdir -p "$N/data/local/tmp"
+        for b in /usr/lib/op13/android/op13-*; do
+            [ -x "$b" ] && [ -f "$b" ] && cp "$b" "$N/data/local/tmp/"
+        done
         mount -t tmpfs -o mode=0755 mnt "$N/mnt"
         mkdir -p "$N/mnt/op13"
         cp "$W/init.rc" "$N/mnt/op13/init.rc"
