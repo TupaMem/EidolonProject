@@ -304,8 +304,13 @@ class MicroSystemTests(unittest.TestCase):
 
     def test_scripts_parse(self) -> None:
         for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-pacman-init", "op13-coproc",
-                  "op13-netd", "op13-wifi"):
+                  "op13-modem-start", "op13-modem-auto", "op13-netd", "op13-wifi"):
             subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
+
+    def test_wifi_password_is_never_in_the_image(self) -> None:
+        rootfs = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        self.assertIn('rm -rf "$root/etc/NetworkManager/system-connections"', rootfs)
+        self.assertNotIn("psk=", rootfs)
 
     def test_wifi_powersave_is_off_for_downloads(self) -> None:
         # 2026-12-19: powersave held TCP cwnd near 10 over the ~160 ms mirror
@@ -717,6 +722,29 @@ class CoprocTests(unittest.TestCase):
         s = (ROOT / "scripts/arch/op13-coproc.sh").read_text()
         self.assertIn("*mss*|*modem*|*mpss*", s)
         self.assertNotIn("rmtfs", s)
+
+    def test_firmware_requests_fail_fast_before_modules_load(self):
+        # 2026-12-19: qcom_q6v5_pas auto_boot ran at 4.7 s, fell back to sysfs
+        # (no helper in live mode) and held ADSP until the 60 s timeout.
+        s = INIT.read_text()
+        write = s.index("echo 0 > /proc/sys/kernel/firmware_config/force_sysfs_fallback")
+        self.assertLess(write, s.index("load_list /lib/modules\n"))
+        self.assertIn("/sys/class/firmware/timeout", s[:s.index("load_list /lib/modules\n")])
+
+    def test_coproc_marks_dsps_done_before_gpu_and_battery_wait(self):
+        s = (ROOT / "scripts/arch/op13-coproc.sh").read_text()
+        self.assertEqual(s.count('touch "$RUN/coproc.done"'), 1)
+        marker = s.index('touch "$RUN/coproc.done"')
+        self.assertLess(marker, s.index("# 4. GPU."))
+        self.assertLess(marker, s.index("\nsleep 15\n"))
+
+    def test_modem_start_has_no_fixed_sleeps_before_dms_and_wlan(self):
+        s = (ROOT / "scripts/arch/op13-modem-start.sh").read_text()
+        code = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotRegex(code, r"\bsleep (10|15)\b")
+        self.assertIn("dms_up()", code)
+        self.assertIn("wlan_up()", code)
+        self.assertLess(code.index("echo start > \"$mss/state\""), code.index("dms_up"))
 
     def test_modem_start_reads_partitions_read_only_and_asks(self):
         s = (ROOT / "scripts/arch/op13-modem-start.sh").read_text()

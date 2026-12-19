@@ -20,7 +20,7 @@ say() { printf '%s\t%s\n' "$1" "$2" >> "$MSG"; echo "op13-modem-auto: $2" > /dev
 # The DSPs and the PD mapper first (op13-coproc, started by the same init).
 say "жду DSP" "waiting for op13-coproc"
 i=0
-while [ ! -e "$RUN/coproc.done" ] && [ "$i" -lt 300 ]; do sleep 2; i=$((i + 2)); done
+while [ ! -e "$RUN/coproc.done" ] && [ "$i" -lt 300 ]; do sleep 1; i=$((i + 1)); done
 [ -e "$RUN/coproc.done" ] || say "DSP не готовы за 300 с, пробую всё равно" "op13-coproc did not finish in 300 s; trying anyway"
 say "запускаю модем (EFS с телефона, только чтение)" "starting the modem (EFS read from this phone, read-only)"
 if OP13_MODEM_YES=1 op13-modem-start > /var/log/op13/modem.log 2>&1; then

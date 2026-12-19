@@ -335,6 +335,9 @@ MARK
     mkdir -p "$root/etc/NetworkManager/conf.d"
     printf "[main]\ndns=none\n\n[connection]\nwifi.powersave = 2\n\n[keyfile]\nunmanaged-devices=interface-name:usb*;interface-name:ncm*;interface-name:rndis*;interface-name:eth0;interface-name:rmnet*;interface-name:dummy*\n" \
         > "$root/etc/NetworkManager/conf.d/op13.conf"
+    # No saved Wi-Fi profiles in the image: the password is typed on the phone
+    # (or op13-installer join) and lives only in RAM, never in the root image.
+    rm -rf "$root/etc/NetworkManager/system-connections"
     # Stage 2 loads the modules, not udev, and interfaces keep the kernel
     # names (wlan0, usb0) that the scripts and the gadget use.
     mkdir -p "$root/etc/udev/rules.d" "$root/etc/systemd/network"

@@ -105,6 +105,9 @@ for pat in '*adsp*' '*cdsp*' '*soccp*'; do
         fi
     done
 done
+# The modem and Wi-Fi only need the DSPs and the PD mapper. Mark them done
+# before the GPU and the status waits below.
+touch "$RUN/coproc.done"
 
 # 4. GPU.
 if [ ! -d /sys/module/msm_kgsl ]; then
@@ -116,4 +119,3 @@ sleep 15
 say "power supplies: $(ls /sys/class/power_supply 2>/dev/null | tr '\n' ' ')"
 [ -d /sys/class/power_supply/battery ] &&
     say "battery: $(cat /sys/class/power_supply/battery/capacity 2>/dev/null)%"
-touch "$RUN/coproc.done"

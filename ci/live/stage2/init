@@ -725,6 +725,19 @@ usb_report() {
 bc_lines=0
 [ -r /proc/bootconfig ] && bc_lines="$(grep -c . /proc/bootconfig 2>/dev/null)"
 log "bootconfig from the bootloader: ${bc_lines:-0} lines"
+# The bootloader's command line sets
+# sysctl.kernel.firmware_config.force_sysfs_fallback=1. In live mode no user
+# space helper answers firmware requests, so a driver asking before the Arch
+# root is mounted waits the whole timeout instead of failing. 2026-12-19:
+# qcom_q6v5_pas auto_boot asked for adsp/cdsp/soccp at 4.7 s (there is no
+# remoteproc.auto_boot parameter; it is per resource in the driver), fell back
+# to sysfs and blocked op13-coproc's start until 66.5 s. Fail at once instead;
+# op13-coproc starts the DSPs after the root and its firmware path are ready.
+if [ -w /proc/sys/kernel/firmware_config/force_sysfs_fallback ]; then
+    echo 0 > /proc/sys/kernel/firmware_config/force_sysfs_fallback
+    log "firmware sysfs fallback off: no helper in live mode"
+fi
+[ -w /sys/class/firmware/timeout ] && echo 1 > /sys/class/firmware/timeout
 # First as builds up to 14 did (one retry), which never reset the phone.
 LOAD_PASSES=1
 load_list /lib/modules

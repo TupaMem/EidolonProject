@@ -141,7 +141,8 @@ done
 ln -sf "/dev/$uio" /dev/qcom_rmtfs_uio1
 
 setsid "$BIN/rmtfs" -r -v -o "$EFS" > "$RUN/rmtfs.log" 2>&1 < /dev/null &
-sleep 2
+i=0
+while ! pidof rmtfs >/dev/null && [ "$i" -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
 pidof rmtfs >/dev/null || { tail -n 20 "$RUN/rmtfs.log"; die "rmtfs stopped"; }
 say "rmtfs serves $EFS read-only (log $RUN/rmtfs.log)"
 if [ -x "$BIN/tqftpserv" ] && ! pidof tqftpserv >/dev/null; then
@@ -157,19 +158,16 @@ fi
 echo start > "$mss/state" || die "the modem did not start (dmesg)"
 say "modem started"
 i=0
-while [ "$i" -lt 30 ] && [ "$(cat "$mss/state")" != running ]; do sleep 1; i=$((i + 1)); done
+while [ "$i" -lt 60 ] && [ "$(cat "$mss/state")" != running ]; do sleep 0.5; i=$((i + 1)); done
 say "modem state: $(cat "$mss/state")"
-sleep 10
 dmesg | grep -iE 'mss|modem|rmtfs|sysmon|pdr|dms' | tail -n 25
 
 # Wi-Fi asks the modem's Device Management Service (QMI service 2) for its
 # MAC, and gives up 10 s after it is told to go on; so wait for DMS first.
+dms_up() { "$BIN/qrtr-lookup" 2 2>/dev/null | awk 'NR > 1 && $1 == 2' | grep -q .; }
 i=0
-while [ "$i" -lt 90 ]; do
-    "$BIN/qrtr-lookup" 2 2>/dev/null | awk 'NR > 1 && $1 == 2' | grep -q . && break
-    sleep 2; i=$((i + 2))
-done
-if "$BIN/qrtr-lookup" 2 2>/dev/null | awk 'NR > 1 && $1 == 2' | grep -q .; then
+while [ "$i" -lt 180 ] && ! dms_up; do sleep 0.5; i=$((i + 1)); done
+if dms_up; then
     say "the modem's DMS is up"
 else
     say "no DMS from the modem after 90 s; Wi-Fi will not get its MAC (dmesg, $RUN/rmtfs.log)"
@@ -186,6 +184,8 @@ if [ -d "$SMMU_DEV" ] && [ ! -e "$SMMU_DEV/driver" ] && [ "${OP13_WIFI_NO_SMMU:-
 elif [ -w /sys/kernel/cnss/fs_ready ]; then
     echo 1 > /sys/kernel/cnss/fs_ready
     say "Wi-Fi told to go on (cnss fs_ready); see: ip link; dmesg | grep -i cnss"
-    sleep 15
+    wlan_up() { ip -br link 2>/dev/null | grep -iq wlan; }
+    i=0
+    while [ "$i" -lt 30 ] && ! wlan_up; do sleep 0.5; i=$((i + 1)); done
     ip -br link | grep -i wlan || say "no wlan interface yet"
 fi
