@@ -612,7 +612,10 @@ class AndroidMiniTests(unittest.TestCase):
                     "vendor.qti.audio-adsprpc-service.rc"):
             self.assertIn(imp, rc)
         self.assertIn("setprop ro.cold_boot_done true", rc)
-        self.assertIn("op13-binder-stub activity=android.app.IActivityManager", rc)
+        self.assertIn("setprop sys.use_memfd true", rc)
+        self.assertIn("op13-binder-stub activity=android.app.IActivityManager sensor_privacy="
+                      "android.hardware.ISensorPrivacyManager", rc)
+        self.assertIn("symlink /odm/lib/rfsa/adsp /data/vendor/audio_dsp/adsp", rc)
         # Services get the real selinuxfs, with no way to load a policy.
         self.assertIn("mount selinuxfs selinuxfs /sys/fs/selinux", rc)
         self.assertIn("/sys/fs/selinux/deny_unknown bind", rc)

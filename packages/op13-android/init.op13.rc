@@ -23,6 +23,9 @@ on early-init
     # udev owns /dev), and init's own wait_for_coldboot_done would wait
     # for it forever.
     setprop ro.cold_boot_done true
+    # Android's libcutils otherwise opens /dev/ashmem<boot_id>, which only
+    # Android's ashmem device naming provides; our kernel has plain /dev/ashmem.
+    setprop sys.use_memfd true
     # init stays in its bootstrap mount namespace until apexd is done;
     # there is no apexd here, so go to the default namespace at once
     # (apex.rc mounts the APEXes there): services start there, and
@@ -49,14 +52,19 @@ on early-init
     mkdir /linkerconfig/default 0755
     mount tmpfs tmpfs /tmp
     chmod 0771 /tmp
+    # Before services start: audioadsprpcd sets DSP_LIBRARY_PATH to an
+    # existing /data/vendor/audio_dsp and fastrpc then ignores
+    # ADSP_LIBRARY_PATH; stock reaches the ODM DSP modules through
+    # ADSP_LIBRARY_PATH, so make them reachable from that directory.
+    mkdir /data/vendor 0771 root root encryption=None
+    mkdir /data/vendor/audio_dsp 0770 media media
+    symlink /odm/lib/rfsa/adsp /data/vendor/audio_dsp/adsp
 
 on init
     mkdir /data/misc 01771 system misc encryption=None
     mkdir /data/misc/audioserver 0700 audioserver audioserver
     mkdir /data/misc/media 0700 media media
-    mkdir /data/vendor 0771 root root encryption=None
     mkdir /data/vendor/audio 0770 audio audio
-    mkdir /data/vendor/audio_dsp 0770 media media
     mkdir /data/vendor/audio/acdbdata 0770 media audio
     mkdir /data/vendor/audio/acdbdata/delta 0770 media audio
     mkdir /data/vendor/audio/audio_feature_stats 0770 audio audio
@@ -77,8 +85,8 @@ on boot
     start audioserver
 
 # Stand-ins for framework services that native services wait for by name
-# (audioserver waits for "activity"); every call to them fails.
-service op13_binder_stub /data/local/tmp/op13-binder-stub activity=android.app.IActivityManager
+# (audioserver waits for "activity" and "sensor_privacy"); every call fails.
+service op13_binder_stub /data/local/tmp/op13-binder-stub activity=android.app.IActivityManager sensor_privacy=android.hardware.ISensorPrivacyManager
     user system
     group system
     seclabel u:r:su:s0
