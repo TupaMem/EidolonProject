@@ -261,6 +261,11 @@ touch panel's pressure axes (min == max, so libinput dropped the whole
 panel), a udev rule that keeps `Virtual-1` and `Virtual-2` disconnected
 (while connected they broke the atomic commit), and the GPU's dma-buf heap
 for the video group. Other compositors: `COMPOSITOR=` in `/etc/op13/desktop`.
+The set **hyprland** does the same with Hyprland (0.57.2 ran on the phone on
+2026-12-19, touch included): `start-hyprland`, and a Lua config made from
+the package's example plus the panel at scale 3 and foot, unless the user
+has `~/.config/hypr/hyprland.lua`. The panel needed three axes dropped
+(min == max): `ABS_PRESSURE`, `ABS_MT_WIDTH_MAJOR`, `ABS_MT_PRESSURE`.
 
 ## Kernel: what one final rebuild would fix
 

@@ -9,3 +9,4 @@ dev	0	Разработка: base-devel, git	base-devel git	Development: base-dev
 screen	0	Терминал на экране: cage, foot	cage foot ttf-dejavu	Terminal on the screen: cage, foot
 modem	0	Модем: ModemManager, qmicli	modemmanager libqmi	Modem: ModemManager, qmicli
 desktop	0	Рабочий стол: sway, драйвер GPU	op13-turnip-kgsl sway swaybg foot ttf-dejavu seatd	Desktop: sway, GPU driver
+hyprland	0	Hyprland, драйвер GPU	op13-turnip-kgsl hyprland foot ttf-dejavu seatd	Hyprland, GPU driver

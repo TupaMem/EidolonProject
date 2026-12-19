@@ -557,14 +557,14 @@ class DesktopSetTests(unittest.TestCase):
             env = {"PATH": f"{p / 'bin'}:{os.environ['PATH']}", "T": str(p / "t")}
             r = lib(f'LOG="{p}/log"; set_setup base desktop', env)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual((p / "t").read_text(), "desktop setup\n")
+            self.assertEqual((p / "t").read_text(), "desktop setup desktop\n")
 
     def test_files(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             subprocess.run(["bash", str(self.DESKTOP), "files", d], check=True, capture_output=True)
             q = (Path(d) / "usr/share/libinput/90-op13.quirks").read_text()
             self.assertIn("MatchName=touchpanel", q)
-            self.assertIn("AttrEventCode=-ABS_PRESSURE;-ABS_MT_PRESSURE;", q)
+            self.assertIn("AttrEventCode=-ABS_PRESSURE;-ABS_MT_WIDTH_MAJOR;-ABS_MT_PRESSURE;", q)
             r = (Path(d) / "usr/lib/udev/rules.d/71-op13-desktop.rules").read_text()
             self.assertIn('KERNEL=="card*-Virtual-1", ATTR{status}="off"', r)
             self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"', r)
@@ -573,7 +573,9 @@ class DesktopSetTests(unittest.TestCase):
             self.assertIn("PAMName=login", u)
             self.assertIn("exec foot", (Path(d) / "usr/share/op13/sway.conf").read_text())
         src = self.DESKTOP.read_text()
-        self.assertEqual(src.count("# profile:"), 4)
+        self.assertEqual(src.count("# profile:"), 5)
+        self.assertIn("exec dbus-run-session start-hyprland --", src)
+        self.assertIn("--i-am-really-stupid", src)
         self.assertTrue(os.access(self.DESKTOP, os.X_OK))
 
     def test_root_and_host_carry_it(self) -> None:

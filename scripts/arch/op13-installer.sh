@@ -67,8 +67,8 @@ LOCAL_PKGS="${OP13_LOCAL_PKGS:-/usr/lib/op13/pkgs}"
 LOCAL_REPO="${OP13_LOCAL_REPO:-/var/lib/op13/repo}"
 PACMAN_CONF="${OP13_PACMAN_CONF:-/etc/pacman.conf}"
 # profile: sets that still set something up once their packages are in:
-# SET:TOOL, space separated; the installer runs "TOOL setup"
-SET_SETUP="${OP13_SET_SETUP:-desktop:op13-desktop}"
+# SET:TOOL, space separated; the installer runs "TOOL setup SET"
+SET_SETUP="${OP13_SET_SETUP:-desktop:op13-desktop hyprland:op13-desktop}"
 
 RUN=/run/op13
 ST="$RUN/install.state"
@@ -268,7 +268,7 @@ set_setup() {
         for e in $SET_SETUP; do
             [ "${e%%:*}" = "$id" ] || continue
             cmd="${e#*:}"
-            "$cmd" setup >> "$LOG" 2>&1 || { echo "setup of $id failed" >> "$LOG"; rc=1; }
+            "$cmd" setup "$id" >> "$LOG" 2>&1 || { echo "setup of $id failed" >> "$LOG"; rc=1; }
         done
     done
     return "$rc"
