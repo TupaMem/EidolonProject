@@ -129,6 +129,14 @@ if ! resolves archlinux.org; then
     resolves archlinux.org || die "still no DNS: share the PC's internet first (op13-live-arch.sh asks)"
 fi
 
+# 1b. Wi-Fi power save. With it on the phone's Wi-Fi holds TCP cwnd near 10
+# over the ~160 ms mirror path: ~0.4 MB/s on, 3-5 MB/s off (2026-12-19).
+WIFI_IF="${OP13_WIFI_IF:-wlan0}"
+if [ -d "/sys/class/net/$WIFI_IF" ] && command -v iw >/dev/null &&
+        iw dev "$WIFI_IF" set power_save off 2>/dev/null; then
+    say "Wi-Fi power save off on $WIFI_IF"
+fi
+
 # 2. Mirrors.
 ML=/etc/pacman.d/mirrorlist
 GEO=mirror.archlinuxarm.org

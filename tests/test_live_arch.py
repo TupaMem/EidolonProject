@@ -307,6 +307,15 @@ class MicroSystemTests(unittest.TestCase):
                   "op13-netd", "op13-wifi"):
             subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
 
+    def test_wifi_powersave_is_off_for_downloads(self) -> None:
+        # 2026-12-19: powersave held TCP cwnd near 10 over the ~160 ms mirror
+        # path (~0.4 MB/s); off gives 3-5 MB/s.
+        s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        self.assertIn('iw dev "$WIFI_IF" set power_save off', s)
+        self.assertLess(s.index("set power_save off"), s.index("# 2. Mirrors."))
+        rootfs = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        self.assertIn("wifi.powersave = 2", rootfs)
+
     def test_pacman_init_offline_part_first(self) -> None:
         s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
         self.assertLess(s.index("# 3. Keyring."), s.index("# 1. DNS."))

@@ -329,9 +329,11 @@ MARK
         > "$root/usr/lib/op13/firstboot.pkgs"
     # NetworkManager leaves the USB link alone (SSH runs over it) and the
     # modem data links to ModemManager later. DNS stays the public servers
-    # of op13-pacman-init, which work over USB and Wi-Fi alike.
+    # of op13-pacman-init, which work over USB and Wi-Fi alike. Wi-Fi power
+    # save is off: on this phone it holds TCP cwnd near 10 on long paths
+    # (~0.4 MB/s on, 3-5 MB/s off, 2026-12-19).
     mkdir -p "$root/etc/NetworkManager/conf.d"
-    printf "[main]\ndns=none\n\n[keyfile]\nunmanaged-devices=interface-name:usb*;interface-name:ncm*;interface-name:rndis*;interface-name:eth0;interface-name:rmnet*;interface-name:dummy*\n" \
+    printf "[main]\ndns=none\n\n[connection]\nwifi.powersave = 2\n\n[keyfile]\nunmanaged-devices=interface-name:usb*;interface-name:ncm*;interface-name:rndis*;interface-name:eth0;interface-name:rmnet*;interface-name:dummy*\n" \
         > "$root/etc/NetworkManager/conf.d/op13.conf"
     # Stage 2 loads the modules, not udev, and interfaces keep the kernel
     # names (wlan0, usb0) that the scripts and the gadget use.
