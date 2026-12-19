@@ -700,8 +700,9 @@ Build 31 adds:
   twin are listed and left out) and patch the image with `--kernel` and
   `--init systemd`. Stage 2 then hands over with `switch_root` to systemd,
   which runs sshd on the USB address, a root shell on the USB serial port
-  (`serial-getty@ttyGS0`, autologin), no coldplug (`systemd-udev-trigger`
-  masked) and refuses every storage module (`/etc/modprobe.d`).
+  (`serial-getty@ttyGS0`, autologin; the generator's `hvc0` masked), no
+  coldplug (`systemd-udev-trigger` masked, with one trigger for existing
+  network and tty devices) and refuses every storage module (`/etc/modprobe.d`).
 
 Twenty-third result (2026-12-16, build 30, by hand): with every waiting
 device held, the camera CRM and RSC, all three interconnect providers, the
