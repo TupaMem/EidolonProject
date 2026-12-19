@@ -34,6 +34,9 @@ LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
 # media, audioserver); Arch's udev gives them root or Arch groups, whose ids
 # mean nothing to Android. Opened up only while the container runs.
 OPEN_NODES="/dev/snd/* /dev/fastrpc-* /dev/dma_heap/* /dev/aud_pasthru_adsp /dev/apr_apps2 /dev/msm_audio_*"
+# Binder (the kernel's own devices, root-only from devtmpfs); Android's
+# ueventd would make them 0666, servicemanager runs as "system".
+BINDER_NODES="/dev/binder /dev/hwbinder /dev/vndbinder"
 
 die() { echo "op13-android-mini: $*" >&2; exit 1; }
 say() { echo "op13-android-mini: $*"; }
@@ -128,7 +131,7 @@ start() {
     rc_files
     # The service's own copy of the bootconfig, with our init.rc.
     { cat /proc/bootconfig 2>/dev/null; echo 'androidboot.init_rc = "/mnt/op13/init.rc"'; } > "$W/bootconfig"
-    for n in $OPEN_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
+    for n in $OPEN_NODES $BINDER_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
     mkdir -p /dev/socket /dev/__properties__ /dev/binderfs
     # Everything below happens in the new mount namespace only.
     # The Lineage root is read-only and lacks dirs that init needs
