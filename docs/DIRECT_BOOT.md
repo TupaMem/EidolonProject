@@ -182,6 +182,37 @@ root, and the install brings it up to date from the mirrors and adds the
 chosen sets. A separate clean root (pacstrap) comes with installing to
 storage, which is a later step and waits for Isaac's yes.
 
+## Systemd takes over after the install (rebuilt kernel, not yet tried)
+
+Isaac's next step (2026-12-19): the micro system installs Arch with systemd
+and hands the host over to it, in RAM for now (storage comes later). With
+the rebuilt kernel (`OP13_KERNEL=RUN_ID`) the image boots as always:
+busybox init, the installer on the screen. Stage 2 has already written the
+systemd units (`prepare_systemd`) and a restart action into busybox's
+inittab. When the install is done, `op13-installer handover` (run by the
+install itself, or by hand over SSH):
+
+1. saves the command lines of the daemons the running modem and DSPs need
+   (`KEEP_DAEMONS`: rmtfs, tqftpserv, pd-mapper, qrtr-ns) to
+   `/run/op13-live/handover.keep`;
+2. sends busybox init SIGQUIT: it stops every process (SIGTERM, then
+   SIGKILL a second later) and runs `/bin/op13-handover` as PID 1;
+3. `op13-handover` starts the saved daemons again at once, enables
+   NetworkManager, points the firmware loader at `/usr/lib/firmware` and
+   `switch_root`s into the same Arch root with systemd. If that fails,
+   busybox init comes back instead of a halt.
+
+The kernel, the firmware and the running DSPs, modem and Wi-Fi chip stay as
+they are; SSH drops for the minute systemd needs and comes back
+(`op13-live-sshd.service`), the screen comes back as `op13-screen.service`
+(the installer UI on its last screen). Log: `/run/op13-live/handover.log`.
+`OP13_INIT=systemd` keeps the old way (systemd at once, no installer);
+`OP13_NO_HANDOVER=1` for the installer keeps busybox after the install.
+The stock kernel never hands over (no devtmpfs or fhandle).
+
+Unknown until it runs: whether the modem minds rmtfs being gone for about
+two seconds.
+
 ## Kernel: what one final rebuild would fix
 
 The stock kernel works; a single rebuild of LineageOS's kernel is acceptable

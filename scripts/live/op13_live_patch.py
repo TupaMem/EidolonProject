@@ -132,7 +132,7 @@ DIRECT_PROBES = ("init", "modules")
 USB_FAIL = ("signal", "poweroff", "restart")
 
 
-INITS = ("busybox", "systemd")
+INITS = ("busybox", "systemd", "handover")
 # early: stage 2 binds the apps SMMU before USB; hold: it stays unbound.
 SMMUS = ("early", "hold")
 

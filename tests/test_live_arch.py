@@ -151,7 +151,9 @@ class DisplayHoldTests(unittest.TestCase):
 
     def test_panel_stays_on_for_touch(self) -> None:
         init = INIT.read_text()
-        self.assertIn("ExecStart=/usr/local/bin/op13-drm-test hold", init)
+        self.assertIn("screen=/usr/local/bin/op13-drm-test\\ hold; screen_restart=on-failure", init)
+        self.assertIn("ExecStart=$screen", init)
+        self.assertIn("screen=/usr/lib/op13-live/screen-run; screen_restart=always", init)
         self.assertIn("After=op13-display.service", init)
         self.assertIn("multi-user.target.wants/op13-screen.service", init)
         src = (ROOT / "ci/live/tools/op13-drm-test.c").read_text()
@@ -404,6 +406,32 @@ class MicroSystemTests(unittest.TestCase):
         self.assertLess(init.index("\nlate_modules\n"), init.index("reprobe_usb_chain\nsleep 2"))
         w = init[init.index("late_modules() {"):]
         self.assertLess(w.index("gpi_bound"), w.index("LATE_HELD=0"))
+
+    def test_systemd_takes_over_after_the_install(self) -> None:
+        # 2026-12-19, Isaac: install arch-systemd from the micro system and
+        # hand the host over to it (in RAM for now).
+        init = INIT.read_text()
+        self.assertIn('INIT) case "$v" in systemd|handover) INIT="$v" ;; esac ;;', init)
+        self.assertIn('[ "$HANDOVER_OK" = 1 ] && echo "::restart:/bin/op13-handover"', init)
+        self.assertLess(init.index("write_handover /bin/op13-handover"), init.index("exec /bin/busybox init\n"))
+        h = init[init.index("write_handover() {"):init.index("\nHANDOVER\n")]
+        self.assertIn('[ "$$" = 1 ]', h)
+        self.assertLess(h.index("handover.keep"), h.index("exec /bin/busybox switch_root"))
+        self.assertIn("exec /bin/busybox switch_root /newroot /usr/lib/systemd/systemd", h)
+        self.assertIn('back "switch_root failed"', h)  # busybox init again, never a halt
+        inst = (ROOT / "scripts/arch/op13-installer.sh").read_text()
+        self.assertIn('KEEP_DAEMONS="${OP13_KEEP_DAEMONS:-rmtfs tqftpserv pd-mapper qrtr-ns}"', inst)
+        f = inst[inst.index("handover() {"):]
+        self.assertLess(f.index('cp "/proc/$p/cmdline"'), f.index("kill -QUIT 1"))
+        self.assertIn("    handover) handover ;;", inst)
+        arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        self.assertIn('INIT="${OP13_INIT:-handover}"', arch)
+
+    def test_handover_script_is_valid_shell(self) -> None:
+        init = INIT.read_text()
+        h = init[init.index("<<'HANDOVER'\n") + len("<<'HANDOVER'\n"):init.index("\nHANDOVER\n")]
+        r = subprocess.run(["sh", "-n"], input=h, text=True, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_doctor_runs_on_this_machine(self) -> None:
         r = subprocess.run(["bash", str(ROOT / "scripts/arch/op13-doctor.sh"), "--env"],
@@ -663,11 +691,12 @@ class SystemdHandOverTests(unittest.TestCase):
         self.assertLess(init.index("guard_block_devices || stop_here"), sw)
         self.assertLess(init.index('[ "$INIT" = systemd ]; then\n    if [ -x /newroot/usr/lib/systemd/systemd'), sw)
         self.assertLess(sw, init.index("exec /bin/busybox init"))
-        self.assertIn("INIT) case \"$v\" in systemd) INIT=systemd ;; esac ;;", init)
+        self.assertIn("INIT) case \"$v\" in systemd|handover) INIT=\"$v\" ;; esac ;;", init)
 
     def test_host_script_rebuilt_kernel_mode(self):
         s = SCRIPT.read_text()
-        self.assertIn('KERNEL_ARGS=(--kernel "$KDIR/Image"); INIT=systemd', s)
+        self.assertIn('INIT="${OP13_INIT:-handover}"', s)
+        self.assertIn('KERNEL_ARGS=(--kernel "$KDIR/Image"); KTAG="-k$KRUN"', s)
         self.assertIn('"${KERNEL_ARGS[@]}" --first-stage-modules "$MODS/vendor_boot" --init "$INIT"', s)
         self.assertIn('(cd "$KDIR" && sha256sum --quiet -c SHA256SUMS)', s)
         self.assertIn("op13-reboot bootloader", s)

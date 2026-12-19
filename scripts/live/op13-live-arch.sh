@@ -187,7 +187,9 @@ fi
 # the Arch root, since that kernel has no FHANDLE or DEVTMPFS.
 # OP13_KERNEL=rebuilt (newest successful linux-kernel-build run) or a run id:
 # the same LineageOS kernel rebuilt with those options and its modules built
-# from source; systemd runs the Arch root. The module lists stay LineageOS's.
+# from source. The installer runs first under busybox and systemd takes over
+# PID 1 when the install is done (OP13_INIT=systemd: systemd at once). The
+# module lists stay LineageOS's.
 KERNEL_MODE="${OP13_KERNEL:-lineage}"
 KERNEL_ARGS=(--stock-boot "$STOCK/images/boot.img"); MODS="$STOCK/modules"; INIT=busybox; KTAG=""
 case "$KERNEL_MODE" in
@@ -236,8 +238,13 @@ case "$KERNEL_MODE" in
         fi
         nmiss="$(grep -c . "$MODS/missing.txt" || true)"
         [ "$nmiss" = 0 ] || say "$nmiss LineageOS modules have no rebuilt twin and are left out (list: $MODS/missing.txt)"
-        KERNEL_ARGS=(--kernel "$KDIR/Image"); INIT=systemd; KTAG="-k$KRUN"
-        say "kernel: rebuilt $KREL (run $KRUN), systemd runs the Arch root" ;;
+        # handover (default): busybox and the installer first, systemd takes
+        # over once the install is done; systemd: systemd at once, no installer.
+        INIT="${OP13_INIT:-handover}"
+        case "$INIT" in handover|systemd) ;; *) die "OP13_INIT must be handover or systemd." ;; esac
+        KERNEL_ARGS=(--kernel "$KDIR/Image"); KTAG="-k$KRUN"
+        if [ "$INIT" = handover ]; then say "kernel: rebuilt $KREL (run $KRUN), the installer first, then systemd takes over"
+        else say "kernel: rebuilt $KREL (run $KRUN), systemd runs the Arch root"; fi ;;
     *) die "OP13_KERNEL must be lineage, rebuilt or a run id." ;;
 esac
 

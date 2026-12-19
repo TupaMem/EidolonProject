@@ -565,6 +565,11 @@ class RebuiltKernelPatchTests(unittest.TestCase):
         meta = self.payload_meta(out)
         self.assertIn("INIT=systemd\n", meta)
 
+    def test_handover_init(self) -> None:
+        out, _ = patcher.patch(template(), None, SHA, patcher.DEFAULT_ROOT_URL,
+                               kernel=gzip.compress(fake_image(b"rebuilt")), init="handover")
+        self.assertIn("INIT=handover\n", self.payload_meta(out))
+
     def test_default_init_writes_nothing(self) -> None:
         out, _ = patcher.patch(template(), boot_img(fake_image()), SHA, patcher.DEFAULT_ROOT_URL)
         self.assertNotIn("INIT=", self.payload_meta(out))

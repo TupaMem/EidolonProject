@@ -34,6 +34,9 @@
 #   op13-installer zones            time zones: ZONE<TAB>OFFSET now, after a
 #                                   first line #current<TAB>ZONE<TAB>OFFSET
 #   op13-installer timezone ZONE    sets /etc/localtime (Asia/Vladivostok)
+#   op13-installer handover         systemd takes over PID 1 on this root
+#                                   (rebuilt kernel; done by itself after a
+#                                   successful install)
 #   op13-installer log              the install log
 #
 # OP13_LANG=en (set by op13-ui) gives the screen's texts in English, else
@@ -53,6 +56,11 @@ WIFI_IF="${OP13_WIFI_IF:-wlan0}"
 PROFILES="${OP13_INSTALL_PROFILES:-/usr/lib/op13/install.profiles}"
 USB_ADDR=172.16.42.1
 NMDIR="${OP13_NM_DIR:-/etc/NetworkManager/system-connections}"
+
+# profile: daemons the running modem and DSPs need, started again at once
+# when systemd takes over (op13-installer handover)
+KEEP_DAEMONS="${OP13_KEEP_DAEMONS:-rmtfs tqftpserv pd-mapper qrtr-ns}"
+LIVE="${OP13_LIVE_RUN:-/run/op13-live}"
 
 RUN=/run/op13
 ST="$RUN/install.state"
@@ -362,12 +370,39 @@ install_bg() {
         fi
     done
     if wait "$fb"; then
+        if [ -e "$LIVE/handover.ready" ] && [ "${OP13_NO_HANDOVER:-0}" != 1 ]; then
+            put done 100 "$(L 'Запускаю systemd, SSH вернётся через минуту' 'Starting systemd, SSH is back in a minute')"
+            sleep 3
+            # What the screen shows again under systemd.
+            put done 100 "$(L 'Система работает в памяти, SSH запущен' 'The system runs in memory, SSH is on')"
+            handover
+            return 0
+        fi
         put done 100 "$(L 'Система работает в памяти, SSH запущен' 'The system runs in memory, SSH is on')"
     else
         line="$(grep -E 'error|failed|ошибка' "$LOG" | tail -n 1)"
         put error 0 "${line:-pacman stopped; log: op13-installer log}"
         return 1
     fi
+}
+
+# Systemd takes over PID 1 from busybox init on this same root (a boot with
+# the rebuilt kernel and INIT=handover; stage 2 leaves handover.ready). The
+# daemons in KEEP_DAEMONS are stopped with everything else, so their command
+# lines go to handover.keep first and PID 1 starts them again before
+# systemd. SSH and the screen come back under systemd.
+handover() {
+    local n p k="$LIVE/handover.keep"
+    [ -e "$LIVE/handover.ready" ] || die "handover: this boot cannot hand over to systemd (stock kernel, or not INIT=handover)"
+    [ ! -e "$LIVE/handover.done" ] || die "handover: systemd already runs"
+    rm -rf "$k"; mkdir -p "$k"
+    for n in $KEEP_DAEMONS; do
+        p="$(pidof "$n" 2>/dev/null | awk '{ print $1 }')"
+        [ -n "$p" ] && [ -r "/proc/$p/cmdline" ] && cp "/proc/$p/cmdline" "$k/$n.cmd"
+    done
+    echo "op13-installer: handing over to systemd (kept: $(ls "$k" | sed 's/\.cmd$//' | tr '\n' ' '))" | tee -a "$LOG" >&2
+    sync
+    kill -QUIT 1
 }
 
 # profile: the groups of your own account (wheel: sudo).
@@ -500,6 +535,7 @@ case "${1:-}" in
     zones) zones ;;
     timezone) shift; timezone "$@" ;;
     power) shift; power "$@" ;;
+    handover) handover ;;
     log) cat "$LOG" 2>/dev/null ;;
-    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|user NAME|password|zones|timezone ZONE|power off|reboot|bootloader|log" >&2; exit 2 ;;
+    *) echo "usage: op13-installer state|scan|join SSID [SEC]|profiles|check PKG...|search WORDS|install [ID...] [-- PKG...]|user NAME|password|zones|timezone ZONE|power off|reboot|bootloader|handover|log" >&2; exit 2 ;;
 esac

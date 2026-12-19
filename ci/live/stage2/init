@@ -184,7 +184,9 @@ SHELL_ONLY=0
 PROBE=""
 USB_FAIL=signal
 # busybox (stock LineageOS kernel) or systemd (the rebuilt kernel, which has
-# FHANDLE and DEVTMPFS): what runs the Arch root.
+# FHANDLE and DEVTMPFS): what runs the Arch root. handover (rebuilt kernel):
+# busybox and the installer first, then systemd takes over PID 1 on the same
+# root once the install is done (op13-handover, below).
 INIT=busybox
 # early: bind the apps SMMU before USB (smmu_first); hold: keep it unbound,
 # the order of build 30, where it was never bound and nothing reset.
@@ -206,7 +208,7 @@ if [ -r /op13/meta.env ]; then
             SHELL_ONLY) [ "$v" = 1 ] && SHELL_ONLY=1 ;;
             PROBE) case "$v" in kexec|init|modules) PROBE="$v" ;; esac ;;
             USB_FAIL) case "$v" in signal|poweroff|restart) USB_FAIL="$v" ;; esac ;;
-            INIT) case "$v" in systemd) INIT=systemd ;; esac ;;
+            INIT) case "$v" in systemd|handover) INIT="$v" ;; esac ;;
             SMMU) case "$v" in hold) SMMU=hold ;; esac ;;
             EFS) [ "$v" = 1 ] && EFS=1 ;;
             COPROC) [ "$v" = 0 ] && COPROC=0 ;;
@@ -615,16 +617,22 @@ UNIT
     # The touch controller reports only while the panel is on (build 37:
     # evtest silent, then swipes with op13-drm-test 0 running), so a black
     # frame keeps it on. Stop it before op13-drm-test or a compositor.
-    cat > "$u/op13-screen.service" <<'UNIT'
+    # With the installer in the root (screen-run): the installer UI, which
+    # falls back to the black frame itself, so it is started again always.
+    screen=/usr/local/bin/op13-drm-test\ hold; screen_restart=on-failure
+    if [ -x /newroot/usr/lib/op13-live/screen-run ]; then
+        screen=/usr/lib/op13-live/screen-run; screen_restart=always
+    fi
+    cat > "$u/op13-screen.service" <<UNIT
 [Unit]
-Description=Panel on with a black frame so touch reports (op13 live boot)
+Description=Panel on with a black frame or the installer UI, so touch reports (op13 live boot)
 After=op13-display.service
 StartLimitIntervalSec=120
 StartLimitBurst=6
 
 [Service]
-ExecStart=/usr/local/bin/op13-drm-test hold
-Restart=on-failure
+ExecStart=$screen
+Restart=$screen_restart
 RestartSec=5
 
 [Install]
@@ -1267,6 +1275,62 @@ if [ "$STAY" = 0 ] && [ "$INIT" = systemd ]; then
     log "no systemd in the Arch root; busybox init instead"
 fi
 
+# --- Later hand-over to systemd (INIT=handover, rebuilt kernel only) --------
+# busybox init runs the micro system and the installer; when the install is
+# done, op13-installer handover sends busybox init SIGQUIT. Its restart
+# action then stops every process (SIGTERM, a second later SIGKILL) and
+# runs op13-handover as PID 1, which starts the daemons the running modem
+# and DSPs need again at once (rmtfs, tqftpserv, pd-mapper: the command
+# lines op13-installer saved before the signal), then switch_root into the
+# same Arch root with systemd. Kernel, firmware and running DSPs stay as
+# they are. If systemd cannot start, busybox init comes back.
+# profile: none here; the list of daemons is in op13-installer.
+write_handover() {
+    cat > "$1" <<'HANDOVER'
+#!/bin/sh
+R=/newroot/run/op13-live
+log() { echo "op13-handover: $*" > /dev/kmsg 2>/dev/null; echo "$(/bin/busybox date -u '+%F %T') $*" >> "$R/handover.log" 2>/dev/null; }
+back() { log "$*; busybox init again"; exec /bin/busybox init; }
+[ "$$" = 1 ] || { echo "op13-handover: PID 1 runs this (op13-installer handover)" >&2; exit 1; }
+[ -x /newroot/usr/lib/systemd/systemd ] || back "no systemd in the root"
+/bin/busybox mountpoint -q /newroot || back "/newroot is not mounted"
+[ -f /init ] || back "no /init (switch_root needs the initramfs)"
+for f in "$R"/handover.keep/*.cmd; do
+    [ -s "$f" ] || continue
+    n="${f##*/}"; n="${n%.cmd}"
+    /bin/busybox setsid /bin/busybox xargs -0 /bin/busybox chroot /newroot < "$f" >> "$R/$n.log" 2>&1 &
+    log "started $n again: $(/bin/busybox tr '\0' ' ' < "$f")"
+done
+# NetworkManager came with the install; under systemd it is a unit.
+u=/newroot/etc/systemd/system
+if [ -x /newroot/usr/bin/NetworkManager ]; then
+    /bin/busybox mkdir -p "$u/multi-user.target.wants"
+    /bin/busybox ln -sf /usr/lib/systemd/system/NetworkManager.service "$u/multi-user.target.wants/NetworkManager.service"
+fi
+[ -w /sys/module/firmware_class/parameters/path ] &&
+    printf '%s' /usr/lib/firmware > /sys/module/firmware_class/parameters/path
+: > "$R/handover.done"
+log "switch_root to systemd (same root, still in RAM)"
+/bin/busybox sync
+exec /bin/busybox switch_root /newroot /usr/lib/systemd/systemd
+back "switch_root failed"
+HANDOVER
+    chmod 0755 "$1"
+}
+HANDOVER_OK=0
+if [ "$STAY" = 0 ] && [ "$INIT" = handover ]; then
+    if [ -x /newroot/usr/lib/systemd/systemd ] && grep -qw devtmpfs /proc/filesystems; then
+        prepare_systemd
+        write_handover /bin/op13-handover
+        mkdir -p /newroot/run/op13-live
+        : > /newroot/run/op13-live/handover.ready
+        HANDOVER_OK=1
+        log "systemd takes over after the install (op13-installer handover)"
+    else
+        log "INIT=handover but no systemd in the root or no devtmpfs in the kernel; busybox init only"
+    fi
+fi
+
 # --- Hand over to busybox init (stays PID 1) --------------------------------
 {
     echo "::sysinit:/bin/true"
@@ -1300,6 +1364,7 @@ fi
             echo "::respawn:/bin/busybox syslogd -n -O /newroot/var/log/messages -s 2048 -b 1"
     fi
     echo "::shutdown:/bin/sync"
+    [ "$HANDOVER_OK" = 1 ] && echo "::restart:/bin/op13-handover"
 } > /etc/inittab
 if [ "$STAY" = 0 ]; then
     log "ready: ssh root@172.16.42.1 (all changes stay in RAM)"
