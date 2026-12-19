@@ -65,6 +65,19 @@ patched=""
 pdm=user
 [ -n "$patched" ] && pdm=kernel
 [ "${OP13_PDM:-}" = user ] && pdm=user
+# The flag only says the module knows this SoC; nothing loads it (it is in
+# none of LineageOS's lists). Without any PD mapper the ADSP's audio PD is
+# never reported up: no APM, no sound card (2026-12-19). Load it here, or
+# fall back to pd-mapper.
+if [ "$pdm" = kernel ] && [ ! -d /sys/module/qcom_pd_mapper ]; then
+    ko="$(find /usr/lib/op13-live/modules /lib/modules -name qcom_pd_mapper.ko 2>/dev/null | head -n 1)"
+    if [ -n "$ko" ] && insmod "$ko" 2>/dev/null; then
+        say "PD mapper: loaded $ko"
+    else
+        say "qcom_pd_mapper did not load (${ko:-no module file}); pd-mapper instead"
+        pdm=user
+    fi
+fi
 if [ "$pdm" = kernel ]; then
     say "PD mapper: the kernel's (qcom_pd_mapper)"
 elif pidof pd-mapper >/dev/null; then

@@ -475,6 +475,10 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn('back "switch_root failed"', h)  # busybox init again, never a halt
         inst = (ROOT / "scripts/arch/op13-installer.sh").read_text()
         self.assertIn('KEEP_DAEMONS="${OP13_KEEP_DAEMONS:-rmtfs tqftpserv pd-mapper qrtr-ns}"', inst)
+        # The kernel's PD mapper is loaded by op13-coproc itself (no list has it).
+        cp = (ROOT / "scripts/arch/op13-coproc.sh").read_text()
+        self.assertIn('[ "$pdm" = kernel ] && [ ! -d /sys/module/qcom_pd_mapper ]', cp)
+        self.assertIn("pd-mapper instead", cp)
         f = inst[inst.index("handover() {"):]
         self.assertLess(f.index('cp "/proc/$p/cmdline"'), f.index("kill -QUIT 1"))
         self.assertIn("    handover) handover ;;", inst)
