@@ -8,7 +8,7 @@
 # NOT TESTED ON A PHONE YET.
 pkgname=op13-turnip-kgsl
 pkgver=26.3.2
-pkgrel=2
+pkgrel=3
 pkgdesc="Mesa Turnip (Vulkan for Adreno) on Qualcomm's KGSL kernel driver, beside Arch's mesa"
 arch=(aarch64)
 url="https://www.mesa3d.org"
@@ -20,11 +20,14 @@ options=(!debug !lto)
 install=op13-turnip-kgsl.install
 # The same Mesa release as Arch Linux ARM's mesa at the time of writing.
 # op13-vk-smoke: a GPU check without a window; the udev rule: the GPU node
-# for the video group.
-source=("https://archive.mesa3d.org/mesa-$pkgver.tar.xz" op13-vk-smoke.c 70-op13-kgsl.rules)
+# for the video group; op13-vk-drm-node: the Vulkan layer that pairs the
+# GPU with the display's DRM nodes, so compositors with a Vulkan renderer
+# accept it.
+source=("https://archive.mesa3d.org/mesa-$pkgver.tar.xz" op13-vk-smoke.c 70-op13-kgsl.rules op13-vk-drm-node.c)
 sha256sums=('a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
             'bc7a46ca3a8515d7780ea4888124489705307a277a594667004266d06375ad56'
-            '5446afaed960350e1677ed6769c6f3a8749d11fbfb7363f5569d3cf0e429c29f')
+            '5446afaed960350e1677ed6769c6f3a8749d11fbfb7363f5569d3cf0e429c29f'
+            '9b2a62cdd4e8cc983a39b83692f01b0b2defe1e5c1488bd94f416edb2d95ab94')
 _prefix=/opt/op13-turnip-kgsl
 
 build() {
@@ -39,6 +42,9 @@ build() {
     meson compile -C build
     # shellcheck disable=SC2086
     cc $CFLAGS -std=c11 -Wall -o op13-vk-smoke op13-vk-smoke.c $LDFLAGS -lvulkan
+    # shellcheck disable=SC2086
+    cc $CFLAGS -std=c11 -Wall -fPIC -shared -fvisibility=hidden -o libVkLayer_op13_drm_node.so \
+        op13-vk-drm-node.c $LDFLAGS -lpthread
 }
 
 package() {
@@ -52,6 +58,24 @@ package() {
         { echo "the ICD file does not point at $_prefix/lib" >&2; return 1; }
     install -Dm644 "$icd" "$pkgdir/usr/share/vulkan/icd.d/op13_turnip_kgsl.${CARCH}.json"
     install -Dm755 op13-vk-smoke "$pkgdir/usr/bin/op13-vk-smoke"
+    install -Dm755 libVkLayer_op13_drm_node.so "$pkgdir$_prefix/lib/libVkLayer_op13_drm_node.so"
+    install -dm755 "$pkgdir/usr/share/vulkan/implicit_layer.d"
+    cat > "$pkgdir/usr/share/vulkan/implicit_layer.d/op13_drm_node.json" <<JSON
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_OP13_drm_node",
+    "type": "GLOBAL",
+    "library_path": "$_prefix/lib/libVkLayer_op13_drm_node.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Pairs a KGSL GPU with the display's DRM nodes (VK_EXT_physical_device_drm)",
+    "functions": { "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion" },
+    "device_extensions": [ { "name": "VK_EXT_physical_device_drm", "spec_version": "1", "entrypoints": [] } ],
+    "disable_environment": { "OP13_NO_DRM_NODE_LAYER": "1" }
+  }
+}
+JSON
     install -Dm644 70-op13-kgsl.rules "$pkgdir/usr/lib/udev/rules.d/70-op13-kgsl.rules"
     install -Dm644 "mesa-$pkgver/docs/license.rst" "$pkgdir/usr/share/licenses/$pkgname/license.rst"
 }

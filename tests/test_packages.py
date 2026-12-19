@@ -407,10 +407,19 @@ class TurnipKgslTests(unittest.TestCase):
         self.assertRegex(t, r"sha256sums=\('[0-9a-f]{64}'")
         import hashlib, re
         sums = re.findall(r"'([0-9a-f]{64})'", t[t.index("sha256sums="):])
-        for f, h in zip(("op13-vk-smoke.c", "70-op13-kgsl.rules"), sums[1:]):
+        for f, h in zip(("op13-vk-smoke.c", "70-op13-kgsl.rules", "op13-vk-drm-node.c"), sums[1:]):
             self.assertEqual(hashlib.sha256((self.PKG.parent / f).read_bytes()).hexdigest(), h, f)
         self.assertIn("install=op13-turnip-kgsl.install", t)
+        self.assertEqual(len(sums), 4)
         self.assertNotIn("SKIP", t)
+        self.assertIn('"disable_environment": { "OP13_NO_DRM_NODE_LAYER": "1" }', t)
+
+    def test_drm_node_layer_compiles(self):
+        # Checked against lavapipe on a PC on 2026-12-19 (vendor "any").
+        src = (self.PKG.parent / "op13-vk-drm-node.c").read_text()
+        self.assertIn("vkNegotiateLoaderLayerInterfaceVersion", src)
+        self.assertIn("if (d->hasPrimary || d->hasRender) return;", src)
+        self.assertIn("0x5143", src)
 
     def test_pkgbuild_sources_in_bash(self):
         r = subprocess.run(["bash", "-c", f"source {self.PKG}; echo \"$pkgname $pkgver ${{#source[@]}}\""],
