@@ -25,5 +25,5 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Sync and build (first run: hours, a few hundred GB)
+      - name: "Sync and build (first run: hours, a few hundred GB)"
         run: ci/halium/gsi/build_gsi.sh
