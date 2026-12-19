@@ -126,14 +126,22 @@ sku_line() {  # androidboot.product.vendor.sku, if the bootloader gave none
     grep -q 'androidboot.product.vendor.sku' /proc/bootconfig 2>/dev/null && return 0
     sku="${OP13_ANDROID_SKU:-}"
     if [ -z "$sku" ]; then
+        # A vendor build serves several SoCs (sku_sun, sku_tuna, ...): take
+        # the one the running sound card or SoC is named after.
+        hint="$(cat /proc/asound/cards /sys/devices/soc0/machine 2>/dev/null | tr 'A-Z' 'a-z')"
         set -- "$R"/vendor/etc/audio/sku_*/
-        if [ $# -eq 1 ] && [ -d "$1" ]; then
-            sku="${1%/}"; sku="${sku##*/sku_}"
-        else
-            echo "op13-android-mini: no single vendor audio sku ($*); set OP13_ANDROID_SKU" >&2
+        for d in "$@"; do
+            [ -d "$d" ] || continue
+            c="${d%/}"; c="${c##*/sku_}"
+            if [ $# -eq 1 ]; then sku="$c"; break; fi
+            case "$hint" in *"$c-"*|*"$c "*|*"$c") sku="$c"; break ;; esac
+        done
+        if [ -z "$sku" ]; then
+            echo "op13-android-mini: cannot tell the vendor audio sku ($*); set OP13_ANDROID_SKU" >&2
             return 0
         fi
     fi
+    echo "op13-android-mini: vendor audio sku $sku" >&2
     echo "androidboot.product.vendor.sku = \"$sku\""
 }
 
