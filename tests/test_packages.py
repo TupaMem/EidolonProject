@@ -591,7 +591,9 @@ class AndroidMiniTests(unittest.TestCase):
         # Android 15+ init binds /bootstrap-apex over /apex; the read-only
         # Lineage root has no such dir, so / is our tmpfs.
         self.assertIn('mount --rbind "$N/apex" "$N/bootstrap-apex"', s)
-        self.assertIn('exec chroot "$N" /system/bin/init second_stage', s)
+        # init setns()es back into its namespace, which resets its root to
+        # the namespace top: $N must be moved onto /, not only chrooted.
+        self.assertRegex(s, r'cd "\$N"\n\s+mount --move \. /\n\s+exec chroot \. /system/bin/init second_stage')
         self.assertNotRegex(s, r"mkfs|\bdd\b|-o rw")
 
     def test_init_rc(self):

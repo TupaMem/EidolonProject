@@ -119,7 +119,12 @@ start() {
         mount -t tmpfs -o mode=0755 mnt "$N/mnt"
         mkdir -p "$N/mnt/op13"
         cp "$RC" "$N/mnt/op13/init.rc"
-        exec chroot "$N" /system/bin/init second_stage
+        # chroot alone is not enough: init setns()es back into this
+        # namespace, which resets its root to the namespace top, where there
+        # is no /bootstrap-apex. So $N goes on top of /, as switch_root does.
+        cd "$N"
+        mount --move . /
+        exec chroot . /system/bin/init second_stage
     ' op13-android-mini "$R" "$W" "$RC" >> "$LOG" 2>&1 < /dev/null &
     echo $! > "$W/pid"
     sleep 2
