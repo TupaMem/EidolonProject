@@ -293,6 +293,9 @@ MARK
     # (No single quotes in this block: it runs inside fakeroot bash -c.)
     grep -q "^DisableSandbox" "$root/etc/pacman.conf" 2>/dev/null ||
         sed -i "/^\\[options\\]/a DisableSandbox" "$root/etc/pacman.conf"
+    # Drop a mirror that slows to a crawl so pacman tries the next one.
+    grep -q "^XferCommand" "$root/etc/pacman.conf" 2>/dev/null ||
+        sed -i "/^\\[options\\]/a XferCommand = /usr/bin/curl -L -C - -f --connect-timeout 10 --speed-limit 51200 --speed-time 15 -o %o %u" "$root/etc/pacman.conf"
     # op13-setup on the phone: keyring, cage + foot, the screen session.
     install -D -m 0755 "$OP13_SETUP" "$root/usr/local/bin/op13-setup"
     # DSPs early at boot (stage 2 starts it), and the modem only by hand.

@@ -249,6 +249,7 @@ class RootfsQuotingTests(unittest.TestCase):
         b = s.index("\n'", a)
         self.assertNotIn("'", s[a:b])
         self.assertIn("DisableSandbox", s[a:b])
+        self.assertIn("XferCommand = /usr/bin/curl", s[a:b])
 
 
 class OnDeviceSetupTests(unittest.TestCase):
@@ -351,9 +352,14 @@ class MicroSystemTests(unittest.TestCase):
 
     def test_mirror_pick_ranks_and_refreshes_the_list(self) -> None:
         # 2026-12-18: via a VPN the geo mirror led to va.us and pacman -Syu
-        # stopped on "Operation too slow"; the three fastest regional mirrors
-        # that answer now go first, and a re-run replaces the block.
+        # stopped on "Operation too slow"; 2026-12-19: de4 won the old
+        # status-line probe, then held one package at 12 KB/s after 110 MB.
+        # Mirrors are now ranked by a 128 KiB transfer, fastest first.
         s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        probe = s[s.index("probe_mirror() {"):s.index("\n}\n", s.index("probe_mirror() {")) + 3]
+        self.assertIn("-r 0-131071", probe)
+        self.assertIn("%{speed_download}", probe)
+        self.assertNotIn("/dev/tcp", probe)
         block = s[s.index("# 2. Mirrors."):s.index("# 0, online:")]
         with tempfile.TemporaryDirectory() as t:
             ml = Path(t) / "mirrorlist"
@@ -368,7 +374,7 @@ class MicroSystemTests(unittest.TestCase):
                 "die() { echo \"[!] $*\" >&2; exit 1; }\n"
                 "resolves() { [ \"$1\" = mirror.archlinuxarm.org ]; }\n"
                 "probe_mirror() { case \"$1\" in "
-                "tw.*) echo 40 ;; de3.*) echo 10 ;; de.*) echo 30 ;; sg.*) echo 20 ;; "
+                "tw.*) echo 10000 ;; de3.*) echo 90000 ;; de.*) echo 30000 ;; sg.*) echo 60000 ;; "
                 "*) return 1 ;; esac; }\n"
                 + block
             )
@@ -406,6 +412,35 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn('say "pacman -Syu failed (try $attempt of $PACMAN_TRIES); trying again"', fb)
         self.assertIn("pacman_retry pacman -Syy --noconfirm", s)
         self.assertIn("pacman_retry pacman -S --needed --noconfirm archlinuxarm-keyring", s)
+
+    def test_pacman_drops_slow_mirrors(self) -> None:
+        # 2026-12-19: de4 dropped to 12 KB/s after 110 MB; pacman only gives
+        # up below 1 B/s, so curl now fails over after 15 s below 50 KiB/s.
+        s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        cmd = ("XferCommand = /usr/bin/curl -L -C - -f --connect-timeout 10 "
+               "--speed-limit 51200 --speed-time 15 -o %o %u")
+        self.assertIn(cmd, s)
+        self.assertLess(s.index("XferCommand"), s.index("# 2. Mirrors."))
+        sec = s[s.index("# 4. Pacman settings."):s.index('[ "$OFFLINE" = 0 ]')]
+        with tempfile.TemporaryDirectory() as t:
+            conf = Path(t) / "pacman.conf"
+            conf.write_text("[options]\nParallelDownloads = 5\n")
+            bin_dir = Path(t) / "bin"
+            bin_dir.mkdir()
+            curl = bin_dir / "curl"
+            curl.write_text("#!/bin/sh\nexit 0\n")
+            curl.chmod(0o755)
+            sec = sec.replace("/etc/pacman.conf", str(conf))
+            script = ("set -Eeuo pipefail\n"
+                      "say() { echo \"[*] $*\"; }\n"
+                      "pacman() { echo --disable-sandbox; }\n" + sec)
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
+            for _ in range(2):
+                subprocess.run(["bash", "-c", script], env=env, capture_output=True,
+                               text=True, check=True)
+            lines = conf.read_text().splitlines()
+            self.assertEqual(sum(l.startswith("XferCommand = ") for l in lines), 1)
+            self.assertIn("--speed-limit 51200 --speed-time 15", conf.read_text())
 
     def test_touch_spi_driver_waits_for_gpi_dma(self) -> None:
         # 2026-12-18: touch probed on spi0 before GPI DMA bound and failed
