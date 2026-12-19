@@ -426,6 +426,8 @@ class TurnipKgslTests(unittest.TestCase):
         self.assertIn("return wsi_common_drm_devices_equal(fd, pdevice->local_fd);", t)
         self.assertIn("is_kgsl(pdevice->instance)", t)
         self.assertLess(t.index("prepare() {"), t.index("build() {"))
+        self.assertIn("props->drmHasPrimary = true;", t)
+        self.assertIn(".EXT_physical_device_drm = true, /* op13: KGSL too */", t)
 
     def test_zink_takes_the_display_node(self):
         conf = (self.PKG.parent / "50-op13-msm-drm-zink.conf").read_text()

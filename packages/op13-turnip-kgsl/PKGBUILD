@@ -8,7 +8,7 @@
 # NOT TESTED ON A PHONE YET.
 pkgname=op13-turnip-kgsl
 pkgver=26.3.2
-pkgrel=6
+pkgrel=7
 pkgdesc="Mesa Turnip (Vulkan for Adreno) on Qualcomm's KGSL kernel driver, beside Arch's mesa"
 arch=(aarch64)
 url="https://www.mesa3d.org"
@@ -49,6 +49,42 @@ prepare() {
         { echo "$f changed; the op13 KGSL present fix does not apply" >&2; return 1; }
     sed -i "s|^   return wsi_common_drm_devices_equal(fd, pdevice->local_fd);\$|   /* op13: KGSL has no DRM node; its dma-bufs go to the display's DRM device. */\n   if ($cond)\n      return true;\n&|" "$f"
     grep -q 'op13: KGSL has no DRM node' "$f"
+
+    # The WSI's own check (same_gpu in Wayland) compares the compositor's
+    # device with the DRM nodes the driver itself reports, past any layer;
+    # on KGSL those were empty, so frames went the copy path anyway. On KGSL
+    # the driver now reports the display's nodes (OP13_KGSL_DRM_PRIMARY,
+    # OP13_KGSL_DRM_RENDER; default card0 and renderD128) and exposes
+    # VK_EXT_physical_device_drm itself.
+    f=src/freedreno/vulkan/tu_device.cc
+    grep -q '^   props->drmRenderMinor = pdevice->local_minor;$' "$f" &&
+        grep -q '\.EXT_physical_device_drm = !is_kgsl(device->instance),' "$f" ||
+        { echo "$f changed; the op13 KGSL DRM node fix does not apply" >&2; return 1; }
+    cat > "$srcdir/op13-drm-props.inc" <<'INC'
+   /* op13: KGSL has no DRM node; report the display's, so the WSI and
+    * compositors pair this GPU with it (its dma-bufs go there). */
+   if (is_kgsl(pdevice->instance)) {
+      struct stat op13_st;
+      const char *op13_p = getenv("OP13_KGSL_DRM_PRIMARY");
+      if (stat(op13_p && *op13_p ? op13_p : "/dev/dri/card0", &op13_st) == 0 &&
+          S_ISCHR(op13_st.st_mode)) {
+         props->drmHasPrimary = true;
+         props->drmPrimaryMajor = major(op13_st.st_rdev);
+         props->drmPrimaryMinor = minor(op13_st.st_rdev);
+      }
+      op13_p = getenv("OP13_KGSL_DRM_RENDER");
+      if (stat(op13_p && *op13_p ? op13_p : "/dev/dri/renderD128", &op13_st) == 0 &&
+          S_ISCHR(op13_st.st_mode)) {
+         props->drmHasRender = true;
+         props->drmRenderMajor = major(op13_st.st_rdev);
+         props->drmRenderMinor = minor(op13_st.st_rdev);
+      }
+   }
+INC
+    sed -i -e '/^   props->drmRenderMinor = pdevice->local_minor;$/r '"$srcdir/op13-drm-props.inc" \
+        -e 's|\.EXT_physical_device_drm = !is_kgsl(device->instance),|.EXT_physical_device_drm = true, /* op13: KGSL too */|' \
+        -e '1i #include <stdlib.h>\n#include <sys/stat.h>\n#include <sys/sysmacros.h>' "$f"
+    grep -q 'op13: KGSL has no DRM node; report' "$f" && grep -q 'op13: KGSL too' "$f"
 }
 
 build() {
