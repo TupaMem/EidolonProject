@@ -897,8 +897,8 @@ static const char *const TR[][2] = {
     {"Назад", "Back"},
     {"Пароли не совпадают", "The passwords don't match"},
     {"Учётная запись", "Your account"},
-    {"Ваш пользователь для SSH и sudo. root входит только по ключу с ПК.",
-     "Your user for SSH and sudo. root logs in with the PC's key only."},
+    {"Ваш пользователь для SSH, sudo и рабочего стола. root входит только по ключу с ПК.",
+     "Your user for SSH, sudo and the desktop. root logs in with the PC's key only."},
     {"Имя пользователя", "User name"},
     {"Латинские буквы, цифры, _ и -", "Latin letters, digits, _ and -"},
     {"Введите имя", "Enter a name"},
@@ -3217,8 +3217,9 @@ static void build_tz(void)
     tz_label();
 }
 
-// --- your account (name and password), then the install. Skipped: root with
-// the PC's key only.
+// --- your account (name and password), then the install. Not optional
+// (Isaac, 2026-12-19): the desktop runs as this user, and a root-only
+// system gave more trouble than it saved.
 
 static struct field fl_name, fl_pw1, fl_pw2;
 static lv_obj_t *r_go, *r_spin;
@@ -3241,13 +3242,11 @@ static void rootpw_go(lv_event_t *e)
     (void)e;
     rootpw_submit();
 }
-static void rootpw_skip(lv_event_t *e)
+static void rootpw_back(lv_event_t *e)
 {
     (void)e;
-    field_set(&fl_name, "");
-    field_set(&fl_pw1, "");
-    field_set(&fl_pw2, "");
-    start_install();
+    kb_detach();
+    go(s_tz, 0);
 }
 
 static void open_rootpw(lv_event_t *e)
@@ -3287,10 +3286,6 @@ static void rootpw_submit(void)
 {
     const char *u = lv_textarea_get_text(fl_name.ta);
     const char *a = lv_textarea_get_text(fl_pw1.ta), *b = lv_textarea_get_text(fl_pw2.ta);
-    if (!u[0] && !a[0] && !b[0]) {
-        start_install();  // nothing typed: root with the PC's key only
-        return;
-    }
     if (!u[0]) {
         field_error(&fl_name, "Введите имя");
         kb_attach(&fl_name, rootpw_next);
@@ -3326,7 +3321,7 @@ static void build_rootpw(void)
     s_rootpw = screen(0);
     lv_obj_set_style_pad_bottom(s_rootpw, kb_h + DP(12), 0);
     header(s_rootpw, I_PERSON, "Учётная запись",
-           "Ваш пользователь для SSH и sudo. root входит только по ключу с ПК.", NULL, NULL);
+           "Ваш пользователь для SSH, sudo и рабочего стола. root входит только по ключу с ПК.", NULL, NULL);
     lv_obj_t *c = grow(s_rootpw);
     lv_obj_set_style_pad_row(c, DP(18), 0);
     // Three fields do not fit above the keyboard: this part scrolls.
@@ -3338,7 +3333,7 @@ static void build_rootpw(void)
     field_make_text(&fl_name, c, "Имя пользователя", "Латинские буквы, цифры, _ и -", rootpw_click0);
     field_make(&fl_pw1, c, "Пароль", "Любой", rootpw_click1);
     field_make(&fl_pw2, c, "Ещё раз", "Повторите пароль", rootpw_click2);
-    nav(s_rootpw, NULL, "Пропустить", rootpw_skip, &r_go, "Установить", NULL, rootpw_go);
+    nav(s_rootpw, NULL, "Назад", rootpw_back, &r_go, "Установить", NULL, rootpw_go);
     r_spin = spinner(r_go, DP(22), DP(3), C_ON_SURFACE_VAR);
     lv_obj_move_to_index(r_spin, 0);
     lv_obj_set_hidden(r_spin, true);

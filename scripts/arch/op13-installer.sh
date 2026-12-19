@@ -23,7 +23,8 @@
 #                                   start the install in the background:
 #                                   pacman keyring and mirror, then a full
 #                                   pacman -Syu with the chosen sets and your
-#                                   own packages
+#                                   own packages; your user (op13-installer
+#                                   user) comes first, OP13_NO_USER=1: without
 #   op13-installer user NAME        your own account: the password comes on
 #                                   stdin (one line). Member of wheel, sudo
 #                                   with its password (sudo is added to the
@@ -376,6 +377,11 @@ install_bg() {
     own=("$@")
     pkgs="$(packages_for "${ids[@]}")" || exit 1
     : > "$LOG"
+    # Your own account comes first (op13-installer user NAME): the desktop
+    # runs as it, and root logs in with the PC's key only.
+    if [ ! -s /etc/op13/user ] && [ "${OP13_NO_USER:-0}" != 1 ]; then
+        put error 0 "$(L 'Сначала создайте пользователя' 'Create your user first')"; return 1
+    fi
     if ! local_repo >> "$LOG" 2>&1; then
         put error 0 "$(L 'Локальный репозиторий' 'Local repository'): $(tail -n 1 "$LOG")"; return 1
     fi
