@@ -29,6 +29,7 @@ R="$BASE/rootfs"
 W="$BASE/mini"
 RC="${OP13_ANDROID_RC:-/usr/lib/op13/android/init.op13.rc}"
 LOG=/var/log/op13/android-mini.log
+LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
 # profile: device nodes the vendor HALs open as Android users (audio,
 # media, audioserver); Arch's udev gives them root or Arch groups, whose ids
 # mean nothing to Android. Opened up only while the container runs.
@@ -92,6 +93,28 @@ apex_rc() {  # loop devices for the APEXes, and the rc that mounts them
     } > "$W/apex-info-list.xml"
 }
 
+rc_files() {  # our init.rc, each imported rc copied in with a seclabel
+    # With no selinuxfs init cannot work out a service's SELinux context
+    # (libselinux fails with ENOENT, which init does not even log), so no
+    # service started. A seclabel skips that; with no policy loaded the
+    # kernel takes any label.
+    rm -rf "$W/rc"; mkdir -p "$W/rc"
+    while IFS= read -r line; do
+        case "$line" in
+            "import /mnt/op13/"*) echo "$line" ;;
+            "import /"*)
+                f="${line#import }"; n="${f##*/}"
+                if [ -f "$R$f" ]; then
+                    sed "/^service /a seclabel $LABEL" "$R$f" > "$W/rc/$n"
+                    echo "import /mnt/op13/rc/$n"
+                else
+                    echo "$line"
+                fi ;;
+            *) echo "$line" ;;
+        esac
+    done < "$RC" > "$W/init.rc"
+}
+
 start() {
     running && die "already running (pid $(cat "$W/pid"))"
     [ -d "$R/system/bin" ] || die "no Android root at $R (op13-android-mounts start first)"
@@ -100,6 +123,7 @@ start() {
     say "extracting APEX payloads to RAM (once per boot)"
     apexes > "$W/apex.list"
     apex_rc
+    rc_files
     # The service's own copy of the bootconfig, with our init.rc.
     { cat /proc/bootconfig 2>/dev/null; echo 'androidboot.init_rc = "/mnt/op13/init.rc"'; } > "$W/bootconfig"
     for n in $OPEN_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
@@ -138,7 +162,8 @@ start() {
         mount -t tmpfs -o mode=0771 data "$N/data"
         mount -t tmpfs -o mode=0755 mnt "$N/mnt"
         mkdir -p "$N/mnt/op13"
-        cp "$RC" "$N/mnt/op13/init.rc"
+        cp "$W/init.rc" "$N/mnt/op13/init.rc"
+        cp -r "$W/rc" "$N/mnt/op13/rc"
         cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/op13/"
         # chroot alone is not enough: init setns()es back into this
         # namespace, which resets its root to the namespace top, where there
