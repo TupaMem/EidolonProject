@@ -548,6 +548,19 @@ class DesktopSetTests(unittest.TestCase):
             self.assertIn("op13-turnip-kgsl", r.stdout)
             self.assertIn("seatd", r.stdout)
 
+    def test_hyprland_set_does_not_need_the_local_package(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            env = {"OP13_LOCAL_PKGS": d}
+            r = lib("profiles", dict(env, OP13_LANG="en"))
+            self.assertIn("hyprland\t0\tHyprland, GPU driver, shell", r.stdout)
+            r = lib("packages_for hyprland", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            pkgs = r.stdout.split()
+            for want in ("hyprland", "quickshell", "matugen", "ttf-material-symbols-variable",
+                         "seatd", "base-devel"):
+                self.assertIn(want, pkgs)
+            self.assertNotIn("op13-turnip-kgsl", pkgs)
+
     def test_set_setup_runs_the_sets_tool(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
@@ -558,6 +571,7 @@ class DesktopSetTests(unittest.TestCase):
             r = lib(f'LOG="{p}/log"; set_setup base desktop', env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual((p / "t").read_text(), "desktop setup desktop\n")
+        self.assertIn('if ! set_setup "${ids[@]}"; then', INSTALLER.read_text())
 
     def test_files(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -573,9 +587,18 @@ class DesktopSetTests(unittest.TestCase):
             self.assertIn("PAMName=login", u)
             self.assertIn("exec foot", (Path(d) / "usr/share/op13/sway.conf").read_text())
         src = self.DESKTOP.read_text()
-        self.assertEqual(src.count("# profile:"), 5)
+        self.assertEqual(src.count("# profile:"), 7)
         self.assertIn("exec dbus-run-session start-hyprland --", src)
         self.assertIn("--i-am-really-stupid", src)
+        self.assertIn("https://github.com/TupaMem/oneplus13-headless-linux-sm8750", src)
+        self.assertIn("https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz", src)
+        self.assertIn("packages/op13-turnip-kgsl/PKGBUILD", src)
+        self.assertIn("runuser -u op13build -- env SRCDEST=", src)
+        self.assertIn("makepkg -f --noconfirm --nodeps", src)
+        self.assertIn('pacman -U --noconfirm "$pkg"', src)
+        self.assertIn('bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE"', src)
+        self.assertIn("gpu_setup\n        hyprphone_setup", src)
+        subprocess.run(["bash", "-n", str(self.DESKTOP)], check=True)
         self.assertTrue(os.access(self.DESKTOP, os.X_OK))
 
     def test_root_and_host_carry_it(self) -> None:

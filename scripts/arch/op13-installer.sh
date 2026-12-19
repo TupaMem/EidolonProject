@@ -427,7 +427,11 @@ install_bg() {
         fi
     done
     if wait "$fb"; then
-        set_setup "${ids[@]}"
+        put running 99 "$(L 'Настраиваю выбранные наборы' 'Setting up the chosen sets')"
+        if ! set_setup "${ids[@]}"; then
+            put error 0 "$(L 'Настройка после установки не удалась, смотрите op13-installer log' 'Post-install setup failed; see op13-installer log')"
+            return 1
+        fi
         if [ -e "$LIVE/handover.ready" ] && [ "${OP13_NO_HANDOVER:-0}" != 1 ]; then
             put done 100 "$(L 'Запускаю systemd, SSH вернётся через минуту' 'Starting systemd, SSH is back in a minute')"
             sleep 3

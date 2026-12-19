@@ -13,7 +13,9 @@
 #                             groups seat and video for the account of the
 #                             account screen, the desktop instead of the
 #                             installer's screen at the next systemd start;
-#                             SET desktop: sway, SET hyprland: Hyprland
+#                             SET desktop: sway, SET hyprland: Hyprland,
+#                             op13-turnip-kgsl built from GitHub sources, and
+#                             the hyprphone shell from its GitHub installer
 #   op13-desktop backlight    panel light to half when it is off (the
 #                             installer's screen leaves it at 0)
 #   op13-desktop run          the compositor (op13-desktop.service runs it)
@@ -44,10 +46,19 @@ PANEL_SCALE="3"
 # profile: the dma-buf heap Turnip on KGSL allocates shared buffers from
 # (a compositor and its clients run as a user, the heap is root-only).
 GPU_HEAP="system"
+# profile: the GitHub sources of op13-turnip-kgsl (packages/op13-turnip-kgsl);
+# setup fetches the branch recorded in release.build unless OP13_GPU_SRC is set.
+GPU_REPO="${OP13_GPU_REPO:-https://github.com/TupaMem/oneplus13-headless-linux-sm8750}"
+# profile: hyprphone's archive with its install.sh and shell config.
+HYPRPHONE_URL="${OP13_HYPRPHONE_URL:-https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz}"
 CONF=/etc/op13/desktop
 UNIT=op13-desktop.service
 
 die() { echo "op13-desktop: $*" >&2; exit 1; }
+
+CLEANUP=()
+cleanup() { [ "${#CLEANUP[@]}" -eq 0 ] || rm -rf -- "${CLEANUP[@]}" 2>/dev/null || true; }
+trap cleanup EXIT
 
 files() {
     local root="${1:?usage: op13-desktop files ROOT}" a q="" c rules=""
@@ -88,6 +99,91 @@ WantedBy=multi-user.target
 UNIT
 }
 
+gpu_ref() {
+    local b
+    b="$(sed -n 's/^OP13_ROOT_BRANCH=//p' /usr/lib/op13/release.build 2>/dev/null | head -n 1)"
+    case "$b" in ''|*[!A-Za-z0-9._/-]*) b=main ;; esac
+    printf '%s\n' "$b"
+}
+
+# op13-turnip-kgsl on the phone, from this repository's package sources on
+# GitHub (the root's branch), makepkg as the unprivileged op13build user.
+gpu_setup() {
+    if pacman -Q op13-turnip-kgsl >/dev/null 2>&1; then
+        echo "GPU driver already installed: $(pacman -Q op13-turnip-kgsl)"
+        return 0
+    fi
+    command -v pacman >/dev/null || die "no pacman here"
+    local tmp url inst src deps missing pkg log=/var/log/op13/gpu-build.log
+    tmp="$(mktemp -d /var/tmp/op13-desktop.XXXXXX)"
+    chmod 0755 "$tmp"
+    CLEANUP+=("$tmp")
+    url="${OP13_GPU_SRC:-$GPU_REPO/archive/refs/heads/$(gpu_ref).tar.gz}"
+    echo "GPU driver sources: $url"
+    curl -fsSL --retry 3 --connect-timeout 15 -o "$tmp/src.tar.gz" "$url" ||
+        die "cannot download GPU driver sources: $url"
+    tar -xzf "$tmp/src.tar.gz" -C "$tmp" || die "cannot unpack GPU driver sources"
+    inst="$(find "$tmp" -path '*/packages/op13-turnip-kgsl/PKGBUILD' -type f -print -quit)"
+    [ -n "$inst" ] || die "no packages/op13-turnip-kgsl in $url"
+    src="$(dirname "$inst")"
+    command -v makepkg >/dev/null && command -v fakeroot >/dev/null ||
+        pacman -S --needed --noconfirm base-devel >/dev/null
+    id op13build >/dev/null 2>&1 ||
+        useradd -r -M -d /var/tmp/op13-build -s /usr/bin/nologin op13build
+    mkdir -p "$tmp/sources" "$(dirname "$log")"
+    cp -a "$src" "$tmp/op13-turnip-kgsl"
+    chown -R op13build: "$tmp/op13-turnip-kgsl" "$tmp/sources"
+    # shellcheck disable=SC2086
+    deps="$(cd "$tmp/op13-turnip-kgsl" && bash -c 'source ./PKGBUILD; printf "%s %s\n" "${depends[*]}" "${makedepends[*]}"')"
+    # shellcheck disable=SC2086
+    missing="$(pacman -T $deps 2>/dev/null || true)"
+    # shellcheck disable=SC2086
+    [ -z "$missing" ] || pacman -S --needed --noconfirm --asdeps $missing >/dev/null
+    echo "building op13-turnip-kgsl on the phone (log: $log)"
+    if ! (cd "$tmp/op13-turnip-kgsl" &&
+        runuser -u op13build -- env SRCDEST="$tmp/sources" makepkg -f --noconfirm --nodeps) > "$log" 2>&1; then
+        tail -n 30 "$log" >&2
+        die "GPU driver build failed; log: $log"
+    fi
+    pkg="$(ls -t "$tmp/op13-turnip-kgsl"/op13-turnip-kgsl-*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | head -n 1 || true)"
+    [ -n "$pkg" ] || die "no built op13-turnip-kgsl package"
+    pacman -U --noconfirm "$pkg" >/dev/null || die "cannot install $(basename "$pkg")"
+    pacman -Q op13-turnip-kgsl >/dev/null || die "op13-turnip-kgsl is not installed"
+    echo "GPU driver installed: $(basename "$pkg")"
+}
+
+# The shell is installed by hyprphone's own install.sh from GitHub, as the
+# desktop user. Its repository packages come with the hyprland set.
+hyprphone_setup() {
+    local user="${1:-}" home tmp inst src
+    tmp="$(mktemp -d /var/tmp/op13-hyprphone.XXXXXX)"
+    chmod 0755 "$tmp"
+    CLEANUP+=("$tmp")
+    echo "hyprphone: $HYPRPHONE_URL"
+    curl -fsSL --retry 3 --connect-timeout 15 -o "$tmp/hyprphone.tar.gz" "$HYPRPHONE_URL" ||
+        die "cannot download hyprphone: $HYPRPHONE_URL"
+    tar -xzf "$tmp/hyprphone.tar.gz" -C "$tmp" || die "cannot unpack hyprphone"
+    inst="$(find "$tmp" -maxdepth 3 -name install.sh -type f -print -quit)"
+    [ -n "$inst" ] || die "no hyprphone install.sh in the archive"
+    src="$(dirname "$inst")"
+    [ -d "$src/config/shell" ] && [ -d "$src/config/hypr" ] ||
+        die "hyprphone archive has no config/shell or config/hypr"
+    if [ -n "$user" ] && [ "$user" != root ]; then
+        id "$user" >/dev/null 2>&1 || die "no user $user"
+        home="$(getent passwd "$user" | cut -d: -f6)"
+        runuser -u "$user" -- env HOME="$home" USER="$user" \
+            bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE" ||
+            die "hyprphone install failed for $user"
+    else
+        home="${HOME:-/root}"
+        HOME="$home" bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE" ||
+            die "hyprphone install failed"
+    fi
+    [ -d "$home/.config/quickshell/nandoroid" ] && [ -f "$home/.config/hypr/hyprland.lua" ] ||
+        die "hyprphone files are missing in $home"
+    echo "hyprphone installed for ${user:-root}"
+}
+
 setup() {
     local set="${1:-desktop}" comp user
     user="${OP13_DESKTOP_USER:-$(head -n 1 /etc/op13/user 2>/dev/null || true)}"
@@ -98,10 +194,16 @@ setup() {
     esac
     command -v seatd >/dev/null || die "seatd is not installed"
     [ -f "/etc/systemd/system/$UNIT" ] || die "no $UNIT in this root"
-    getent group seat >/dev/null || groupadd -r seat
-    mkdir -p /etc/op13 /etc/systemd/system/multi-user.target.wants "/etc/systemd/system/$UNIT.d"
     if [ -n "$user" ] && [ "$user" != root ]; then
         id "$user" >/dev/null 2>&1 || die "no user $user"
+    fi
+    getent group seat >/dev/null || groupadd -r seat
+    if [ "$comp" = hyprland ]; then
+        gpu_setup
+        hyprphone_setup "$user"
+    fi
+    mkdir -p /etc/op13 /etc/systemd/system/multi-user.target.wants "/etc/systemd/system/$UNIT.d"
+    if [ -n "$user" ] && [ "$user" != root ]; then
         usermod -a -G seat,video "$user"
         printf '[Service]\nUser=%s\n' "$user" > "/etc/systemd/system/$UNIT.d/user.conf"
     else

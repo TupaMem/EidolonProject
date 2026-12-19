@@ -261,11 +261,19 @@ touch panel's pressure axes (min == max, so libinput dropped the whole
 panel), a udev rule that keeps `Virtual-1` and `Virtual-2` disconnected
 (while connected they broke the atomic commit), and the GPU's dma-buf heap
 for the video group. Other compositors: `COMPOSITOR=` in `/etc/op13/desktop`.
-The set **hyprland** does the same with Hyprland (0.57.2 ran on the phone on
-2026-12-19, touch included): `start-hyprland`, and a Lua config made from
-the package's example plus the panel at scale 3 and foot, unless the user
-has `~/.config/hypr/hyprland.lua`. The panel needed three axes dropped
-(min == max): `ABS_PRESSURE`, `ABS_MT_WIDTH_MAJOR`, `ABS_MT_PRESSURE`.
+The set **hyprland** is always offered (it names no `op13-*` package).
+After its packages (`hyprland`, the shell's repository packages, `base-devel`)
+are installed, `op13-desktop setup hyprland` builds `op13-turnip-kgsl` on the
+phone from the repository's GitHub sources for the root's branch
+(`OP13_GPU_SRC` overrides the archive URL; Mesa's tarball still comes from
+`archive.mesa3d.org` with its pinned sha256), then downloads hyprphone from
+`https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
+--no-packages --no-autologin --scale 3` as the account user. The install
+script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the
+hyprphone config; `op13-desktop` enables `op13-desktop.service` as for sway.
+Hyprland 0.57.2 ran on the phone on 2026-12-19, touch included; the panel
+needed three axes dropped (min == max): `ABS_PRESSURE`,
+`ABS_MT_WIDTH_MAJOR`, `ABS_MT_PRESSURE`.
 
 ## Kernel: what one final rebuild would fix
 
