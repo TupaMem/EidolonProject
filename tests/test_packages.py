@@ -107,10 +107,11 @@ class AndroidMountTests(unittest.TestCase):
         (t / "proc/bootconfig").write_text('androidboot.slot_suffix = "_b"\n')
         (t / "proc/cmdline").write_text("console=ttyMSM0\n")
         (t / "proc/self/mounts").write_text("")
-        for i, name in enumerate(("sda1", "sda7")):
+        for name, part in (("sda1", "xbl_a"), ("sda7", "super"), ("sda9", "dsp_b")):
             d = t / f"sys/class/block/{name}"
             d.mkdir(parents=True)
-            (d / "uevent").write_text(f"DEVNAME={name}\nPARTNAME={'super' if i else 'xbl_a'}\n")
+            (d / "uevent").write_text(f"DEVNAME={name}\nPARTNAME={part}\n")
+            (d / "size").write_text("131072\n")
         self.log = t / "log"
         self.base = t / "run"
         self.fake("op13-lp", 'echo "lp $*" >> {log}\n[ "$4" = "missing_b" ] && exit 2\n'
@@ -118,7 +119,7 @@ class AndroidMountTests(unittest.TestCase):
         self.fake("dmsetup", 'echo "dmsetup $* <$(cat)>" >> {log}')
         # The fake mount makes the directories a GSI root has.
         self.fake("mount", 'echo "mount $*" >> {log}\nfor a; do last="$a"; done\n'
-                  'case "$last" in */rootfs) mkdir -p "$last/vendor" "$last/odm" "$last/vendor_dlkm" '
+                  'case "$last" in */rootfs) mkdir -p "$last/vendor/dsp" "$last/odm" "$last/vendor_dlkm" '
                   '"$last/system_dlkm" "$last/system/apex" "$last/system/lib64" "$last/data"; '
                   'touch "$last/system/lib64/libhwc2_compat_layer.so" ;; '
                   '*/op13_extra) mkdir -p "$last/apex"; touch "$last/apex/x.capex" ;; esac')
@@ -141,10 +142,12 @@ class AndroidMountTests(unittest.TestCase):
         r, log = self.run_mounts("start")
         self.assertEqual(r.returncode, 0, r.stderr)
         maps = [l for l in log if l.startswith("dmsetup")]
-        self.assertEqual(len(maps), 6)
+        self.assertEqual(len(maps), 7)
         for m in maps:
             self.assertIn("create --readonly op13-", m)
-            self.assertIn("linear /dev/sda7 2048", m)
+        self.assertEqual(sum("linear /dev/sda7 2048" in m for m in maps), 6)
+        self.assertIn("dmsetup create --readonly op13-dsp <0 131072 linear /dev/sda9 0>", log)
+        self.assertIn(f"mount --bind -o ro {self.base / 'dsp'} {self.base / 'rootfs/vendor/dsp'}", log)
         self.assertIn("lp table /dev/sda7 1 system_b", log)
         for l in log:
             if l.startswith("mount ") and f"--bind {self.t / 'data'}" not in l:
@@ -185,10 +188,19 @@ class AndroidMountTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("odm_a", r.stderr)
 
+    def test_without_op13_extra(self):
+        # A phone still on LineageOS: no op13_extra in super, its own system.
+        self.fake("op13-lp", 'echo "lp $*" >> {log}\n[ "$4" = "op13_extra_b" ] && exit 2\necho "0 8 linear $2 2048"')
+        r, log = self.run_mounts("start")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any("op13-op13_extra" in l for l in log))
+        self.assertFalse(any("overlay" in l for l in log))
+
     def test_never_writes_super(self):
         text = self.SCRIPT.read_text()
         self.assertNotIn("losetup", text)
-        self.assertEqual(text.count("create --readonly"), 1)
+        self.assertEqual(text.count("create --readonly"), 2)
+        self.assertNotRegex(text, r'"\$DMSETUP" create (?!--readonly)')
         self.assertNotRegex(text, r"\bdd\b|mkfs|mke2fs|-o rw")
 
 

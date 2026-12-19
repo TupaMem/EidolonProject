@@ -2,13 +2,15 @@
 # NOT TESTED ON A PHONE YET. Enable with: systemctl enable op13-android
 pkgname=op13-android
 pkgver=0.1
-pkgrel=1
+pkgrel=2
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(any)
 url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
 # The project has no licence file yet; the owner picks one.
 license=(unknown)
-depends=(lxc device-mapper util-linux op13-lp op13-modules)
+depends=(lxc device-mapper util-linux op13-lp)
+# The live boot loads the vendor modules itself; an installed system uses this.
+optdepends=('op13-modules: load the vendor modules at boot (installed system)')
 source=(op13-android-mounts op13-android-binder config op13-android.service)
 sha256sums=(SKIP SKIP SKIP SKIP)
 options=(!strip !debug)

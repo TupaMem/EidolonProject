@@ -32,8 +32,12 @@ command -v makepkg >/dev/null && command -v fakeroot >/dev/null ||
 id op13build >/dev/null 2>&1 || useradd -r -M -d "$B" -s /usr/bin/nologin op13build
 deps="$(cd "$B/$OP13_PKG" && bash -c 'source ./PKGBUILD; echo "${depends[*]} ${makedepends[*]}"')"
 say "dependencies: $deps"
+# Only what is missing (pacman -T): a dependency built here earlier, such
+# as op13-lp, is in no repository.
 # shellcheck disable=SC2086
-pacman -S --needed --noconfirm --asdeps $deps >/dev/null
+missing="$(pacman -T $deps || true)"
+# shellcheck disable=SC2086
+[ -z "$missing" ] || pacman -S --needed --noconfirm --asdeps $missing >/dev/null
 # Downloads are kept between builds (a new pkgrel does not fetch Mesa again).
 mkdir -p "$B/sources"
 chown -R op13build: "$B/$OP13_PKG" "$B/sources"
