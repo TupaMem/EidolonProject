@@ -8,14 +8,14 @@
 # NOT TESTED ON A PHONE YET.
 pkgname=op13-turnip-kgsl
 pkgver=26.3.2
-pkgrel=7
+pkgrel=8
 pkgdesc="Mesa Turnip (Vulkan for Adreno) on Qualcomm's KGSL kernel driver, beside Arch's mesa"
 arch=(aarch64)
 url="https://www.mesa3d.org"
 license=(MIT)
 # mesa: its Zink gives OpenGL, EGL and GBM on top of this Turnip.
 depends=(expat libdrm libx11 libxcb libxrandr libxshmfence mesa vulkan-icd-loader wayland zlib zstd)
-makedepends=(bison flex glslang meson ninja python-mako python-packaging python-ply python-yaml
+makedepends=(bison flex glslang meson ninja perl python-mako python-packaging python-ply python-yaml
              vulkan-headers wayland-protocols xorgproto)
 # Bring-up: symbols kept (debugoptimized, not stripped) so a crash in the
 # driver gives a readable backtrace (2026-12-19: SIGBUS in Wayland WSI).
@@ -85,6 +85,16 @@ INC
         -e 's|\.EXT_physical_device_drm = !is_kgsl(device->instance),|.EXT_physical_device_drm = true, /* op13: KGSL too */|' \
         -e '1i #include <stdlib.h>\n#include <sys/stat.h>\n#include <sys/sysmacros.h>' "$f"
     grep -q 'op13: KGSL has no DRM node; report' "$f" && grep -q 'op13: KGSL too' "$f"
+
+    # Upstream bug in this release: the buffer-blit path of a DRM image
+    # (same GPU, but a format the compositor lists without modifiers, such
+    # as R16G16B16A16_SFLOAT) leaves alloc_shm unset and calls it
+    # (2026-12-19, gdb: alloc_shm = 0x1, image_type DRM). Only CPU images
+    # carry an alloc_shm.
+    f=src/vulkan/wsi/wsi_common.c
+    perl -0pi -e 's/   if \(info->alloc_shm\)\n      sw_host_ptr = info->alloc_shm\(image, reqs\.size\);/   if (info->image_type == WSI_IMAGE_TYPE_CPU \&\& info->alloc_shm) \/\* op13 \*\/\n      sw_host_ptr = info->alloc_shm(image, reqs.size);/' "$f"
+    grep -q 'info->image_type == WSI_IMAGE_TYPE_CPU && info->alloc_shm) /\* op13 \*/' "$f" ||
+        { echo "$f changed; the op13 alloc_shm fix does not apply" >&2; return 1; }
 }
 
 build() {

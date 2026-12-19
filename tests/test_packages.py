@@ -428,6 +428,7 @@ class TurnipKgslTests(unittest.TestCase):
         self.assertLess(t.index("prepare() {"), t.index("build() {"))
         self.assertIn("props->drmHasPrimary = true;", t)
         self.assertIn(".EXT_physical_device_drm = true, /* op13: KGSL too */", t)
+        self.assertIn("info->image_type == WSI_IMAGE_TYPE_CPU", t)
 
     def test_zink_takes_the_display_node(self):
         conf = (self.PKG.parent / "50-op13-msm-drm-zink.conf").read_text()
