@@ -590,7 +590,8 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertIn('mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"', s)
         # Android 15+ init binds /bootstrap-apex over /apex; the read-only
         # Lineage root has no such dir, so / is our tmpfs.
-        self.assertIn('mount --rbind "$N/apex" "$N/bootstrap-apex"', s)
+        self.assertIn('losetup -f --show -r', s)
+        self.assertIn("perform_apex_config", s)
         # init setns()es back into its namespace, which resets its root to
         # the namespace top: $N must be moved onto /, not only chrooted.
         self.assertRegex(s, r'cd "\$N"\n\s+mount --move \. /\n\s+exec chroot \. /system/bin/init second_stage')
@@ -602,7 +603,12 @@ class AndroidMiniTests(unittest.TestCase):
                     "vendor.qti.audio-adsprpc-service.rc"):
             self.assertIn(imp, rc)
         self.assertIn("setprop ro.cold_boot_done true", rc)
-        self.assertLess(rc.index("enter_default_mount_ns"), rc.index("perform_apex_config"))
+        # apex.rc (written at start) mounts the APEXes in init's own
+        # namespace; it is imported first so its early-init runs before
+        # any service's.
+        self.assertIn("enter_default_mount_ns", rc)
+        self.assertNotIn("perform_apex_config", rc)
+        self.assertTrue(rc.index("import /mnt/op13/apex.rc") < rc.index("import /system/etc/init/logd.rc"))
         for never in ("zygote", "surfaceflinger", "ueventd", "class_start"):
             self.assertNotIn(never, rc)
         p = (self.PKG / "PKGBUILD").read_text()

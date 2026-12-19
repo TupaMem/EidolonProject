@@ -2,6 +2,8 @@
 # op13-android-mini): the services the vendor HALs need and nothing else.
 # NOT TESTED ON A PHONE YET. LineageOS's own rc files are imported as they
 # are, so a newer LineageOS brings its own service lines along.
+# Written at start: mounts every APEX on /apex and writes the linker config.
+import /mnt/op13/apex.rc
 import /system/etc/init/logd.rc
 import /system/etc/init/servicemanager.rc
 import /vendor/etc/init/vndservicemanager.rc
@@ -16,18 +18,15 @@ on early-init
     # udev owns /dev), and init's own wait_for_coldboot_done would wait
     # for it forever.
     setprop ro.cold_boot_done true
-    # init stays in its bootstrap mount namespace, where /apex shows
-    # empty here; Android leaves it once apexd is done. All APEXes are
-    # mounted already, so go to the default namespace at once: services
-    # start there, and updatable ones are not held back.
+    # init stays in its bootstrap mount namespace until apexd is done;
+    # there is no apexd here, so go to the default namespace at once
+    # (apex.rc mounts the APEXes there): services start there, and
+    # updatable ones are not held back.
     enter_default_mount_ns
     setrlimit nice 40 40
     setrlimit nofile 32768 524288
     mkdir /linkerconfig/bootstrap 0755
     mkdir /linkerconfig/default 0755
-    # op13-android-mini mounted every APEX already; this writes the linker
-    # configuration for them.
-    perform_apex_config
     mount tmpfs tmpfs /tmp
     chmod 0771 /tmp
 
