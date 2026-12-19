@@ -250,6 +250,7 @@ class RootfsQuotingTests(unittest.TestCase):
         self.assertNotIn("'", s[a:b])
         self.assertIn("DisableSandbox", s[a:b])
         self.assertIn("XferCommand = /usr/bin/curl", s[a:b])
+        self.assertIn('s/^DownloadUser/#&/', s[a:b])
 
 
 class OnDeviceSetupTests(unittest.TestCase):
@@ -424,7 +425,7 @@ class MicroSystemTests(unittest.TestCase):
         sec = s[s.index("# 4. Pacman settings."):s.index('[ "$OFFLINE" = 0 ]')]
         with tempfile.TemporaryDirectory() as t:
             conf = Path(t) / "pacman.conf"
-            conf.write_text("[options]\nParallelDownloads = 5\n")
+            conf.write_text("[options]\nParallelDownloads = 5\nDownloadUser = alpm\n")
             bin_dir = Path(t) / "bin"
             bin_dir.mkdir()
             curl = bin_dir / "curl"
@@ -441,6 +442,10 @@ class MicroSystemTests(unittest.TestCase):
             lines = conf.read_text().splitlines()
             self.assertEqual(sum(l.startswith("XferCommand = ") for l in lines), 1)
             self.assertIn("--speed-limit 51200 --speed-time 15", conf.read_text())
+            # 2026-12-19: curl ran as alpm via DownloadUser and could not
+            # write /var/lib/pacman/sync or the cache; every sync failed.
+            self.assertFalse(any(l.startswith("DownloadUser") for l in lines))
+            self.assertIn("#DownloadUser = alpm", lines)
 
     def test_touch_spi_driver_waits_for_gpi_dma(self) -> None:
         # 2026-12-18: touch probed on spi0 before GPI DMA bound and failed

@@ -14,7 +14,10 @@
 #   4. Pacman settings: DisableSandbox in pacman.conf when the kernel has no
 #      Landlock (pacman 7 cannot download otherwise), and a curl XferCommand
 #      that drops a mirror below 50 KiB/s for 15 s (2026-12-19: de4 won the
-#      status-line probe, then held a package at 12 KB/s after 110 MB).
+#      status-line probe, then held a package at 12 KB/s after 110 MB),
+#      and DownloadUser commented out: pacman 7.1 runs a custom XferCommand
+#      as that user (alpm), which cannot write the root-owned sync and cache
+#      dirs (2026-12-19: every sync failed with Permission denied).
 #   5. pacman -Syy, then a fresh archlinuxarm-keyring; each tried a few
 #      times, since a shared phone link can stall past pacman's 10 s limit.
 # 3 and 4 run first, since they need no network.
@@ -115,9 +118,17 @@ fi
 # pacman itself only drops a mirror below 1 B/s; a mirror at 12 KB/s keeps
 # every later package stuck on it. curl gives up after 15 s below 50 KiB/s so
 # pacman moves on to the next Server in the mirrorlist.
-if command -v curl >/dev/null && ! grep -q '^XferCommand' /etc/pacman.conf; then
-    sed -i '/^\[options\]/a XferCommand = /usr/bin/curl -L -C - -f --connect-timeout 10 --speed-limit 51200 --speed-time 15 -o %o %u' /etc/pacman.conf
-    say "pacman: slow mirrors dropped (curl below 50 KiB/s for 15 s)"
+if command -v curl >/dev/null; then
+    if ! grep -q '^XferCommand' /etc/pacman.conf; then
+        sed -i '/^\[options\]/a XferCommand = /usr/bin/curl -L -C - -f --connect-timeout 10 --speed-limit 51200 --speed-time 15 -o %o %u' /etc/pacman.conf
+        say "pacman: slow mirrors dropped (curl below 50 KiB/s for 15 s)"
+    fi
+    # pacman 7.1 runs a custom XferCommand as DownloadUser (alpm in the Arch
+    # ARM tarball); that user cannot write the root-owned sync and cache dirs.
+    if grep -q '^DownloadUser' /etc/pacman.conf; then
+        sed -i 's/^DownloadUser/#&/' /etc/pacman.conf
+        say "pacman: DownloadUser off so curl can write the sync dbs and cache"
+    fi
 fi
 
 [ "$OFFLINE" = 0 ] || { say "keyring and sandbox ready (offline part)"; exit 0; }
