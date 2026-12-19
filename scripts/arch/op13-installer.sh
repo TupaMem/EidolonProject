@@ -61,6 +61,14 @@ NMDIR="${OP13_NM_DIR:-/etc/NetworkManager/system-connections}"
 # when systemd takes over (op13-installer handover)
 KEEP_DAEMONS="${OP13_KEEP_DAEMONS:-rmtfs tqftpserv pd-mapper qrtr-ns}"
 LIVE="${OP13_LIVE_RUN:-/run/op13-live}"
+# profile: packages built on the phone that the image carries
+# (op13-phone-makepkg.sh), offered as the local repository [op13]
+LOCAL_PKGS="${OP13_LOCAL_PKGS:-/usr/lib/op13/pkgs}"
+LOCAL_REPO="${OP13_LOCAL_REPO:-/var/lib/op13/repo}"
+PACMAN_CONF="${OP13_PACMAN_CONF:-/etc/pacman.conf}"
+# profile: sets that still set something up once their packages are in:
+# SET:TOOL, space separated; the installer runs "TOOL setup"
+SET_SETUP="${OP13_SET_SETUP:-desktop:op13-desktop}"
 
 RUN=/run/op13
 ST="$RUN/install.state"
@@ -220,11 +228,50 @@ join() {
     echo "connected to $ssid"
 }
 
+# A set that names one of our own packages (op13-*) is there only when the
+# image carries that package (built on the phone, see LOCAL_PKGS).
+set_available() {
+    local p
+    for p in $1; do
+        case "$p" in op13-*) ls "$LOCAL_PKGS/$p"-[0-9]*.pkg.tar.* >/dev/null 2>&1 || return 1 ;; esac
+    done
+}
+
 profiles() {
     [ -r "$PROFILES" ] || die "no package sets ($PROFILES)"
+    local id def title pk en
     # The fifth column is the English title (optional).
-    awk -F '\t' -v en="$([ "${OP13_LANG:-ru}" = en ] && echo 1)" \
-        '!/^#/ && NF >= 4 { print $1 "\t" $2 "\t" ((en && $5 != "") ? $5 : $3) }' "$PROFILES"
+    while IFS=$'\t' read -r id def title pk en; do
+        case "$id" in ''|'#'*) continue ;; esac
+        [ -n "$pk" ] && set_available "$pk" || continue
+        [ "${OP13_LANG:-ru}" = en ] && [ -n "$en" ] && title="$en"
+        printf '%s\t%s\t%s\n' "$id" "$def" "$title"
+    done < "$PROFILES"
+}
+
+# The phone-built packages as the repository [op13] (pacman -Syy reads it).
+local_repo() {
+    ls "$LOCAL_PKGS"/*.pkg.tar.* >/dev/null 2>&1 || return 0
+    command -v repo-add >/dev/null || { echo "no repo-add" >&2; return 1; }
+    rm -rf "$LOCAL_REPO"; mkdir -p "$LOCAL_REPO"
+    ln -s "$LOCAL_PKGS"/*.pkg.tar.* "$LOCAL_REPO/"
+    repo-add -q "$LOCAL_REPO/op13.db.tar.gz" "$LOCAL_REPO"/*.pkg.tar.* || return 1
+    grep -q '^\[op13\]' "$PACMAN_CONF" ||
+        printf '\n[op13]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$LOCAL_REPO" >> "$PACMAN_CONF"
+}
+
+# What the chosen sets still set up (SET_SETUP); a failure is logged and
+# reported, the install itself stays.
+set_setup() {
+    local id e cmd rc=0
+    for id in "$@"; do
+        for e in $SET_SETUP; do
+            [ "${e%%:*}" = "$id" ] || continue
+            cmd="${e#*:}"
+            "$cmd" setup >> "$LOG" 2>&1 || { echo "setup of $id failed" >> "$LOG"; rc=1; }
+        done
+    done
+    return "$rc"
 }
 
 packages_of() {
@@ -240,6 +287,7 @@ packages_for() {
         case "$id" in *[!a-z0-9-]*|"") die "bad set name: $id" ;; esac
         p="$(packages_of "$id")"
         [ -n "$p" ] || die "no package set $id"
+        set_available "$p" || die "package set $id needs a package this image does not carry"
         pkgs="$pkgs $p"
     done
     printf '%s\n' "${pkgs# }"
@@ -328,6 +376,9 @@ install_bg() {
     own=("$@")
     pkgs="$(packages_for "${ids[@]}")" || exit 1
     : > "$LOG"
+    if ! local_repo >> "$LOG" 2>&1; then
+        put error 0 "$(L 'Локальный репозиторий' 'Local repository'): $(tail -n 1 "$LOG")"; return 1
+    fi
     put running 1 "$(L 'Ключи pacman и зеркало' 'pacman keys and mirror')"
     if ! op13-pacman-init >> "$LOG" 2>&1; then
         put error 0 "$(L 'Ключи или зеркало' 'Keys or mirror'): $(tail -n 1 "$LOG")"; return 1
@@ -370,6 +421,7 @@ install_bg() {
         fi
     done
     if wait "$fb"; then
+        set_setup "${ids[@]}"
         if [ -e "$LIVE/handover.ready" ] && [ "${OP13_NO_HANDOVER:-0}" != 1 ]; then
             put done 100 "$(L 'Запускаю systemd, SSH вернётся через минуту' 'Starting systemd, SSH is back in a minute')"
             sleep 3

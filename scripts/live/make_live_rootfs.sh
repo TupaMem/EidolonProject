@@ -42,6 +42,13 @@ QCOM_TOOLS="${QCOM_TOOLS:-}"
 # which screen-run prefers to the copy in the boot image's ramdisk, so the
 # screen changes with a root rebuild and no CI run.
 OP13_UI_BIN="${OP13_UI_BIN:-}"
+# OP13_LOCAL_PKGS: optional, a folder of packages built on the phone
+# (*.pkg.tar.*; op13-phone-makepkg.sh keeps them on the PC).
+OP13_LOCAL_PKGS="${OP13_LOCAL_PKGS:-}"
+if [ -n "$OP13_LOCAL_PKGS" ]; then
+    ls "$OP13_LOCAL_PKGS"/*.pkg.tar.* >/dev/null 2>&1 || OP13_LOCAL_PKGS=""
+    [ -z "$OP13_LOCAL_PKGS" ] || OP13_LOCAL_PKGS="$(cd "$OP13_LOCAL_PKGS" && pwd)"
+fi
 if [ -n "$OP13_UI_BIN" ]; then
     [ -f "$OP13_UI_BIN" ] || die "OP13_UI_BIN not found: $OP13_UI_BIN"
     case "$(file -b "$OP13_UI_BIN")" in
@@ -127,7 +134,7 @@ OP13_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
 OP13_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
 OP13_ROOT_TRIMMED=$OP13_ROOT_TRIM"
 export RELEASE_BUILD OP13_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS
-export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS OP13_UI_BIN
+export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS OP13_UI_BIN OP13_LOCAL_PKGS
 
 fakeroot -- bash -Eeuo pipefail -c '
     root="$STAGING/root"
@@ -306,7 +313,7 @@ MARK
     install -D -m 0755 "$ARCH_SCRIPTS/op13-modem-start.sh" "$root/usr/local/bin/op13-modem-start"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-pacman-init.sh" "$root/usr/local/bin/op13-pacman-init"
     # First setup, logs and the health check, the same under both inits.
-    for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi op13-installer op13-modem-auto; do
+    for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi op13-installer op13-modem-auto op13-desktop; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
     mkdir -p "$root/var/log/op13" "$root/var/lib/op13" "$root/usr/lib/op13"
@@ -323,6 +330,16 @@ MARK
     # packages), and the marker that makes op13-firstboot wait for it.
     install -D -m 0644 "$ARCH_SCRIPTS/install.profiles" "$root/usr/lib/op13/install.profiles"
     : > "$root/usr/lib/op13/installer.on"
+    # The desktop set: touch quirk, connector and GPU heap rules, its unit
+    # (enabled only by op13-desktop setup after an install that chose it).
+    bash "$ARCH_SCRIPTS/op13-desktop.sh" files "$root"
+    # Packages built on the phone (op13-phone-makepkg.sh keeps a copy on the
+    # PC): the installer offers them as a local repository.
+    if [ -n "$OP13_LOCAL_PKGS" ]; then
+        mkdir -p "$root/usr/lib/op13/pkgs"
+        cp -- "$OP13_LOCAL_PKGS"/*.pkg.tar.* "$root/usr/lib/op13/pkgs/"
+        echo "[+] local packages: $(ls "$root/usr/lib/op13/pkgs" | tr "\n" " ")"
+    fi
     # The screen itself, when it was built on the PC (see OP13_UI_BIN).
     if [ -n "$OP13_UI_BIN" ]; then
         install -D -m 0755 "$OP13_UI_BIN" "$root/usr/lib/op13/op13-ui"

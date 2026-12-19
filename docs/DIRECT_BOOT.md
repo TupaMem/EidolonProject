@@ -213,7 +213,7 @@ The stock kernel never hands over (no devtmpfs or fhandle).
 Unknown until it runs: whether the modem minds rmtfs being gone for about
 two seconds.
 
-## GPU: Turnip on KGSL (not yet tried)
+## GPU: Turnip on KGSL
 
 Systemd took over on the phone on 2026-12-19; graphics are next. The GPU
 is Qualcomm's KGSL driver (`/dev/kgsl-3d0`), not upstream msm. Arch Linux
@@ -226,7 +226,7 @@ the phone itself, no CI:
 directory works the same way). On the phone on 2026-12-19 it found the
 Adreno 830 and `op13-vk-smoke` (clear, read back, fill) passed.
 
-One stack for every compositor (not yet tried on the phone):
+One stack for every compositor (on the phone on 2026-12-19: OpenGL 4.6 via Zink, sway with foot and es2gears, vkcube through Wayland as dma-bufs):
 
 | Layer | Piece | What it gives |
 | --- | --- | --- |
@@ -236,6 +236,31 @@ One stack for every compositor (not yet tried on the phone):
 
 `OP13_NO_DRM_NODE_LAYER=1` turns the layer off; `MESA_LOADER_DRIVER_OVERRIDE`
 still overrides the driconf file.
+
+The KGSL-only build gets no libdrm from Mesa's meson (`dep_libdrm =
+null_dep`), and without `HAVE_LIBDRM` the Vulkan WSI has no DRM image path:
+Wayland frames went out as fd -1 ("dup failed: Bad file descriptor"). The
+package turns libdrm on and stops right after `meson setup` if it is off.
+
+### Desktop set in the installer
+
+`op13-phone-makepkg.sh` keeps a copy of each package it builds on the PC
+(`~/.cache/op13/pkgs`, `OP13_PKGS`; `--fetch NAME` copies the phone's last
+build without building). `op13-live-arch.sh` puts them in the root
+(`/usr/lib/op13/pkgs`), and the installer serves them as the local
+repository `[op13]`. A set that names one of them (`op13-*`) shows only when
+the image carries it: the set **desktop** (`op13-turnip-kgsl sway swaybg
+foot ttf-dejavu seatd`). After its install `op13-desktop setup` enables
+seatd and `op13-desktop.service` (the user from the account screen, groups
+seat and video) in place of the installer's screen, so systemd starts sway
+after the handover.
+
+`op13-desktop files` (run while the root is built) adds what any compositor
+needs from the system, as profile data: a libinput quirk that drops the
+touch panel's pressure axes (min == max, so libinput dropped the whole
+panel), a udev rule that keeps `Virtual-1` and `Virtual-2` disconnected
+(while connected they broke the atomic commit), and the GPU's dma-buf heap
+for the video group. Other compositors: `COMPOSITOR=` in `/etc/op13/desktop`.
 
 ## Kernel: what one final rebuild would fix
 

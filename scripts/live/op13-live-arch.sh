@@ -256,7 +256,8 @@ RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-
     "$REPO/scripts/arch/op13-logs.sh" "$REPO/scripts/arch/op13-klog.sh" \
     "$REPO/scripts/arch/op13-doctor.sh" "$REPO/scripts/arch/op13-netd.sh" \
     "$REPO/scripts/arch/op13-wifi.sh" "$REPO/scripts/arch/op13-installer.sh" \
-    "$REPO/scripts/arch/op13-modem-auto.sh" "$REPO/scripts/arch/install.profiles" | sha256sum | cut -c1-8)"
+    "$REPO/scripts/arch/op13-modem-auto.sh" "$REPO/scripts/arch/install.profiles" \
+    "$REPO/scripts/arch/op13-desktop.sh" | sha256sum | cut -c1-8)"
 # qrtr, pd-mapper, rmtfs, tqftpserv: built by the same live-lineage run.
 QCOM_TOOLS=""; QTAG=""
 if [ -f "$LIVE/op13-qcom-tools.tar.gz" ]; then
@@ -296,12 +297,21 @@ case "${OP13_UI:-auto}" in
        UI_BIN="$(cd "$(dirname "$OP13_UI")" && pwd)/$(basename "$OP13_UI")" ;;
 esac
 [ -n "$UI_BIN" ] && UTAG="-u$(sha256sum "$UI_BIN" | cut -c1-8)"
-ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG$FWTAG$QTAG$UTAG.erofs"
+# Packages built on the phone (op13-phone-makepkg.sh copies each one here):
+# the installer offers them, for example the GPU driver of the desktop set.
+LOCAL_PKGS="${OP13_PKGS:-$HOME/.cache/op13/pkgs}"; PTAG=""
+if ls "$LOCAL_PKGS"/*.pkg.tar.* >/dev/null 2>&1; then
+    PTAG="-p$(cd "$LOCAL_PKGS" && ls -l -- *.pkg.tar.* | sha256sum | cut -c1-8)"
+    say "phone-built packages in the root: $(cd "$LOCAL_PKGS" && ls -- *.pkg.tar.* | tr '\n' ' ')"
+else
+    LOCAL_PKGS=""
+fi
+ROOT="$WORK/op13-live-root-${ARCH_SHA:0:12}-$RS_SHA-${LINEAGE_FILE%.zip}$KTAG$FWTAG$QTAG$UTAG$PTAG.erofs"
 if [ ! -f "$ROOT" ]; then
     say "building the Arch root (fakeroot, no sudo)"
     rm -f -- "$ROOT.part"
     ARCH_TARBALL="$TARBALL" ARCH_TARBALL_SHA256="$ARCH_SHA" STOCK_DIR="$STOCK" MODULES_DIR="$MODS" FIRMWARE_DIR="$FW" \
-        QCOM_TOOLS="$QCOM_TOOLS" OP13_UI_BIN="$UI_BIN" SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
+        QCOM_TOOLS="$QCOM_TOOLS" OP13_UI_BIN="$UI_BIN" OP13_LOCAL_PKGS="$LOCAL_PKGS" SSH_PUBKEY="$SSH_PUBKEY" OUT="$ROOT.part" bash "$REPO/scripts/live/make_live_rootfs.sh"
     mv -- "$ROOT.part" "$ROOT"
 fi
 ROOT_SHA="$(sha256sum "$ROOT" | cut -d' ' -f1)"

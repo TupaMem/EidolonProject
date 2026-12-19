@@ -450,7 +450,7 @@ class InstallerImageTests(unittest.TestCase):
         self.assertIn('case "${OP13_UI:-auto}" in', a)
         self.assertIn('CROSS_COMPILE=aarch64-linux-gnu- bash "$UI_SRC/build.sh"', a)
         self.assertIn('OP13_UI_BIN="$UI_BIN"', a)
-        self.assertIn("$QTAG$UTAG.erofs", a)
+        self.assertIn("$QTAG$UTAG$PTAG.erofs", a)
 
     def test_stage2_runs_the_screen(self) -> None:
         s = (ROOT / "ci/live/stage2/init").read_text()
@@ -528,3 +528,61 @@ class UiBuildTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DesktopSetTests(unittest.TestCase):
+    """The desktop set: shown only with the phone-built GPU driver, its system files."""
+    DESKTOP = ROOT / "scripts/arch/op13-desktop.sh"
+
+    def test_desktop_set_needs_the_local_package(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            env = {"OP13_LOCAL_PKGS": d}
+            self.assertNotIn("desktop", lib("profiles", env).stdout)
+            r = lib("packages_for desktop", env)
+            self.assertNotEqual(r.returncode, 0)
+            (Path(d) / "op13-turnip-kgsl-26.3.2-9-aarch64.pkg.tar.zst").write_bytes(b"")
+            self.assertIn("desktop\t0\tDesktop: sway, GPU driver",
+                          lib("profiles", dict(env, OP13_LANG="en")).stdout)
+            r = lib("packages_for desktop", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("op13-turnip-kgsl", r.stdout)
+            self.assertIn("seatd", r.stdout)
+
+    def test_set_setup_runs_the_sets_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "bin").mkdir()
+            (p / "bin/op13-desktop").write_text('#!/bin/sh\necho "desktop $*" >> "$T"\n')
+            (p / "bin/op13-desktop").chmod(0o755)
+            env = {"PATH": f"{p / 'bin'}:{os.environ['PATH']}", "T": str(p / "t")}
+            r = lib(f'LOG="{p}/log"; set_setup base desktop', env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((p / "t").read_text(), "desktop setup\n")
+
+    def test_files(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["bash", str(self.DESKTOP), "files", d], check=True, capture_output=True)
+            q = (Path(d) / "usr/share/libinput/90-op13.quirks").read_text()
+            self.assertIn("MatchName=touchpanel", q)
+            self.assertIn("AttrEventCode=-ABS_PRESSURE;-ABS_MT_PRESSURE;", q)
+            r = (Path(d) / "usr/lib/udev/rules.d/71-op13-desktop.rules").read_text()
+            self.assertIn('KERNEL=="card*-Virtual-1", ATTR{status}="off"', r)
+            self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"', r)
+            u = (Path(d) / "etc/systemd/system/op13-desktop.service").read_text()
+            self.assertIn("Conflicts=op13-screen.service", u)
+            self.assertIn("PAMName=login", u)
+            self.assertIn("exec foot", (Path(d) / "usr/share/op13/sway.conf").read_text())
+        src = self.DESKTOP.read_text()
+        self.assertEqual(src.count("# profile:"), 4)
+        self.assertTrue(os.access(self.DESKTOP, os.X_OK))
+
+    def test_root_and_host_carry_it(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        self.assertIn('bash "$ARCH_SCRIPTS/op13-desktop.sh" files "$root"', s)
+        self.assertIn('"$root/usr/lib/op13/pkgs/"', s)
+        a = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
+        self.assertIn('"$REPO/scripts/arch/op13-desktop.sh"', a)
+        self.assertIn('OP13_LOCAL_PKGS="$LOCAL_PKGS"', a)
+        m = (ROOT / "scripts/live/op13-phone-makepkg.sh").read_text()
+        self.assertIn("--fetch", m)
+        self.assertIn("$HOME/.cache/op13/pkgs", m)
