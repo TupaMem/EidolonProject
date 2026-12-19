@@ -1,0 +1,3 @@
+# The KGSL GPU node for users in the video group (as /dev/dri for upstream
+# GPUs), so Vulkan works without root. Generic for Qualcomm's KGSL driver.
+KERNEL=="kgsl-3d0", GROUP="video", MODE="0660"

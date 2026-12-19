@@ -404,7 +404,12 @@ class TurnipKgslTests(unittest.TestCase):
         self.assertIn("_prefix=/opt/op13-turnip-kgsl", t)
         self.assertIn('--prefix="$_prefix"', t)
         self.assertIn('"$pkgdir/usr/share/vulkan/icd.d/op13_turnip_kgsl.${CARCH}.json"', t)
-        self.assertRegex(t, r"sha256sums=\('[0-9a-f]{64}'\)")
+        self.assertRegex(t, r"sha256sums=\('[0-9a-f]{64}'")
+        import hashlib, re
+        sums = re.findall(r"'([0-9a-f]{64})'", t[t.index("sha256sums="):])
+        for f, h in zip(("op13-vk-smoke.c", "70-op13-kgsl.rules"), sums[1:]):
+            self.assertEqual(hashlib.sha256((self.PKG.parent / f).read_bytes()).hexdigest(), h, f)
+        self.assertIn("install=op13-turnip-kgsl.install", t)
         self.assertNotIn("SKIP", t)
 
     def test_pkgbuild_sources_in_bash(self):
@@ -415,7 +420,7 @@ class TurnipKgslTests(unittest.TestCase):
 
     def test_phone_makepkg_never_builds_as_root(self):
         s = (ROOT / "scripts/live/op13-phone-makepkg.sh").read_text()
-        self.assertIn("runuser -u op13build -- makepkg", s)
+        self.assertIn("runuser -u op13build -- env SRCDEST=\"$B/sources\" makepkg", s)
         self.assertNotIn("makepkg -s", s)
         r = subprocess.run(["bash", "-n", str(ROOT / "scripts/live/op13-phone-makepkg.sh")],
                            capture_output=True, text=True)

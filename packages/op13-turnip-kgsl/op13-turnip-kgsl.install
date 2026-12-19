@@ -1,0 +1,5 @@
+# The GPU node exists before the package: apply the udev rule to it now.
+post_install() {
+    udevadm trigger --action=change --sysname-match=kgsl-3d0 2>/dev/null || true
+}
+post_upgrade() { post_install; }

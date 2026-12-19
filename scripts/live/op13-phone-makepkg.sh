@@ -27,9 +27,11 @@ deps="$(cd "$B/$OP13_PKG" && bash -c 'source ./PKGBUILD; echo "${depends[*]} ${m
 say "dependencies: $deps"
 # shellcheck disable=SC2086
 pacman -S --needed --noconfirm --asdeps $deps >/dev/null
-chown -R op13build: "$B/$OP13_PKG"
+# Downloads are kept between builds (a new pkgrel does not fetch Mesa again).
+mkdir -p "$B/sources"
+chown -R op13build: "$B/$OP13_PKG" "$B/sources"
 say "makepkg (this takes a while)"
-if ! (cd "$B/$OP13_PKG" && runuser -u op13build -- makepkg -f --noconfirm --nodeps > "$B/$OP13_PKG.log" 2>&1); then
+if ! (cd "$B/$OP13_PKG" && runuser -u op13build -- env SRCDEST="$B/sources" makepkg -f --noconfirm --nodeps > "$B/$OP13_PKG.log" 2>&1); then
     tail -n 30 "$B/$OP13_PKG.log" >&2
     say "makepkg failed; whole log: $B/$OP13_PKG.log"
     exit 1
