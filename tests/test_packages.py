@@ -601,6 +601,7 @@ class AndroidMiniTests(unittest.TestCase):
         for imp in ("servicemanager.rc", "audiohalservice_qti.rc", "audioserver.rc",
                     "vendor.qti.audio-adsprpc-service.rc"):
             self.assertIn(imp, rc)
+        self.assertIn("setprop ro.cold_boot_done true", rc)
         for never in ("zygote", "surfaceflinger", "ueventd", "class_start"):
             self.assertNotIn(never, rc)
         p = (self.PKG / "PKGBUILD").read_text()

@@ -12,6 +12,10 @@ import /vendor/etc/init/audiohalservice_qti.rc
 import /system/etc/init/audioserver.rc
 
 on early-init
+    # ueventd sets this once it has walked /sys; we run no ueventd (Arch's
+    # udev owns /dev), and init's own wait_for_coldboot_done would wait
+    # for it forever.
+    setprop ro.cold_boot_done true
     setrlimit nice 40 40
     setrlimit nofile 32768 524288
     mkdir /linkerconfig/bootstrap 0755
