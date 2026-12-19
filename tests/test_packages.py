@@ -587,7 +587,11 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertNotIn("selinux_setup", s)
         self.assertIn("unshare -m -p -f", s)
         self.assertIn('androidboot.init_rc = \\"/mnt/op13/init.rc\\"'.replace('\\"', '"'), s)
-        self.assertIn('mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"', s)
+        # Real selinuxfs (servicemanager needs it), but no policy can be
+        # loaded from the container.
+        self.assertIn('mount -t selinuxfs selinuxfs "$N/sys/fs/selinux"', s)
+        self.assertIn("for f in load enforce disable checkreqprot", s)
+        self.assertIn('mount -o remount,bind,ro "$N/sys/fs/selinux/$f"', s)
         # Android 15+ init binds /bootstrap-apex over /apex; the read-only
         # Lineage root has no such dir, so / is our tmpfs.
         self.assertIn('losetup -f --show -r', s)

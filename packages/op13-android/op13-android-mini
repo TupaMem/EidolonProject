@@ -13,8 +13,9 @@
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
 # phone's partitions from fstab and loads an SELinux policy into the shared
-# kernel. Second-stage init does neither; with no selinuxfs in the container
-# libselinux reports SELinux off, so property and service checks pass.
+# kernel. Second-stage init does neither. The container sees selinuxfs, but
+# no policy is ever loaded, so the kernel allows every check; the files
+# that could load one are read-only there.
 # In its own PID namespace a "reboot" from Android only ends the container.
 #
 # / is a tmpfs with the Lineage root's dirs bound in (read-only as mounted).
@@ -95,10 +96,9 @@ apex_rc() {  # loop devices for the APEXes, and the rc that mounts them
 }
 
 rc_files() {  # our init.rc, each imported rc copied in with a seclabel
-    # With no selinuxfs init cannot work out a service's SELinux context
-    # (libselinux fails with ENOENT, which init does not even log), so no
-    # service started. A seclabel skips that; with no policy loaded the
-    # kernel takes any label.
+    # With no policy init cannot work out a service's SELinux context (it
+    # failed with ENOENT, which init does not even log), so no service
+    # started. A seclabel skips that; with no policy the kernel takes any.
     rm -rf "$W/rc"; mkdir -p "$W/rc"
     while IFS= read -r line; do
         case "$line" in
@@ -166,7 +166,16 @@ start() {
         mount -t proc proc "$N/proc"
         mount --bind "$W/bootconfig" "$N/proc/bootconfig"
         mount --rbind /sys "$N/sys"
-        [ -d "$N/sys/fs/selinux" ] && mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"
+        # servicemanager needs a real selinuxfs (selinux_status_open). No
+        # policy is loaded, so the kernel allows everything; the files that
+        # would load a policy or switch enforcing are bound read-only, so
+        # nothing here can change SELinux for Arch.
+        mount -t selinuxfs selinuxfs "$N/sys/fs/selinux"
+        for f in load enforce disable checkreqprot; do
+            [ -e "$N/sys/fs/selinux/$f" ] || continue
+            mount --bind "$N/sys/fs/selinux/$f" "$N/sys/fs/selinux/$f"
+            mount -o remount,bind,ro "$N/sys/fs/selinux/$f"
+        done
         mount -t tmpfs -o mode=0755 linkerconfig "$N/linkerconfig"
         mount -t tmpfs -o mode=0771 data "$N/data"
         mount -t tmpfs -o mode=0755 mnt "$N/mnt"
