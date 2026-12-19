@@ -598,6 +598,10 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn('pacman -U --noconfirm "$pkg"', src)
         self.assertIn('bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE"', src)
         self.assertIn("gpu_setup\n        hyprphone_setup", src)
+        # printf treats a format starting with -- as an option; setup failed
+        # on the phone after installing the GPU driver and hyprphone.
+        self.assertNotIn("printf '--", src)
+        self.assertIn("printf '%s\\n' '-- Your ~/.config/hypr/hyprland.lua replaces this file.'", src)
         subprocess.run(["bash", "-n", str(self.DESKTOP)], check=True)
         self.assertTrue(os.access(self.DESKTOP, os.X_OK))
 

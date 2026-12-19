@@ -215,7 +215,7 @@ setup() {
     if [ "$comp" = hyprland ] && [ -f /usr/share/hypr/hyprland.lua ]; then
         { cat /usr/share/hypr/hyprland.lua
           printf '\n-- op13-desktop: the phone panel, a terminal at start.\n'
-          printf '-- Your ~/.config/hypr/hyprland.lua replaces this file.\n'
+          printf '%s\n' '-- Your ~/.config/hypr/hyprland.lua replaces this file.'
           printf 'hl.monitor({ output = "%s", mode = "preferred", position = "auto", scale = "%s" })\n' "$PANEL" "$PANEL_SCALE"
           printf 'hl.on("hyprland.start", function () hl.exec_cmd("foot") end)\n'
         } > /usr/share/op13/hyprland.lua
