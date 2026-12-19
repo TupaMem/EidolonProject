@@ -1,0 +1,41 @@
+name: Android tools (NDK)
+
+# Small Android binaries for the container (op13-android-mini), built with
+# the runner's preinstalled NDK. Runs only when their sources change, or by
+# hand; fetch with scripts/host/op13-build-aaudio-sink.sh --from-ci.
+on:
+  push:
+    paths:
+      - packages/op13-android/aaudio-sink/**
+      - .github/workflows/android-tools.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  aaudio-sink:
+    name: op13-aaudio-sink
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Build
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $ndk"
+          cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
+          mkdir -p out
+          "$cc" -O2 -Wall -Wextra -o out/op13-aaudio-sink \
+              packages/op13-android/aaudio-sink/op13-aaudio-sink.c -laaudio -lm
+          file out/op13-aaudio-sink
+          sha256sum out/op13-aaudio-sink | tee out/op13-aaudio-sink.sha256
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: op13-aaudio-sink
+          path: out/
+          retention-days: 14
