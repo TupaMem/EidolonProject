@@ -571,3 +571,31 @@ class DebugAccessTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("carries no SSH key", r.stdout)
         self.assertFalse((self.t / "root/.ssh/authorized_keys").exists())
+
+
+class AndroidMiniTests(unittest.TestCase):
+    """The small Android (init second stage with our init.rc), statically."""
+    PKG = ROOT / "packages/op13-android"
+
+    def test_script(self):
+        s = (self.PKG / "op13-android-mini").read_text()
+        subprocess.run(["sh", "-n", str(self.PKG / "op13-android-mini")], check=True)
+        self.assertTrue(os.access(self.PKG / "op13-android-mini", os.X_OK))
+        # Second stage only: first stage would mount the phone's partitions
+        # and load an SELinux policy into the shared kernel.
+        self.assertIn("/system/bin/init second_stage", s)
+        self.assertNotIn("selinux_setup", s)
+        self.assertIn("unshare -m -p -f", s)
+        self.assertIn('androidboot.init_rc = \\"/mnt/op13/init.rc\\"'.replace('\\"', '"'), s)
+        self.assertIn('mount -t tmpfs -o ro noselinux "$R/sys/fs/selinux"', s)
+        self.assertNotRegex(s, r"mkfs|\bdd\b|-o rw")
+
+    def test_init_rc(self):
+        rc = (self.PKG / "init.op13.rc").read_text()
+        for imp in ("servicemanager.rc", "audiohalservice_qti.rc", "audioserver.rc",
+                    "vendor.qti.audio-adsprpc-service.rc"):
+            self.assertIn(imp, rc)
+        for never in ("zygote", "surfaceflinger", "ueventd", "class_start"):
+            self.assertNotIn(never, rc)
+        p = (self.PKG / "PKGBUILD").read_text()
+        self.assertIn('install -Dm644 init.op13.rc "$pkgdir/usr/lib/op13/android/init.op13.rc"', p)

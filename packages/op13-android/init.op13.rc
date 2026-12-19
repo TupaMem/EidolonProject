@@ -1,0 +1,47 @@
+# The only init script the small Android reads (androidboot.init_rc set by
+# op13-android-mini): the services the vendor HALs need and nothing else.
+# NOT TESTED ON A PHONE YET. LineageOS's own rc files are imported as they
+# are, so a newer LineageOS brings its own service lines along.
+import /system/etc/init/logd.rc
+import /system/etc/init/servicemanager.rc
+import /vendor/etc/init/vndservicemanager.rc
+# Sound: the ADSP audio PD listener (starts itself at early-init), the
+# audio HAL and audioserver.
+import /vendor/etc/init/vendor.qti.audio-adsprpc-service.rc
+import /vendor/etc/init/audiohalservice_qti.rc
+import /system/etc/init/audioserver.rc
+
+on early-init
+    setrlimit nice 40 40
+    setrlimit nofile 32768 524288
+    mkdir /linkerconfig/bootstrap 0755
+    mkdir /linkerconfig/default 0755
+    # op13-android-mini mounted every APEX already; this writes the linker
+    # configuration for them.
+    perform_apex_config
+    mount tmpfs tmpfs /tmp
+    chmod 0771 /tmp
+
+on init
+    mkdir /data/misc 01771 system misc
+    mkdir /data/misc/audioserver 0700 audioserver audioserver
+    mkdir /data/misc/media 0700 media media
+    mkdir /data/vendor 0771 root root
+    mkdir /data/vendor/audio 0770 audio audio
+    mkdir /data/vendor/audio_dsp 0770 media media
+    mkdir /data/vendor/audio/acdbdata 0770 media audio
+    mkdir /data/vendor/audio/acdbdata/delta 0770 media audio
+    mkdir /data/vendor/audio/audio_feature_stats 0770 audio audio
+    mkdir /data/vendor/audio/memlog 0770 audio audio
+    start logd
+    start servicemanager
+    start vndservicemanager
+
+on late-init
+    trigger post-fs-data
+    trigger boot
+
+on boot
+    chown media audio /sys/kernel/snd_card/card_state
+    start vendor.audio-hal-aidl
+    start audioserver

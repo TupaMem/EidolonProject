@@ -1,0 +1,138 @@
+#!/bin/sh
+# A small Android next to Arch: LineageOS's own init, but reading only our
+# init.rc (androidboot.init_rc), so it starts the services the vendor HALs
+# need and nothing else: no zygote, no SurfaceFlinger, no ueventd.
+# NOT TESTED ON A PHONE YET (2026-12-19). The first user is sound: the ADSP
+# audio PD listener, the audio HAL and audioserver.
+#
+#   op13-android-mini start   after op13-android-mounts start: APEXes, /dev,
+#                             /proc and /data for the container, then init in
+#                             its own mount and PID namespaces (background)
+#   op13-android-mini stop    stop that init (and so every service under it)
+#   op13-android-mini status  whether it runs, and its services
+#
+# Why not first-stage init or LXC's default: first-stage init mounts the
+# phone's partitions from fstab and loads an SELinux policy into the shared
+# kernel. Second-stage init does neither; with no selinuxfs in the container
+# libselinux reports SELinux off, so property and service checks pass.
+# In its own PID namespace a "reboot" from Android only ends the container.
+#
+# Shared with Arch: /dev (the host's, plus binderfs and two tmpfs dirs),
+# /sys. Private: /proc (with a bootconfig that adds androidboot.init_rc),
+# /apex (loop mounts of the system's APEX payloads, read-only, in RAM),
+# /linkerconfig, /data (tmpfs: nothing Android writes is kept), /mnt.
+set -eu
+
+BASE="${OP13_ANDROID_BASE:-/run/op13/android}"
+R="$BASE/rootfs"
+W="$BASE/mini"
+RC="${OP13_ANDROID_RC:-/usr/lib/op13/android/init.op13.rc}"
+LOG=/var/log/op13/android-mini.log
+# profile: device nodes the vendor HALs open as Android users (audio,
+# media, audioserver); Arch's udev gives them root or Arch groups, whose ids
+# mean nothing to Android. Opened up only while the container runs.
+OPEN_NODES="/dev/snd/* /dev/fastrpc-* /dev/dma_heap/* /dev/aud_pasthru_adsp /dev/apr_apps2 /dev/msm_audio_*"
+
+die() { echo "op13-android-mini: $*" >&2; exit 1; }
+say() { echo "op13-android-mini: $*"; }
+
+running() { [ -s "$W/pid" ] && kill -0 "$(cat "$W/pid")" 2>/dev/null; }
+
+apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE
+    mkdir -p "$W/apex"
+    for f in "$R"/system/apex/*.apex "$R"/system/apex/*.capex "$R"/vendor/apex/*.apex "$R"/vendor/apex/*.capex; do
+        [ -f "$f" ] || continue
+        n="${f##*/}"; n="${n%.*}"
+        img="$W/apex/$n.img"
+        if [ ! -s "$img" ]; then
+            case "$f" in
+                *.capex) bsdtar -xOf "$f" original_apex | bsdtar -xOf - apex_payload.img > "$img.part" ;;
+                *) bsdtar -xOf "$f" apex_payload.img > "$img.part" ;;
+            esac || { rm -f "$img.part"; echo "skip $n" >&2; continue; }
+            mv "$img.part" "$img"
+        fi
+        case "$f" in "$R"/vendor/*) p=VENDOR ;; *) p=SYSTEM ;; esac
+        printf '%s\t%s\t%s\t%s\n' "$n" "$img" "${f#"$R"}" "$p"
+    done
+}
+
+start() {
+    running && die "already running (pid $(cat "$W/pid"))"
+    [ -d "$R/system/bin" ] || die "no Android root at $R (op13-android-mounts start first)"
+    [ -f "$RC" ] || die "no $RC"
+    mkdir -p "$W" /var/log/op13
+    say "extracting APEX payloads to RAM (once per boot)"
+    apexes > "$W/apex.list"
+    # The service's own copy of the bootconfig, with our init.rc.
+    { cat /proc/bootconfig 2>/dev/null; echo 'androidboot.init_rc = "/mnt/op13/init.rc"'; } > "$W/bootconfig"
+    for n in $OPEN_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
+    mkdir -p /dev/socket /dev/__properties__ /dev/binderfs
+    # Everything below happens in the new mount namespace only.
+    setsid unshare -m -p -f --propagation private sh -c '
+        set -eu
+        R="$1"; W="$2"; RC="$3"
+        mount --rbind /dev "$R/dev"
+        mount -t tmpfs -o mode=0755 socket "$R/dev/socket"
+        mount -t tmpfs -o mode=0755 props "$R/dev/__properties__"
+        if [ ! -e /dev/binder ]; then
+            mount -t binder binder "$R/dev/binderfs"
+            for b in binder hwbinder vndbinder; do ln -sf "binderfs/$b" "$R/dev/$b"; done
+        fi
+        mount -t proc proc "$R/proc"
+        mount --bind "$W/bootconfig" "$R/proc/bootconfig"
+        mount --rbind /sys "$R/sys"
+        [ -d "$R/sys/fs/selinux" ] && mount -t tmpfs -o ro noselinux "$R/sys/fs/selinux"
+        mount -t tmpfs -o mode=0755 apex "$R/apex"
+        {
+            echo "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+            echo "<apex-info-list>"
+            tab="$(printf "\t")"
+            while IFS="$tab" read -r n img path part; do
+                mkdir -p "$R/apex/$n"
+                mount -o ro,loop "$img" "$R/apex/$n"
+                echo " <apex-info moduleName=\"$n\" modulePath=\"$path\" preinstalledModulePath=\"$path\" versionCode=\"0\" versionName=\"\" isFactory=\"true\" isActive=\"true\" lastUpdateMillis=\"0\" provideSharedApexLibs=\"false\" partition=\"$part\" />"
+            done < "$W/apex.list"
+            echo "</apex-info-list>"
+        } > "$W/apex-info-list.xml"
+        cp "$W/apex-info-list.xml" "$R/apex/apex-info-list.xml"
+        mount -t tmpfs -o mode=0755 linkerconfig "$R/linkerconfig"
+        mount -t tmpfs -o mode=0771 data "$R/data"
+        mount -t tmpfs -o mode=0755 mnt "$R/mnt"
+        mkdir -p "$R/mnt/op13"
+        cp "$RC" "$R/mnt/op13/init.rc"
+        exec chroot "$R" /system/bin/init second_stage
+    ' op13-android-mini "$R" "$W" "$RC" >> "$LOG" 2>&1 < /dev/null &
+    echo $! > "$W/pid"
+    sleep 2
+    running || die "init stopped at once, see $LOG"
+    say "running (pid $(cat "$W/pid")); log: $LOG, Android's own messages: dmesg"
+}
+
+stop() {
+    if running; then
+        p="$(cat "$W/pid")"
+        # The namespace's init is the child of unshare; killing it ends
+        # every process in the namespace, and its mounts go with it.
+        pkill -KILL -P "$p" 2>/dev/null || true
+        sleep 1
+        kill "$p" 2>/dev/null || true
+    fi
+    rm -f "$W/pid"
+    say "stopped"
+}
+
+status() {
+    if running; then
+        say "running (pid $(cat "$W/pid"))"
+        ps -o pid,user,args --ppid "$(pgrep -P "$(cat "$W/pid")" | head -n 1)" 2>/dev/null || true
+    else
+        say "not running"
+    fi
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    status) status ;;
+    *) die "usage: op13-android-mini start|stop|status" ;;
+esac
