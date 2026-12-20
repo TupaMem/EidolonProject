@@ -6,9 +6,9 @@ same script the PC uses (`scripts/live/eidolon-live-arch.sh`, with
 Actions. Nothing touches a phone; only reports and console logs are kept
 (artifact `image-check-<kernel>-<run>`), never an image.
 
-It runs on a push that changes stage 2, `scripts/arch`, `scripts/live` or
-`scripts/ci`, and by hand (Actions → Image check → Run workflow: a
-live-lineage run id, and which kernel).
+It runs only by hand: Actions → Image check → Run workflow, with a
+live-lineage run id (empty: the newest) and which kernel. A full run takes
+about 25 minutes.
 
 ## What is checked
 

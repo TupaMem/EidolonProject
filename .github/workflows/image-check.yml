@@ -9,7 +9,9 @@ name: Image check (static + QEMU, no phone)
 #     kernel (scripts/ci/qemu_boot.py) up to sshd (busybox init) or
 #     multi-user.target (systemd), and keeps the console log.
 # Nothing is written to a phone; no image is uploaded, only reports and logs.
-# docs/IMAGE_CHECK.md says what this covers and what only the phone can show.
+# Runs only by hand (Actions -> Image check -> Run workflow), to spare the
+# Actions minutes. docs/IMAGE_CHECK.md says what this covers and what only
+# the phone can show.
 
 on:
   workflow_dispatch:
@@ -24,14 +26,6 @@ on:
         default: "both"
         type: choice
         options: [both, rebuilt, lineage]
-  push:
-    branches: [ci-image-check, installer-ui, main]
-    paths:
-      - ci/live/stage2/**
-      - scripts/arch/**
-      - scripts/live/**
-      - scripts/ci/**
-      - .github/workflows/image-check.yml
 
 permissions:
   contents: read
@@ -39,7 +33,7 @@ permissions:
 
 concurrency:
   group: image-check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   lint:
