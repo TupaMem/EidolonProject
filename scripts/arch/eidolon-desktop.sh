@@ -306,6 +306,10 @@ session() {
     # A start that lasts a minute counts as working: the tries start over.
     ( sleep 60; kill -0 "$$" 2>/dev/null && echo 0 > "$tries" ) &
     backlight
+    # udevadm trigger does nothing in this chroot ("Running in chroot"); a kernel add
+    # event makes udevd tag the touch panel, or Hyprland skips it as unconfigured.
+    for u in /sys/class/input/event*/uevent; do echo add > "$u" 2>/dev/null || true; done
+    sleep 1
     if [ -z "$user" ] || [ "$user" = root ] || ! id "$user" >/dev/null 2>&1; then
         HOME=/root exec "$0" run
     fi
