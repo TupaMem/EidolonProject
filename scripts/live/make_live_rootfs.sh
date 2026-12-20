@@ -120,7 +120,7 @@ MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
 MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 OP13_SETUP="$ARCH_SCRIPTS/op13-setup.sh"
-for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh op13-pacman-init.sh \
+for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh op13-xfer.sh op13-pacman-init.sh \
          op13-firstboot.sh op13-logs.sh op13-klog.sh op13-doctor.sh op13-netd.sh op13-wifi.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
@@ -300,9 +300,10 @@ MARK
     # (No single quotes in this block: it runs inside fakeroot bash -c.)
     grep -q "^DisableSandbox" "$root/etc/pacman.conf" 2>/dev/null ||
         sed -i "/^\\[options\\]/a DisableSandbox" "$root/etc/pacman.conf"
-    # Drop a mirror that slows to a crawl so pacman tries the next one.
+    # op13-xfer drops a slow mirror and demotes it after repeated curl 28
+    # stalls so pacman moves to the next mirror at once.
     grep -q "^XferCommand" "$root/etc/pacman.conf" 2>/dev/null ||
-        sed -i "/^\\[options\\]/a XferCommand = /usr/bin/curl -L -C - -f --connect-timeout 10 --speed-limit 51200 --speed-time 15 -o %o %u" "$root/etc/pacman.conf"
+        sed -i "/^\\[options\\]/a XferCommand = /usr/local/bin/op13-xfer %o %u" "$root/etc/pacman.conf"
     # pacman 7.1 runs XferCommand as DownloadUser (alpm), which cannot write
     # the root-owned sync and cache dirs; run curl as root.
     sed -i "s/^DownloadUser/#&/" "$root/etc/pacman.conf"
@@ -311,6 +312,7 @@ MARK
     # DSPs early at boot (stage 2 starts it), and the modem only by hand.
     install -D -m 0755 "$ARCH_SCRIPTS/op13-coproc.sh" "$root/usr/local/bin/op13-coproc"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-modem-start.sh" "$root/usr/local/bin/op13-modem-start"
+    install -D -m 0755 "$ARCH_SCRIPTS/op13-xfer.sh" "$root/usr/local/bin/op13-xfer"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-pacman-init.sh" "$root/usr/local/bin/op13-pacman-init"
     # First setup, logs and the health check, the same under both inits.
     for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi op13-installer op13-modem-auto op13-desktop; do

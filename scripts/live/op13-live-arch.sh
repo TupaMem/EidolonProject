@@ -252,7 +252,8 @@ esac
 # The root is built again when make_live_rootfs.sh changes (its hash is in the name).
 RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-setup.sh" \
     "$REPO/scripts/arch/op13-coproc.sh" "$REPO/scripts/arch/op13-modem-start.sh" \
-    "$REPO/scripts/arch/op13-pacman-init.sh" "$REPO/scripts/arch/op13-firstboot.sh" \
+    "$REPO/scripts/arch/op13-xfer.sh" "$REPO/scripts/arch/op13-pacman-init.sh" \
+    "$REPO/scripts/arch/op13-firstboot.sh" \
     "$REPO/scripts/arch/op13-logs.sh" "$REPO/scripts/arch/op13-klog.sh" \
     "$REPO/scripts/arch/op13-doctor.sh" "$REPO/scripts/arch/op13-netd.sh" \
     "$REPO/scripts/arch/op13-wifi.sh" "$REPO/scripts/arch/op13-installer.sh" \

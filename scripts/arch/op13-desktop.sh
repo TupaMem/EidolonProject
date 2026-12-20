@@ -95,6 +95,18 @@ gpu_ref() {
     printf '%s\n' "$b"
 }
 
+# The live boot masks udev's coldplug and rejects late SMMU binds, so rules
+# that arrive or change after boot run only when triggered. udevadm trigger
+# needs a sysfs match, not a /dev path (2026-12-20: /dev/kgsl-3d0 stayed
+# root-only, Zink failed with VK_ERROR_INITIALIZATION_FAILED).
+udev_refresh() {
+    command -v udevadm >/dev/null || return 0
+    udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --action=change --sysname-match=kgsl-3d0 2>/dev/null || true
+    udevadm trigger --action=change --subsystem-match=dma_heap 2>/dev/null || true
+    udevadm trigger --action=change --subsystem-match=backlight 2>/dev/null || true
+}
+
 # op13-turnip-kgsl on the phone, from this repository's package sources on
 # GitHub (the root's branch), makepkg as the unprivileged op13build user.
 gpu_setup() {
@@ -138,12 +150,7 @@ gpu_setup() {
     [ -n "$pkg" ] || die "no built op13-turnip-kgsl package"
     pacman -U --noconfirm "$pkg" >/dev/null || die "cannot install $(basename "$pkg")"
     pacman -Q op13-turnip-kgsl >/dev/null || die "op13-turnip-kgsl is not installed"
-    # The udev rule arrives after boot, so the node made at boot is still
-    # root-only and Zink fails with VK_ERROR_INITIALIZATION_FAILED.
-    if command -v udevadm >/dev/null; then
-        udevadm control --reload-rules 2>/dev/null || true
-        udevadm trigger --action=change /dev/kgsl-3d0 2>/dev/null || true
-    fi
+    udev_refresh
     echo "GPU driver installed: $(basename "$pkg")"
 }
 
@@ -269,12 +276,9 @@ ENV
         install -m 0644 /usr/share/op13/sway.conf "$home/.config/sway/config"
         if [ -n "$uid" ]; then chown "$user:$gid" "$home/.config/sway/config"; fi
     fi
-    # Our udev rule runs only when triggered under the live boot's masked
-    # coldplug; trigger the backlight now so the user can wake it.
-    if command -v udevadm >/dev/null; then
-        udevadm control --reload-rules 2>/dev/null || true
-        udevadm trigger --action=change --subsystem-match=backlight 2>/dev/null || true
-    fi
+    # Apply the GPU, dma-buf heap and backlight rules at once (the live boot
+    # masks coldplug); the user session can start right after setup.
+    udev_refresh
     printf 'COMPOSITOR=%s\n' "$comp" > "$CONF"
     # Hyprland 0.57 reads Lua: its own example, then the phone's panel and
     # a terminal at start (tried on the phone on 2026-12-19).

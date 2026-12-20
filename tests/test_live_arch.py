@@ -249,8 +249,123 @@ class RootfsQuotingTests(unittest.TestCase):
         b = s.index("\n'", a)
         self.assertNotIn("'", s[a:b])
         self.assertIn("DisableSandbox", s[a:b])
-        self.assertIn("XferCommand = /usr/bin/curl", s[a:b])
+        self.assertIn("XferCommand = /usr/local/bin/op13-xfer %o %u", s[a:b])
         self.assertIn('s/^DownloadUser/#&/', s[a:b])
+
+
+class XferWrapperTests(unittest.TestCase):
+    """op13-xfer: slow-mirror failover and runtime demotion after curl 28."""
+
+    XFER = ROOT / "scripts/arch/op13-xfer.sh"
+    FAKE_CURL = '''#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+from urllib.parse import urlsplit
+args = sys.argv[1:]
+out = args[args.index("-o") + 1]
+url = args[args.index("-o") + 2]
+host = (urlsplit(url).hostname or "").split(".")[0]
+with Path(os.environ["FAKE_LOG"]).open("a") as f:
+    f.write(f"{host} {url} {out} {' '.join(args)}\\n")
+counts = Path(os.environ["FAKE_COUNTS"])
+counts.mkdir(exist_ok=True)
+cf = counts / host
+n = int(cf.read_text()) + 1 if cf.exists() else 1
+cf.write_text(str(n))
+plan = dict(item.split("=", 1) for item in os.environ.get("FAKE_PLAN", "").split(";") if item)
+codes = [int(x) for x in plan.get(host, "0").split(",") if x]
+code = codes[min(n - 1, len(codes) - 1)]
+if code == 0:
+    Path(out).write_bytes(b"ok")
+print(f"op13-xfer: {url} 2B 0.1s 20B/s")
+sys.exit(code)
+'''
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = Path(tmp.name)
+        self.ml = self.t / "mirrorlist"
+        self.ml.write_text(
+            "Server = http://de4.mirror.archlinuxarm.org/$arch/$repo\n"
+            "Server = http://dk.mirror.archlinuxarm.org/$arch/$repo\n"
+            "Server = http://hu.mirror.archlinuxarm.org/$arch/$repo\n")
+        self.state = self.t / "state"
+        self.log = self.t / "calls"
+        self.counts = self.t / "counts"
+        self.curl = self.t / "curl"
+        self.curl.write_text(self.FAKE_CURL)
+        self.curl.chmod(0o755)
+
+    def run_xfer(self, out="out.part", plan="de4=28;dk=0",
+                 url="http://de4.mirror.archlinuxarm.org/aarch64/core/core.db"):
+        env = dict(os.environ, OP13_CURL=str(self.curl), OP13_MIRRORLIST=str(self.ml),
+                   OP13_XFER_STATE=str(self.state), OP13_XFER_STALLS="3",
+                   FAKE_LOG=str(self.log), FAKE_COUNTS=str(self.counts), FAKE_PLAN=plan)
+        return subprocess.run([str(self.XFER), str(self.t / out), url], env=env,
+                              capture_output=True, text=True, timeout=20)
+
+    def fetch(self, name, plan):
+        """What pacman does: try each mirror's URL until the wrapper exits 0."""
+        outs = []
+        for host in ("de4", "dk", "hu"):
+            url = f"http://{host}.mirror.archlinuxarm.org/aarch64/core/{name}"
+            r = self.run_xfer(out=name, plan=plan, url=url)
+            outs.append((host, r.returncode, r.stdout))
+            if r.returncode == 0:
+                return outs
+        return outs
+
+    def hosts(self):
+        if not self.log.exists():
+            return []
+        return [line.split()[0] for line in self.log.read_text().splitlines()]
+
+    def test_demotes_after_three_stalls_and_fails_over(self) -> None:
+        for i in range(4):
+            outs = self.fetch(f"f{i}", "de4=28;dk=0")
+            self.assertEqual([h for h, _, _ in outs], ["de4", "dk"])
+            self.assertEqual(outs[0][1], 28)
+            self.assertEqual(outs[1][1], 0)
+            if i == 2:
+                self.assertIn("mirror de4.mirror.archlinuxarm.org demoted after 3 stalls (curl 28)",
+                              outs[0][2])
+            if i == 3:
+                # Demoted de4 exits 28 at once (no curl, no output); pacman
+                # moves to dk without another 10 s stall.
+                self.assertEqual(outs[0][2], "")
+                self.assertIn("op13-xfer: http://dk.mirror.archlinuxarm.org/aarch64/core/f3",
+                              outs[1][2])
+        # curl ran on de4 three times, then on dk four times; the 4th de4
+        # call was skipped before curl.
+        self.assertEqual(self.hosts(), ["de4", "dk"] * 3 + ["dk"])
+        self.assertIn("--speed-limit 131072", self.log.read_text().splitlines()[0])
+        self.assertIn("--speed-time 10", self.log.read_text().splitlines()[0])
+        self.assertIn("-w op13-xfer:", self.log.read_text().splitlines()[0])
+        self.assertEqual((self.state / "demoted").read_text().splitlines(),
+                         ["de4.mirror.archlinuxarm.org"])
+
+    def test_success_resets_the_stall_streak(self) -> None:
+        outs = []
+        for i in range(6):
+            outs.append(self.fetch(f"f{i}", "de4=28,28,0,28,28,28;dk=0"))
+        self.assertEqual([h for h, _, _ in outs[2]], ["de4"])
+        self.assertNotIn("demoted", outs[4][0][2])
+        self.assertIn("demoted", outs[5][0][2])
+
+    def test_other_curl_errors_are_not_demoted(self) -> None:
+        r = self.run_xfer(plan="de4=22;dk=0")
+        self.assertEqual(r.returncode, 22)
+        self.assertEqual(self.hosts(), ["de4"])
+        self.assertFalse((self.state / "demoted").exists())
+
+    def test_demoted_mirror_is_tried_when_all_are_demoted(self) -> None:
+        self.state.mkdir()
+        (self.state / "demoted").write_text(
+            "de4.mirror.archlinuxarm.org\ndk.mirror.archlinuxarm.org\nhu.mirror.archlinuxarm.org\n")
+        r = self.run_xfer(plan="de4=0;dk=0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.hosts(), ["de4"])
 
 
 class OnDeviceSetupTests(unittest.TestCase):
@@ -305,8 +420,8 @@ class MicroSystemTests(unittest.TestCase):
     """First setup, logs, the health check and the trimmed root, both inits."""
 
     def test_scripts_parse(self) -> None:
-        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-pacman-init", "op13-coproc",
-                  "op13-modem-start", "op13-modem-auto", "op13-netd", "op13-wifi"):
+        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-pacman-init", "op13-xfer",
+                  "op13-coproc", "op13-modem-start", "op13-modem-auto", "op13-netd", "op13-wifi"):
             subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
 
     def test_wifi_password_is_never_in_the_image(self) -> None:
@@ -428,40 +543,28 @@ class MicroSystemTests(unittest.TestCase):
     def test_pacman_drops_slow_mirrors(self) -> None:
         # 2026-12-19: de4 dropped to 12 KB/s after 110 MB; 2026-12-20: it
         # sat at 87 KB/s for whole packages. pacman only gives up below
-        # 1 B/s, so curl fails over after 10 s below 128 KiB/s.
+        # 1 B/s, so op13-xfer drops a mirror below 128 KiB/s for 10 s and
+        # demotes it after repeated curl 28 stalls.
         s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
-        cmd = ("/usr/bin/curl -sS -L -C - -f --connect-timeout 10 "
-               "--speed-limit 131072 --speed-time 10 -o %o %u "
-               "-w 'op13-xfer: %{url_effective} %{size_download}B %{time_total}s %{speed_download}B/s\\\\n'")
+        cmd = "/usr/local/bin/op13-xfer %o %u"
         self.assertIn(f'xcmd="{cmd}"', s)
         self.assertIn('XferCommand = $xcmd', s)
-        self.assertIn("xcmd_sed=", s)
         self.assertLess(s.index("XferCommand"), s.index("# 2. Mirrors."))
         sec = s[s.index("# 4. Pacman settings."):s.index('[ "$OFFLINE" = 0 ]')]
         with tempfile.TemporaryDirectory() as t:
             conf = Path(t) / "pacman.conf"
             conf.write_text("[options]\nParallelDownloads = 5\nDownloadUser = alpm\n"
                             "XferCommand = /usr/bin/curl --speed-limit 51200 --speed-time 15 -o %o %u\n")
-            bin_dir = Path(t) / "bin"
-            bin_dir.mkdir()
-            curl = bin_dir / "curl"
-            curl.write_text("#!/bin/sh\nexit 0\n")
-            curl.chmod(0o755)
             sec = sec.replace("/etc/pacman.conf", str(conf))
             script = ("set -Eeuo pipefail\n"
                       "say() { echo \"[*] $*\"; }\n"
                       "pacman() { echo --disable-sandbox; }\n" + sec)
-            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
             for _ in range(2):
-                subprocess.run(["bash", "-c", script], env=env, capture_output=True,
+                subprocess.run(["bash", "-c", script], capture_output=True,
                                text=True, check=True)
             lines = conf.read_text().splitlines()
             self.assertEqual(sum(l.startswith("XferCommand = ") for l in lines), 1)
-            self.assertIn("--speed-limit 131072 --speed-time 10", conf.read_text())
-            # The quoted -w format reaches curl with a literal \n, and the
-            # same file is left alone on the next run.
-            self.assertIn(f"XferCommand = {cmd.replace('\\\\n', '\\n')}", lines)
-            self.assertIn("op13-xfer:", conf.read_text())
+            self.assertIn(f"XferCommand = {cmd}", lines)
             # 2026-12-19: curl ran as alpm via DownloadUser and could not
             # write /var/lib/pacman/sync or the cache; every sync failed.
             self.assertFalse(any(l.startswith("DownloadUser") for l in lines))
@@ -548,8 +651,10 @@ class MicroSystemTests(unittest.TestCase):
             self.assertIn(want, s)
         arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
         rs = arch[arch.index("RS_SHA="):arch.index("QCOM_TOOLS=")]
-        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-netd", "op13-wifi"):
+        for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-netd", "op13-wifi",
+                  "op13-xfer"):
             self.assertIn(f"scripts/arch/{n}.sh", rs)
+        self.assertIn('install -D -m 0755 "$ARCH_SCRIPTS/op13-xfer.sh" "$root/usr/local/bin/op13-xfer"', s)
         for want in ('--stage2 "$REPO/ci/live/stage2/init"', "op13-firstboot --now", "op13-logs -",
                      "max-download-size", "--no-coproc", '--root "$ROOT"'):
             self.assertIn(want, arch)

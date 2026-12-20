@@ -631,8 +631,11 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn('pacman -U --noconfirm "$pkg"', src)
         self.assertIn('bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE"', src)
         self.assertIn("gpu_setup\n        hyprphone_setup", src)
+        self.assertIn("udev_refresh() {", src)
         self.assertIn("udevadm control --reload-rules", src)
-        self.assertIn("udevadm trigger --action=change /dev/kgsl-3d0", src)
+        self.assertIn("udevadm trigger --action=change --sysname-match=kgsl-3d0", src)
+        self.assertIn("udevadm trigger --action=change --subsystem-match=dma_heap", src)
+        self.assertNotIn("udevadm trigger --action=change /dev/kgsl-3d0", src)
         # No VT in this kernel: seatd refuses an inactive session, so the
         # desktop user needs the device groups, and a standard systemd user
         # session via linger starts uwsm's upstream units and PipeWire.
@@ -653,6 +656,26 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("printf '%s\\n' '-- Your ~/.config/hypr/hyprland.lua replaces this file.'", src)
         subprocess.run(["bash", "-n", str(self.DESKTOP)], check=True)
         self.assertTrue(os.access(self.DESKTOP, os.X_OK))
+
+    def test_udev_refresh_triggers_gpu_heap_backlight(self) -> None:
+        # 2026-12-20: the live root has udev coldplug masked; the GPU package
+        # arrived after boot and its trigger ran before the new rule was
+        # loaded, while op13-desktop passed a /dev path that matched nothing.
+        src = self.DESKTOP.read_text()
+        fn = src[src.index("udev_refresh() {"):src.index("\n}\n", src.index("udev_refresh() {")) + 3]
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "calls"
+            fake = Path(d) / "udevadm"
+            fake.write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+            fake.chmod(0o755)
+            script = "set -Eeuo pipefail\n" + fn + f"\nPATH={d}:$PATH\nudev_refresh\n"
+            subprocess.run(["bash", "-c", script], check=True, capture_output=True)
+            self.assertEqual(log.read_text().splitlines(), [
+                "control --reload-rules",
+                "trigger --action=change --sysname-match=kgsl-3d0",
+                "trigger --action=change --subsystem-match=dma_heap",
+                "trigger --action=change --subsystem-match=backlight",
+            ])
 
     def test_root_and_host_carry_it(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()

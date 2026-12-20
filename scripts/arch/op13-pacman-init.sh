@@ -13,13 +13,14 @@
 #      names to try (default: tw de3 de sg au) before the file's own list.
 #   3. Keyring: pacman-key --init and --populate archlinuxarm, once.
 #   4. Pacman settings: DisableSandbox in pacman.conf when the kernel has no
-#      Landlock (pacman 7 cannot download otherwise), and a curl XferCommand
-#      that drops a mirror below 128 KiB/s for 10 s (2026-12-19: de4 held a
-#      package at 12 KB/s after 110 MB; 2026-12-20: it held a whole package
-#      at 87 KB/s, above the old 50 KiB/s limit),
-#      and DownloadUser commented out: pacman 7.1 runs a custom XferCommand
-#      as that user (alpm), which cannot write the root-owned sync and cache
-#      dirs (2026-12-19: every sync failed with Permission denied).
+#      Landlock (pacman 7 cannot download otherwise), and the op13-xfer
+#      XferCommand around curl: a mirror below 128 KiB/s for 10 s is dropped
+#      so pacman moves to the next mirror (2026-12-19: de4 held a package at
+#      12 KB/s after 110 MB; 2026-12-20: it held a whole package at 87 KB/s,
+#      above the old 50 KiB/s limit), and after 3 stalled files the mirror is
+#      demoted for the rest of the boot, with DownloadUser commented out so
+#      curl can write the root-owned sync and cache dirs (2026-12-19: every
+#      sync failed with Permission denied).
 #   5. pacman -Syy, then a fresh archlinuxarm-keyring; each tried a few
 #      times, since a shared phone link can stall past pacman's 10 s limit.
 # 3 and 4 run first, since they need no network.
@@ -122,25 +123,22 @@ if pacman --help 2>&1 | grep -q -- --disable-sandbox &&
     say "no Landlock in this kernel: DisableSandbox in pacman.conf"
 fi
 # pacman itself only drops a mirror below 1 B/s; a mirror at 12-90 KB/s keeps
-# every later package stuck on it. curl gives up after 10 s below 128 KiB/s so
-# pacman moves on to the next Server in the mirrorlist. Each file also leaves
-# one line in the log with its mirror, bytes, time and speed ("op13-xfer:").
-if command -v curl >/dev/null; then
-    xcmd="/usr/bin/curl -sS -L -C - -f --connect-timeout 10 --speed-limit 131072 --speed-time 10 -o %o %u -w 'op13-xfer: %{url_effective} %{size_download}B %{time_total}s %{speed_download}B/s\\n'"
-    xcmd_sed="${xcmd//\\/\\\\}"
-    if ! grep -q '^XferCommand' /etc/pacman.conf; then
-        sed -i "/^\[options\]/a XferCommand = $xcmd_sed" /etc/pacman.conf
-        say "pacman: slow mirrors dropped (curl below 128 KiB/s for 10 s)"
-    elif ! grep -qxF "XferCommand = $xcmd" /etc/pacman.conf; then
-        sed -i "s|^XferCommand = .*|XferCommand = $xcmd_sed|" /etc/pacman.conf
-        say "pacman: slow-mirror limit updated (curl below 128 KiB/s for 10 s)"
-    fi
-    # pacman 7.1 runs a custom XferCommand as DownloadUser (alpm in the Arch
-    # ARM tarball); that user cannot write the root-owned sync and cache dirs.
-    if grep -q '^DownloadUser' /etc/pacman.conf; then
-        sed -i 's/^DownloadUser/#&/' /etc/pacman.conf
-        say "pacman: DownloadUser off so curl can write the sync dbs and cache"
-    fi
+# every later package stuck on it. op13-xfer runs curl with a 10 s / 128 KiB/s
+# limit, logs every attempt ("op13-xfer:") and demotes a mirror after
+# OP13_XFER_STALLS curl 28 stalls so pacman moves on at once.
+xcmd="/usr/local/bin/op13-xfer %o %u"
+if ! grep -q '^XferCommand' /etc/pacman.conf; then
+    sed -i "/^\[options\]/a XferCommand = $xcmd" /etc/pacman.conf
+    say "pacman: op13-xfer wrapper (slow-mirror failover and demotion)"
+elif ! grep -qxF "XferCommand = $xcmd" /etc/pacman.conf; then
+    sed -i "s|^XferCommand = .*|XferCommand = $xcmd|" /etc/pacman.conf
+    say "pacman: XferCommand set to op13-xfer"
+fi
+# pacman 7.1 runs a custom XferCommand as DownloadUser (alpm in the Arch
+# ARM tarball); that user cannot write the root-owned sync and cache dirs.
+if grep -q '^DownloadUser' /etc/pacman.conf; then
+    sed -i 's/^DownloadUser/#&/' /etc/pacman.conf
+    say "pacman: DownloadUser off so curl can write the sync dbs and cache"
 fi
 
 [ "$OFFLINE" = 0 ] || { say "keyring and sandbox ready (offline part)"; exit 0; }

@@ -70,7 +70,7 @@ noise = ["OPLUS_CHG", "ipa_fws", "wcd_usbss_is_in_reset"]
 | `op13-modem-start` and its partition map | engine command reading `[modem.efs]` |
 | `op13-display-on`, the black frame that keeps touch on | `device/oneplus-dodge` `[display]` |
 | logind drop-in, `op13-dmesg` filter | `[logind]`, `[dmesg]` |
-| `op13-pacman-init` | engine (not device specific) |
+| `op13-pacman-init`, `op13-xfer` | engine (not device specific) |
 
 ## A new phone (for example a Xiaomi with a LineageOS kernel)
 

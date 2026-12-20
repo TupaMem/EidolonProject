@@ -1,5 +1,6 @@
-# The GPU node exists before the package: apply the udev rule to it now.
+# The GPU node exists before the package: reload the new rule, then apply it.
 post_install() {
+    udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger --action=change --sysname-match=kgsl-3d0 2>/dev/null || true
 }
 post_upgrade() { post_install; }

@@ -422,6 +422,9 @@ class TurnipKgslTests(unittest.TestCase):
         for f, h in zip(("op13-vk-smoke.c", "70-op13-kgsl.rules", "op13-vk-drm-node.c", "50-op13-msm-drm-zink.conf"), sums[1:]):
             self.assertEqual(hashlib.sha256((self.PKG.parent / f).read_bytes()).hexdigest(), h, f)
         self.assertIn("install=op13-turnip-kgsl.install", t)
+        inst = (self.PKG.parent / "op13-turnip-kgsl.install").read_text()
+        self.assertIn("udevadm control --reload-rules", inst)
+        self.assertIn("udevadm trigger --action=change --sysname-match=kgsl-3d0", inst)
         self.assertEqual(len(sums), 5)
         self.assertNotIn("SKIP", t)
         self.assertIn('"disable_environment": { "OP13_NO_DRM_NODE_LAYER": "1" }', t)
