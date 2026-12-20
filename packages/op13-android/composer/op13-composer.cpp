@@ -299,7 +299,7 @@ class Client : public c3::BnComposerClient {
             auto& b = c.clientTarget->buffer;
             if (b.handle) dp->targets[b.slot] = dup_handle(*b.handle);
             dp->target_slot = b.slot;
-            dp->target_fence = b.fence ? b.fence->dup() : ndk::ScopedFileDescriptor();
+            dp->target_fence = b.fence.get() >= 0 ? b.fence.dup() : ndk::ScopedFileDescriptor();
         }
         if (c.validateDisplay || c.presentOrValidateDisplay) {
             // Everything is composed by SurfaceFlinger (CLIENT).

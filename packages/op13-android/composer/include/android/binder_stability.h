@@ -7,6 +7,10 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 
+// Transaction flag for local stability: 0 outside the vendor partition, as
+// in the platform header (our binary is not built as vendor code).
+enum { FLAG_PRIVATE_LOCAL = 0 };
+
 static inline void AIBinder_markVintfStability(AIBinder* binder) {
     static void (*fn)(AIBinder*) = (void (*)(AIBinder*))dlsym(
         dlopen("libbinder_ndk.so", RTLD_NOW), "AIBinder_markVintfStability");
