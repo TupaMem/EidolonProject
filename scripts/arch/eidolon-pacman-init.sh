@@ -153,6 +153,8 @@ if [ -d "/sys/class/net/$WIFI_IF" ] && command -v iw >/dev/null &&
         iw dev "$WIFI_IF" set power_save off 2>/dev/null; then
     say "Wi-Fi power save off on $WIFI_IF"
 fi
+# cubic stalls on this Wi-Fi path (cwnd stuck at 10 with reordered packets); bbr does not.
+echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null && say "TCP congestion control: bbr"
 
 # 2. Mirrors.
 ML=/etc/pacman.d/mirrorlist
