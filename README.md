@@ -1,4 +1,4 @@
-# OnePlus 13 / SM8750: Arch Linux ARM on the LineageOS kernel
+# Eidolon Project: Arch Linux ARM on a phone's LineageOS kernel
 
 > **Experimental.** Nothing here writes to the phone's storage. Everything
 > below is a live boot: `fastboot boot` of an image from the PC, Arch in RAM,
@@ -9,6 +9,17 @@ Arch Linux ARM (AArch64) runs on the OnePlus 13 (`dodge`, SM8750) on the
 **unchanged kernel of the official LineageOS build**, started straight by the
 phone's bootloader with our own ramdisk. No custom kernel, no Android
 userspace, no stage 1 loader.
+
+Eidolon is one engine for every phone (the `eidolon-*` commands, packages
+and boot chain) plus a profile per chip and per phone in
+[`profiles/`](profiles/) ([`docs/UNIVERSAL_LAYER.md`](docs/UNIVERSAL_LAYER.md)).
+The first and so far only phone is the OnePlus 13 (`dodge`, SM8750), and
+everything below was seen on it.
+
+Until 2026-12-20 the names came from the phone (OnePlus 13). The old
+settings, script names on the PC and commands on the phone still work for
+now ([`scripts/lib/old-names.sh`](scripts/lib/old-names.sh),
+[`scripts/live/old-names-root.sh`](scripts/live/old-names-root.sh)).
 
 ## Status (2026-12-18)
 
@@ -133,6 +144,8 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 | `ci/linux/` | The rebuilt LineageOS kernel (optional path). |
 | `installer/`, `ci/boot/`, `ci/seed/` | The later installer and its boot images. Not tested on a phone. |
 | `ci/halium/`, `packages/` | Halium GSI check and our Arch packages, for the Android container later. |
+| `profiles/` | Facts about a chip and a phone (`soc/sm8750`, `device/oneplus-dodge`). |
+| `tools/eidolon-rename.py` | The rename to Eidolon as one pass, to run again on branches made before it. |
 | `tests/` | Host tests: `bash tests/run_tests.sh`. |
 
 More: [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md) (live mode in full, kexec path),

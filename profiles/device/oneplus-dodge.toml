@@ -1,0 +1,43 @@
+# Device profile: OnePlus 13 (dodge, China model PJZ110 tested), on the
+# sm8750 SoC profile. Values copied from the scripts' "# profile:" blocks on
+# 2026-12-20 and from docs/UNIVERSAL_LAYER.md; the scripts do not read this
+# file yet (profiles/README.md).
+
+[match]
+model = "OnePlus 13"
+codename = "dodge"
+soc = "sm8750"
+
+[input.rescue]           # ci/live/stage2/init: held at boot, rescue shell
+device = "gpio-keys"
+key = "KEY_VOLUMEDOWN"
+[input.power]
+device = "pmic_pwrkey"
+[input.slider]           # the translator daemon, later
+device = "oplus,hall_tri_state_key"
+trigger = "KEY_F3"
+state = "/proc/tristatekey/tri_state"
+map = { 1 = "ring", 2 = "vibrate", 3 = "silent" }
+
+[touch]                  # eidolon-desktop, eidolon-doctor
+name = "touchpanel"
+drop_axes = ["ABS_PRESSURE", "ABS_MT_WIDTH_MAJOR", "ABS_MT_PRESSURE"]
+
+[panel]                  # eidolon-desktop
+connector = "DSI-1"
+size = "1440x3168"
+scale = 3
+
+[modem.efs]              # eidolon-modem-start: rmtfs name = partition (read-only copies in RAM)
+modem_fs1 = "modemst1"
+modem_fs2 = "modemst2"
+modem_fsc = "fsc"
+modem_fsg = "fsg"
+oem_stanvbk = "oplusstanvbk${slot}"
+oem_dycnvbk = "oplusdycnvbk"
+
+[logind]
+HandlePowerKey = "ignore"
+
+[dmesg]                  # eidolon-klog, eidolon-dmesg
+noise = ["OPLUS_CHG", "ipa_fws", "ipa_smmu_perph_cb_probe", "wcd_usbss_is_in_reset"]

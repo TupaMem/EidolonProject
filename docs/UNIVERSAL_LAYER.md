@@ -1,4 +1,10 @@
-# Universal device layer (plan, not implemented)
+# Universal device layer (plan, first step done)
+
+First step (2026-12-20, with the rename to Eidolon): the engine's names no
+longer name the phone (`eidolon-*`), and the two profiles exist as data in
+[`profiles/`](../profiles/) (`soc/sm8750.toml`, `device/oneplus-dodge.toml`).
+The scripts do not read them yet; their `# profile:` blocks are still where
+each value is used.
 
 Agreed on 2026-12-17: this is the direction for every phone this project
 may ever support. It is **not built yet**, but nothing new may go against it.

@@ -1,0 +1,23 @@
+# SoC profile: Qualcomm SM8750 (Snapdragon 8 Elite). Shared by every phone
+# on this chip. Values copied from the scripts' "# profile:" blocks on
+# 2026-12-20 and from docs/UNIVERSAL_LAYER.md; the scripts do not read this
+# file yet (profiles/README.md).
+
+[soc]
+name = "sm8750"
+
+[coproc]                 # eidolon-coproc, eidolon-doctor
+start = ["adsp", "cdsp", "soccp"]
+manual = ["mss"]         # the modem only by hand (eidolon-modem-start)
+pd_mapper = "qcom_pd_mapper"   # kernel module; else the userspace pd-mapper
+deadline_s = 280         # the battery gauge gives up about 300 s after boot
+
+[gpu]
+node = "/dev/kgsl-3d0"   # KGSL; Turnip on KGSL (eidolon-turnip-kgsl)
+
+[display]                # eidolon-desktop
+drm_card = "/dev/dri/card0"
+fake_connectors = ["Virtual-1", "Virtual-2"]
+
+[wifi]
+interface = "wlan0"

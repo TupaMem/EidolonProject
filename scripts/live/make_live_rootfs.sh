@@ -411,7 +411,7 @@ MARK
     printf "[Login]\nHandlePowerKey=ignore\nHandlePowerKeyLongPress=ignore\n" \
         > "$root/etc/systemd/logind.conf.d/eidolon-power-key.conf"
     cat > "$root/etc/motd" <<MOTD
-OnePlus 13 live system: Arch Linux ARM on the LineageOS kernel, all in RAM.
+Eidolon live system on the OnePlus 13: Arch Linux ARM on the LineageOS kernel, all in RAM.
 Nothing here is written to the phone. Reboot returns to Android.
 On the stock LineageOS kernel busybox runs this root (no FHANDLE or DEVTMPFS
 for systemd; reboot and poweroff are live-mode wrappers). On the rebuilt
