@@ -6,7 +6,7 @@
 # (ci/linux/pins-lineage-24.0.env), same steps as LineageOS's
 # vendor/lineage/build/tasks/kernel.mk:
 #   1. configs from the device BoardConfig (TARGET_KERNEL_CONFIG), plus
-#      ci/linux/op13-linux.config; gki_defconfig is not edited
+#      ci/linux/eidolon-linux.config; gki_defconfig is not edited
 #   2. Image, in-tree modules, modules_install
 #   3. each TARGET_KERNEL_EXT_MODULES entry from android_kernel_oneplus_sm8750-modules,
 #      in LineageOS's order, built and installed the way kernel.mk does it
@@ -24,7 +24,7 @@ LLVM_SUFFIX="${LLVM_SUFFIX:--18}"
 JOBS="${JOBS:-$(nproc)}"
 LINEAGE="https://github.com/LineageOS"
 KERNEL_URL="$LINEAGE/android_kernel_oneplus_sm8750.git"
-FRAGMENT="$PROJECT_ROOT/ci/linux/op13-linux.config"
+FRAGMENT="$PROJECT_ROOT/ci/linux/eidolon-linux.config"
 VARS="$PROJECT_ROOT/ci/linux/board_kernel_vars.py"
 # Same layout as LineageOS (kernel/oneplus/sm8750 next to -modules and
 # -devicetrees): the kernel tree has relative symlinks into both, and the
@@ -43,7 +43,7 @@ case "$WORKSPACE" in
 esac
 # GNU C predefines the macros `linux` and `unix` as 1. Several vendor modules
 # pass their own folder unquoted as TRACE_INCLUDE_PATH, so a path with either
-# word in it (op13-linux-kernel) turns into op13-1-kernel and the trace
+# word in it (eidolon-linux-kernel) turns into eidolon-1-kernel and the trace
 # headers are not found.
 if [[ "$WORKSPACE" =~ (^|[^A-Za-z0-9_])(linux|unix)([^A-Za-z0-9_]|$) ]]; then
     echo "[!] KERNEL_WORKSPACE must not contain the word linux or unix: $WORKSPACE" >&2
@@ -99,11 +99,11 @@ mapfile -t ADDITIONAL < <(python3 "$VARS" TARGET_KERNEL_ADDITIONAL_FLAGS "${BOAR
 PLATFORM="$(sed -n 's/^TARGET_BOARD_PLATFORM[[:space:]]*:=[[:space:]]*//p' "$DEVICE/sm8750-common/BoardConfigCommon.mk")"
 [ "${CONFIGS[0]:-}" = gki_defconfig ] || { echo "[!] Unexpected TARGET_KERNEL_CONFIG: ${CONFIGS[*]}" >&2; exit 1; }
 [ "${#EXT_MODULES[@]}" -gt 0 ] && [ -n "$PLATFORM" ] || { echo "[!] Could not read the BoardConfig" >&2; exit 1; }
-echo "[*] configs: ${CONFIGS[*]} + vendor/op13_linux.config"
+echo "[*] configs: ${CONFIGS[*]} + vendor/eidolon_linux.config"
 echo "[*] flags: ${ADDITIONAL[*]} TARGET_BOARD_PLATFORM=$PLATFORM"
 echo "[*] ${#EXT_MODULES[@]} external module directories"
 
-cp -- "$FRAGMENT" "$SRC/arch/arm64/configs/vendor/op13_linux.config"
+cp -- "$FRAGMENT" "$SRC/arch/arm64/configs/vendor/eidolon_linux.config"
 
 # What LineageOS passes (BoardConfigKernel.mk): LLVM=1 LLVM_IAS=1, the
 # device's TARGET_KERNEL_ADDITIONAL_FLAGS and TARGET_BOARD_PLATFORM, and
@@ -120,7 +120,7 @@ FLAGS=(
 )
 kmake() { make -j"$JOBS" "${FLAGS[@]}" -C "$SRC" O="$OUT" "$@"; }
 
-kmake "${CONFIGS[@]}" vendor/op13_linux.config
+kmake "${CONFIGS[@]}" vendor/eidolon_linux.config
 python3 "$PROJECT_ROOT/ci/linux/check_kconfig.py" --fragment "$FRAGMENT" --config "$OUT/.config"
 
 echo "::group::Image and in-tree modules"
@@ -187,7 +187,7 @@ cp -- "$OUT/arch/arm64/boot/Image" "$ARTIFACT_DIR/Image"
 cp -- "$OUT/.config" "$ARTIFACT_DIR/kernel.config"
 cp -- "$OUT/System.map" "$ARTIFACT_DIR/System.map"
 cp -- "$OUT/Module.symvers" "$ARTIFACT_DIR/Module.symvers"
-cp -- "$FRAGMENT" "$ARTIFACT_DIR/op13-linux.config"
+cp -- "$FRAGMENT" "$ARTIFACT_DIR/eidolon-linux.config"
 printf '%s\n' "$KERNEL_RELEASE" > "$ARTIFACT_DIR/kernel-release"
 printf '%s\n' "${FAILED[@]}" > "$ARTIFACT_DIR/ext-modules-failed.txt"
 # Drop build/source symlinks; they point into the runner workspace.
@@ -207,7 +207,7 @@ device_tree_commit=$DEVICE_TREE_COMMIT
 device_common_commit=$DEVICE_COMMON_COMMIT
 device_dodge_commit=$DEVICE_DODGE_COMMIT
 kernel_release=$KERNEL_RELEASE
-configs=${CONFIGS[*]} vendor/op13_linux.config
+configs=${CONFIGS[*]} vendor/eidolon_linux.config
 fragment_verified=yes
 toolchain=clang$LLVM_SUFFIX (distribution package, not the AOSP prebuilt)
 in_tree_modules=$IN_TREE_COUNT

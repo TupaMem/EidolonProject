@@ -1,0 +1,73 @@
+#!/bin/sh
+# Give the Arch side the Android container's binder devices.
+# NOT TESTED ON A PHONE YET.
+#
+# Android's init in the container mounts its own binderfs on /dev/binderfs.
+# Programs on the Arch side (libgbinder, libhybris clients) open
+# /dev/binder, /dev/hwbinder and /dev/vndbinder; these become symlinks into
+# the container's /dev through /proc/PID/root, so they always reach the
+# binderfs Android itself uses, whichever one that turns out to be.
+#
+#   eidolon-android-binder link     wait for the container, then make the links
+#   eidolon-android-binder unlink   remove them (only links this script made)
+set -eu
+
+DEV="${EIDOLON_DEV:-/dev}"
+LXC_INFO="${EIDOLON_LXC_INFO:-lxc-info}"
+NAME="${EIDOLON_ANDROID_NAME:-android}"
+WAIT="${EIDOLON_BINDER_WAIT:-60}"
+HOST="${EIDOLON_HOST_ROOT:-}"
+PROC="${EIDOLON_PROC:-/proc}"  # only where the script looks; links always point into /proc
+NODES="binder hwbinder vndbinder"
+DEVLINKS="__properties__"
+ROOTLINKS="system vendor odm apex linkerconfig"
+
+die() { echo "eidolon-android-binder: $*" >&2; exit 1; }
+
+ours() {  # LINK: true if LINK is a link this script made
+    case "$(readlink "$1" 2>/dev/null || true)" in /proc/*/root/*) return 0 ;; esac
+    return 1
+}
+
+put() {  # TARGET LINK
+    if [ -e "$2" ] || [ -L "$2" ]; then
+        [ -L "$2" ] && ours "$2" || die "$2 exists and is not our link; not replacing it"
+    fi
+    ln -sfn "$1" "$2"
+}
+
+link() {
+    i=0
+    while :; do
+        pid="$("$LXC_INFO" -n "$NAME" -p -H 2>/dev/null || true)"
+        if [ -n "$pid" ] && [ -e "$PROC/$pid/root/dev/binderfs/hwbinder" ]; then
+            break
+        fi
+        i=$((i + 1))
+        [ "$i" -le "$WAIT" ] || die "the container's binderfs did not appear in ${WAIT}s"
+        sleep 1
+    done
+    for n in $NODES; do
+        put "/proc/$pid/root/dev/binderfs/$n" "$DEV/$n"
+    done
+    for n in $DEVLINKS; do
+        put "/proc/$pid/root/dev/$n" "$DEV/$n"
+    done
+    for n in $ROOTLINKS; do
+        put "/proc/$pid/root/$n" "$HOST/$n"
+    done
+    echo "eidolon-android-binder: linked to container pid $pid"
+}
+
+unlink_nodes() {
+    for l in $(for n in $NODES $DEVLINKS; do echo "$DEV/$n"; done) \
+             $(for n in $ROOTLINKS; do echo "$HOST/$n"; done); do
+        if ours "$l"; then rm -f "$l"; fi
+    done
+}
+
+case "${1:-}" in
+    link) link ;;
+    unlink) unlink_nodes ;;
+    *) die "usage: eidolon-android-binder link|unlink" ;;
+esac

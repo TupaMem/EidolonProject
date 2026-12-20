@@ -10,10 +10,10 @@ for script in "$ROOT"/installer/*.sh "$ROOT"/ci/linux/*.sh "$ROOT"/ci/seed/*.sh 
     bash -n "$script"
 done
 sh -n "$ROOT/installer/firmware_check.sh"
-sh -n "$ROOT/installer/op13-restore.sh"
+sh -n "$ROOT/installer/eidolon-restore.sh"
 sh -n "$ROOT/ci/seed/qemu/init"
 sh -n "$ROOT/ci/seed/apply-caps"
-for s in "$ROOT"/packages/op13-modules/op13-load-modules "$ROOT"/packages/op13-android/op13-android-*; do sh -n "$s"; done
+for s in "$ROOT"/packages/eidolon-modules/eidolon-load-modules "$ROOT"/packages/eidolon-android/eidolon-android-*; do sh -n "$s"; done
 sh -n "$ROOT/ci/live/stage1/init"
 sh -n "$ROOT/ci/live/stage2/init"
 sh -n "$ROOT/ci/boot/init"

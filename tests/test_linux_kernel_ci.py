@@ -11,11 +11,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LINUX_CI = ROOT / "ci/linux"
 CHECKER = LINUX_CI / "check_kconfig.py"
-FRAGMENT = LINUX_CI / "op13-linux.config"
+FRAGMENT = LINUX_CI / "eidolon-linux.config"
 
 
 def run_checker(fragment: str, config: str) -> subprocess.CompletedProcess[str]:
-    with tempfile.TemporaryDirectory(prefix="op13-kconfig-") as temp:
+    with tempfile.TemporaryDirectory(prefix="eidolon-kconfig-") as temp:
         frag = Path(temp) / "fragment.config"
         final = Path(temp) / ".config"
         frag.write_text(fragment, encoding="utf-8")
@@ -59,7 +59,7 @@ class LinuxKernelBuildTests(unittest.TestCase):
     def test_build_uses_rom_configs_without_editing_gki_defconfig(self) -> None:
         script = (LINUX_CI / "build_kernel.sh").read_text(encoding="utf-8")
         self.assertIn('source "$PROJECT_ROOT/ci/linux/pins-lineage-24.0.env"', script)
-        self.assertIn('kmake "${CONFIGS[@]}" vendor/op13_linux.config', script)
+        self.assertIn('kmake "${CONFIGS[@]}" vendor/eidolon_linux.config', script)
         self.assertIn("TARGET_KERNEL_CONFIG", script)
         self.assertIn("TARGET_KERNEL_EXT_MODULES", script)
         self.assertIn("check_kconfig.py", script)
@@ -86,7 +86,7 @@ class LinuxKernelBuildTests(unittest.TestCase):
                        "PID_NS", "IPC_NS", "USER_NS", "TMPFS_POSIX_ACL", "TMPFS_XATTR",
                        "EROFS_FS_ZIP_LZMA", "EROFS_FS_ZIP_DEFLATE"):
             self.assertIn(f"CONFIG_{option}=y", lines)
-        self.assertIn('CONFIG_LOCALVERSION="-4k-op13"', lines)
+        self.assertIn('CONFIG_LOCALVERSION="-4k-eidolon"', lines)
 
     def test_build_refuses_workspace_inside_project(self) -> None:
         env = os.environ.copy()
@@ -98,9 +98,9 @@ class LinuxKernelBuildTests(unittest.TestCase):
         self.assertFalse((ROOT / "tmp-ws").exists())
 
     def test_build_refuses_paths_with_predefined_macros(self) -> None:
-        for name in ("op13-linux-kernel", "unix"):
+        for name in ("eidolon-linux-kernel", "unix"):
             env = os.environ.copy()
-            with tempfile.TemporaryDirectory(prefix="op13-ws-") as temp:
+            with tempfile.TemporaryDirectory(prefix="eidolon-ws-") as temp:
                 env.update({"KERNEL_WORKSPACE": str(Path(temp) / name), "ARTIFACT_DIR": str(Path(temp) / "art")})
                 result = subprocess.run(
                     ["bash", str(LINUX_CI / "build_kernel.sh")], env=env, text=True, capture_output=True, check=False
@@ -109,7 +109,7 @@ class LinuxKernelBuildTests(unittest.TestCase):
                 self.assertIn("linux or unix", result.stderr)
                 self.assertFalse((Path(temp) / name).exists())
         workflow = (ROOT / ".github/workflows/linux-kernel-build.yml").read_text(encoding="utf-8")
-        self.assertIn("KERNEL_WORKSPACE: ${{ runner.temp }}/op13-kernel\n", workflow)
+        self.assertIn("KERNEL_WORKSPACE: ${{ runner.temp }}/eidolon-kernel\n", workflow)
 
     def test_workflow_is_manual_and_actions_are_pinned(self) -> None:
         workflow = (ROOT / ".github/workflows/linux-kernel-build.yml").read_text(encoding="utf-8")
@@ -138,7 +138,7 @@ BOARD_DEVICE = "include device/oneplus/sm8750-common/BoardConfigCommon.mk\nTARGE
 
 class BoardVarsTests(unittest.TestCase):
     def run_vars(self, variable: str, common: str = BOARD_COMMON) -> subprocess.CompletedProcess[str]:
-        with tempfile.TemporaryDirectory(prefix="op13-board-") as temp:
+        with tempfile.TemporaryDirectory(prefix="eidolon-board-") as temp:
             a = Path(temp) / "BoardConfigCommon.mk"
             b = Path(temp) / "BoardConfig.mk"
             a.write_text(common, encoding="utf-8")
@@ -171,9 +171,9 @@ def fake_ko(path: Path, release: str) -> None:
 
 class CompareModulesTests(unittest.TestCase):
     def run_compare(self, rebuilt: dict[str, str], shipped: dict[str, list[str]]) -> tuple[int, str]:
-        with tempfile.TemporaryDirectory(prefix="op13-cmp-") as temp:
+        with tempfile.TemporaryDirectory(prefix="eidolon-cmp-") as temp:
             root = Path(temp)
-            mods = root / "lib/modules/6.6.144-4k-op13-g01ee97578159"
+            mods = root / "lib/modules/6.6.144-4k-eidolon-g01ee97578159"
             for name, release in rebuilt.items():
                 fake_ko(mods / "extra" / name, release)
             for part, names in shipped.items():
@@ -182,19 +182,19 @@ class CompareModulesTests(unittest.TestCase):
             report = root / "report.txt"
             result = subprocess.run(
                 [sys.executable, str(LINUX_CI / "compare_modules.py"), "--lineage", str(root / "lineage"),
-                 "--modules", str(mods), "--release", "6.6.144-4k-op13-g01ee97578159", "--report", str(report)],
+                 "--modules", str(mods), "--release", "6.6.144-4k-eidolon-g01ee97578159", "--report", str(report)],
                 text=True, capture_output=True, check=False,
             )
             return result.returncode, report.read_text(encoding="utf-8")
 
     def test_complete_set_passes(self) -> None:
-        rel = "6.6.144-4k-op13-g01ee97578159"
+        rel = "6.6.144-4k-eidolon-g01ee97578159"
         code, report = self.run_compare({"msm_drm.ko": rel, "msm_kgsl.ko": rel},
                                         {"vendor_dlkm": ["msm_drm.ko", "msm_kgsl.ko"]})
         self.assertEqual(code, 0, report)
 
     def test_missing_module_fails(self) -> None:
-        rel = "6.6.144-4k-op13-g01ee97578159"
+        rel = "6.6.144-4k-eidolon-g01ee97578159"
         code, report = self.run_compare({"msm_drm.ko": rel}, {"vendor_dlkm": ["msm_drm.ko", "camera.ko"]})
         self.assertEqual(code, 1)
         self.assertIn("missing camera.ko", report)

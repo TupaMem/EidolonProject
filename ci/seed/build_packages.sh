@@ -5,10 +5,10 @@
 # base-devel and every package's makedepends are added for the build and
 # removed afterwards, so the image keeps only what the packages depend on.
 # A file a PKGBUILD shares with the rest of the project is a symlink in its
-# directory (op13-lp.c -> ../../ci/boot/op13-lp.c); it is copied as a file.
+# directory (eidolon-lp.c -> ../../ci/boot/eidolon-lp.c); it is copied as a file.
 #
-# With no NAME, every package is built except those in OP13_SKIP_PACKAGES
-# (space-separated; seed-image.yml leaves out op13-hwc2-compat when asked to).
+# With no NAME, every package is built except those in EIDOLON_SKIP_PACKAGES
+# (space-separated; seed-image.yml leaves out eidolon-hwc2-compat when asked to).
 #
 #   ROOT=/seed/root ARTIFACT_DIR=/out bash ci/seed/build_packages.sh [NAME...]
 set -Eeuo pipefail
@@ -25,13 +25,13 @@ else
     for p in "$PROJECT_ROOT"/packages/*/PKGBUILD; do
         [ -f "$p" ] || continue
         n="$(basename "$(dirname "$p")")"
-        case " ${OP13_SKIP_PACKAGES:-} " in *" $n "*) echo "[*] Leaving out $n"; continue ;; esac
+        case " ${EIDOLON_SKIP_PACKAGES:-} " in *" $n "*) echo "[*] Leaving out $n"; continue ;; esac
         names+=("$n")
     done
 fi
 [ "${#names[@]}" -gt 0 ] || { echo "[*] No project packages"; exit 0; }
 
-build="$ROOT/var/tmp/op13-build"
+build="$ROOT/var/tmp/eidolon-build"
 rm -rf "$build"
 mkdir -p "$build/out" "$ARTIFACT_DIR/packages"
 for n in "${names[@]}"; do
@@ -41,7 +41,7 @@ for n in "${names[@]}"; do
 done
 
 install -m755 "$PROJECT_ROOT/ci/seed/build_packages_chroot.sh" "$build/build.sh"
-arch-chroot "$ROOT" /bin/bash /var/tmp/op13-build/build.sh "${names[@]}"
+arch-chroot "$ROOT" /bin/bash /var/tmp/eidolon-build/build.sh "${names[@]}"
 cp "$build"/out/*.pkg.tar.* "$ARTIFACT_DIR/packages/"
 rm -rf "$build"
 ls -l "$ARTIFACT_DIR/packages"

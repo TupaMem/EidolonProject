@@ -1,0 +1,16 @@
+[Unit]
+Description=Lower the screen's refresh rate when nothing changes (OnePlus 13 LTPO panel)
+Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+# NOT TESTED ON A PHONE YET.
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.eidolon.Display1
+ExecStart=/usr/bin/eidolon-refreshd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

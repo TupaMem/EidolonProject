@@ -1,8 +1,8 @@
 #!/bin/busybox sh
 # Live boot, stage 2: the phone's own stock kernel running this init. UNTESTED
 # ON A PHONE. Two ways in, same init:
-#   - kexec from stage 1 (op13-live-*.img, header v4), the way builds 1-40 ran;
-#   - direct boot (op13-direct-*.img, header v3, command line op13.direct=1):
+#   - kexec from stage 1 (eidolon-live-*.img, header v4), the way builds 1-40 ran;
+#   - direct boot (eidolon-direct-*.img, header v3, command line eidolon.direct=1):
 #     the bootloader starts the LineageOS kernel itself with the phone's
 #     vendor_boot ramdisk (first-stage modules in /lib/modules) and ours on
 #     top (this file as /init), no stage 1, no kexec
@@ -29,8 +29,8 @@ mount -t sysfs sysfs /sys
 T0="$(cut -d. -f1 /proc/uptime)"
 
 log() {
-    echo "op13-live: $*" > /dev/kmsg 2>/dev/null || true
-    echo "op13-live: $*" >> /run/op13-live.log 2>/dev/null || true
+    echo "eidolon-live: $*" > /dev/kmsg 2>/dev/null || true
+    echo "eidolon-live: $*" >> /run/eidolon-live.log 2>/dev/null || true
 }
 
 # The camera block's power manager (adcb000.crm) and its RPMh controller
@@ -46,7 +46,7 @@ HOLD_DEVICES="adcb000.crm adc8000.rsc"
 APPS_SMMU=15000000.apps-smmu
 for d in $HOLD_DEVICES; do
     f="/sys/bus/platform/devices/$d/driver_override"
-    [ -w "$f" ] && echo op13-hold > "$f"
+    [ -w "$f" ] && echo eidolon-hold > "$f"
 done
 # The display's sde-cesta (msm_drm registers its driver) gets its
 # interconnect paths in probe. Probed before the interconnects are up, it
@@ -54,10 +54,10 @@ done
 # so it stays bound with nothing set up and never adds itself to the DRM
 # device, which then waits for it for ever (build 32). Its driver has no
 # unbind file, so it is held here and bound by hand once the interconnects
-# are up: op13-display-on (write_display_on).
+# are up: eidolon-display-on (write_display_on).
 CESTA_GLOB="*.qcom,sde_cesta"
 for d in /sys/bus/platform/devices/$CESTA_GLOB; do
-    [ -w "$d/driver_override" ] && echo op13-hold > "$d/driver_override"
+    [ -w "$d/driver_override" ] && echo eidolon-hold > "$d/driver_override"
 done
 write_display_on() {
     mkdir -p "${1%/*}"
@@ -65,12 +65,12 @@ write_display_on() {
 #!/bin/sh
 # Binds the display's sde-cesta that stage 2 held back; the DRM device
 # follows and takes the screen over from the bootloader. The phone may
-# reset here: watch op13-dmesg in another window.
+# reset here: watch eidolon-dmesg in another window.
 mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 for p in /sys/bus/platform/devices/$CESTA_GLOB; do
     [ -w "\$p/driver_override" ] || { echo "no sde-cesta device"; exit 1; }
     d="\${p##*/}"
-    echo "op13-display-on: binding \$d" > /dev/kmsg
+    echo "eidolon-display-on: binding \$d" > /dev/kmsg
     echo > "\$p/driver_override"
     [ -e "\$p/driver" ] || echo "\$d" > /sys/bus/platform/drivers_probe
     if [ -e "\$p/driver" ]; then echo "bound: \$d"; else echo "still unbound: \$d"; fi
@@ -82,14 +82,14 @@ for b in /sys/class/backlight/*; do
     [ -r "\$b/brightness" ] && echo "backlight \${b##*/}: \$(cat "\$b/brightness") of \$(cat "\$b/max_brightness")"
 done
 if [ "\$(cat /proc/1/comm)" = systemd ]; then
-    echo "the panel stays on (black) for touch: op13-screen.service; colour bars: systemctl stop op13-screen, then op13-drm-test"
+    echo "the panel stays on (black) for touch: eidolon-screen.service; colour bars: systemctl stop eidolon-screen, then eidolon-drm-test"
 else
-    echo "the panel stays on (black) for touch: op13-drm-test hold; colour bars: pkill -f 'op13-drm-test hold', then op13-drm-test (op13-drm-test hold & brings the black frame back)"
+    echo "the panel stays on (black) for touch: eidolon-drm-test hold; colour bars: pkill -f 'eidolon-drm-test hold', then eidolon-drm-test (eidolon-drm-test hold & brings the black frame back)"
 fi
 DISPEOF
     chmod 0755 "$1"
 }
-# op13-camera-on: what release_held does, as a command to run by hand (from
+# eidolon-camera-on: what release_held does, as a command to run by hand (from
 # the serial shell, or from SSH in the Arch root), with dmesg -w open in
 # another window to see the last lines if the phone resets.
 write_camera_on() {
@@ -101,7 +101,7 @@ write_camera_on() {
 for d in $HOLD_DEVICES; do
     p=/sys/bus/platform/devices/\$d
     [ -w "\$p/driver_override" ] || { echo "no device \$d"; continue; }
-    echo "op13-camera-on: binding \$d" > /dev/kmsg
+    echo "eidolon-camera-on: binding \$d" > /dev/kmsg
     echo > "\$p/driver_override"
     [ -e "\$p/driver" ] || echo "\$d" > /sys/bus/platform/drivers_probe
     if [ -e "\$p/driver" ]; then echo "bound: \$d"; else echo "still unbound: \$d"; fi
@@ -153,7 +153,7 @@ fi
 cmdline="$(cat /proc/cmdline)"
 has_flag() { case " $cmdline " in *" $1 "*) return 0 ;; esac; return 1; }
 DIRECT=0
-has_flag op13.direct=1 && DIRECT=1
+has_flag eidolon.direct=1 && DIRECT=1
 if [ "$DIRECT" = 1 ]; then
     log "stage 2 on $(uname -r), direct boot (no stage 1, no kexec)"
     log "command line: $cmdline"
@@ -179,28 +179,28 @@ fi
 
 # meta.env from the PC: KEY=VALUE lines, read as data, never sourced.
 ROOT_SHA256=""
-ROOT_URL="http://172.16.42.2:8000/op13-live-root.erofs"
+ROOT_URL="http://172.16.42.2:8000/eidolon-live-root.erofs"
 SHELL_ONLY=0
 PROBE=""
 USB_FAIL=signal
 # busybox (stock LineageOS kernel) or systemd (the rebuilt kernel, which has
 # FHANDLE and DEVTMPFS): what runs the Arch root. handover (rebuilt kernel):
 # busybox and the installer first, then systemd takes over PID 1 on the same
-# root once the install is done (op13-handover, below).
+# root once the install is done (eidolon-handover, below).
 INIT=busybox
 # early: bind the apps SMMU before USB (smmu_first); hold: keep it unbound,
 # the order of build 30, where it was never bound and nothing reset.
 SMMU=early
-# EFS=1 (OP13_EFS=1 on the PC): the UFS driver goes into the Arch root for
-# op13-modem-start, which loads it by hand, read-only. It never loads at boot.
+# EFS=1 (EIDOLON_EFS=1 on the PC): the UFS driver goes into the Arch root for
+# eidolon-modem-start, which loads it by hand, read-only. It never loads at boot.
 EFS=0
-# COPROC=0 (OP13_COPROC=0 on the PC): op13-coproc is not started at boot, so
+# COPROC=0 (EIDOLON_COPROC=0 on the PC): eidolon-coproc is not started at boot, so
 # the DSPs can be started by hand one at a time (kernel #4 reset the phone
 # there, 2026-12-17).
 COPROC=1
-# IMAGE_COMMIT: the PC checkout the image was made from (for /etc/op13-release).
+# IMAGE_COMMIT: the PC checkout the image was made from (for /etc/eidolon-release).
 IMAGE_COMMIT=""
-if [ -r /op13/meta.env ]; then
+if [ -r /eidolon/meta.env ]; then
     while IFS='=' read -r k v; do
         case "$k" in
             ROOT_SHA256) case "$v" in *[!0-9a-f]*|'') ;; *) [ ${#v} -eq 64 ] && ROOT_SHA256="$v" ;; esac ;;
@@ -214,20 +214,20 @@ if [ -r /op13/meta.env ]; then
             COPROC) [ "$v" = 0 ] && COPROC=0 ;;
             IMAGE_COMMIT) case "$v" in *[!0-9a-z-]*|'') ;; *) IMAGE_COMMIT="$(echo "$v" | cut -c1-48)" ;; esac ;;
         esac
-    done < /op13/meta.env
+    done < /eidolon/meta.env
 fi
 if [ "$SMMU" = hold ]; then
     f="/sys/bus/platform/devices/$APPS_SMMU/driver_override"
-    [ -w "$f" ] && echo op13-hold > "$f"
+    [ -w "$f" ] && echo eidolon-hold > "$f"
 fi
 # The USB serial number names the build and the root it expects, so that
 # the PC script can tell whether the phone already runs what it would boot.
-BUILD_ID="$(tr -cd '0-9a-z' < /op13/build.id 2>/dev/null)"
-LIVE_TAG="op13-live-${BUILD_ID:-unknown}-$(echo "${ROOT_SHA256:-none}" | cut -c1-12)"
+BUILD_ID="$(tr -cd '0-9a-z' < /eidolon/build.id 2>/dev/null)"
+LIVE_TAG="eidolon-live-${BUILD_ID:-unknown}-$(echo "${ROOT_SHA256:-none}" | cut -c1-12)"
 [ "$SMMU" = hold ] && LIVE_TAG="$LIVE_TAG-hold"
 [ "$EFS" = 1 ] && LIVE_TAG="$LIVE_TAG-efs"
 [ "$DIRECT" = 1 ] && LIVE_TAG="$LIVE_TAG-direct"
-echo "$LIVE_TAG" > /run/op13-live.id
+echo "$LIVE_TAG" > /run/eidolon-live.id
 
 stop_here() {
     log "STOP: $*"
@@ -241,7 +241,7 @@ STAY=0
 probe_restart() {
     log "probe: $1; restarting into recovery in 5 s"
     sleep 5
-    /bin/op13-reboot recovery
+    /bin/eidolon-reboot recovery
     echo b > /proc/sysrq-trigger
 }
 case "$PROBE" in
@@ -257,7 +257,7 @@ is_blocked() {
     esac
     for b in $DEBUG_BLOCK; do [ "$1" = "$b" ] && return 0; done
     [ "$LATE_HELD" = 1 ] && for b in $LATE_MODULES; do [ "$1" = "$b" ] && return 0; done
-    [ -r /op13/modules.block ] && grep -qx "$1" /op13/modules.block && return 0
+    [ -r /eidolon/modules.block ] && grep -qx "$1" /eidolon/modules.block && return 0
     return 1
 }
 
@@ -297,7 +297,7 @@ DEBUG_LATE_RAIL="ldob5"
 # (late_modules): the touch SPI controller must not start before GPI DMA.
 LATE_MODULES="spi-msm-geni"
 LATE_HELD=1
-has_flag op13.no_late_spi && LATE_HELD=0
+has_flag eidolon.no_late_spi && LATE_HELD=0
 # Retry passes per list; 0 means until a pass loads nothing new.
 LOAD_PASSES=0
 # The modules the single-retry loader of builds up to 14 never reached, in
@@ -341,7 +341,7 @@ MOD_OPTS_ONLY="msm_drm oplus_bsp_tp_custom"
 mod_opts() {
     case " $MOD_OPTS_ONLY " in *" ${1%.ko} "*) ;; *) return 0 ;; esac
     want="$(echo "${1%.ko}" | tr - _)"
-    for w in $(cat "${OP13_CMDLINE:-/proc/cmdline}"); do
+    for w in $(cat "${EIDOLON_CMDLINE:-/proc/cmdline}"); do
         case "$w" in *.*=*) ;; *) continue ;; esac
         [ "$(echo "${w%%.*}" | tr - _)" = "$want" ] && echo "${w#*.}"
     done
@@ -353,7 +353,7 @@ load_list() {
     dir="$1"; list="${2:-modules.load}"
     [ -r "$dir/$list" ] || return 0
     ok=0; bad=0; skipped=0; had=0
-    : > /run/op13-retry
+    : > /run/eidolon-retry
     while read -r m; do
         m="${m##*/}"
         [ -n "$m" ] || continue
@@ -368,33 +368,33 @@ load_list() {
         if insmod "$dir/$m" $(mod_opts "$name") 2>/dev/null; then
             ok=$((ok + 1))
         else
-            echo "$m" >> /run/op13-retry
+            echo "$m" >> /run/eidolon-retry
         fi
     done < "$dir/$list"
     # The lists are not in dependency order (secure_buffer comes before
     # qcom-scm, which comes before gh_rm_drv), and busybox insmod does not
     # resolve dependencies. So retry until a pass loads nothing new; only the
     # errors of the last pass are kept.
-    : > /run/op13-pass.err
+    : > /run/eidolon-pass.err
     passes=0
-    while [ -s /run/op13-retry ]; do
+    while [ -s /run/eidolon-retry ]; do
         [ "${LOAD_PASSES:-0}" -gt 0 ] && [ "$passes" -ge "${LOAD_PASSES:-0}" ] && break
         passes=$((passes + 1))
-        mv /run/op13-retry /run/op13-retry.prev
-        : > /run/op13-retry; : > /run/op13-pass.err; progress=0
+        mv /run/eidolon-retry /run/eidolon-retry.prev
+        : > /run/eidolon-retry; : > /run/eidolon-pass.err; progress=0
         while read -r m; do
-            if insmod "$dir/$m" $(mod_opts "$m") 2>>/run/op13-pass.err; then
+            if insmod "$dir/$m" $(mod_opts "$m") 2>>/run/eidolon-pass.err; then
                 ok=$((ok + 1)); progress=1
             else
-                echo "$m" >> /run/op13-retry
+                echo "$m" >> /run/eidolon-retry
             fi
-        done < /run/op13-retry.prev
+        done < /run/eidolon-retry.prev
         [ "$progress" = 1 ] || break
     done
-    cat /run/op13-pass.err >> /run/op13-modules.err
+    cat /run/eidolon-pass.err >> /run/eidolon-modules.err
     while read -r m; do
-        bad=$((bad + 1)); echo "failed: $dir/$m" >> /run/op13-modules.err
-    done < /run/op13-retry
+        bad=$((bad + 1)); echo "failed: $dir/$m" >> /run/eidolon-modules.err
+    done < /run/eidolon-retry
     log "modules from $dir/$list: $ok loaded, $bad failed, $skipped blocked, $had already in"
 }
 
@@ -404,7 +404,7 @@ load_list() {
 # bootloader, reboot recovery, poweroff. Options like -f are ignored.
 write_power_tools() {
     mkdir -p "$1"
-    cp /bin/op13-reboot "$1/op13-reboot" || return 0
+    cp /bin/eidolon-reboot "$1/eidolon-reboot" || return 0
     # Under systemd its own reboot and poweroff work.
     [ "$INIT" = systemd ] && return 0
     for t in reboot poweroff halt; do
@@ -413,9 +413,9 @@ write_power_tools() {
             echo '# Live mode (written by stage 2): no systemd as PID 1.'
             echo 'sync'
             case "$t" in
-                reboot) echo 'for a; do case "$a" in bootloader|recovery) exec /usr/local/bin/op13-reboot "$a" ;; esac; done'
-                        echo 'exec /usr/local/bin/op13-reboot' ;;
-                *) echo 'exec /usr/local/bin/op13-reboot poweroff' ;;
+                reboot) echo 'for a; do case "$a" in bootloader|recovery) exec /usr/local/bin/eidolon-reboot "$a" ;; esac; done'
+                        echo 'exec /usr/local/bin/eidolon-reboot' ;;
+                *) echo 'exec /usr/local/bin/eidolon-reboot poweroff' ;;
             esac
         } > "$1/$t"
         chmod 0755 "$1/$t"
@@ -437,9 +437,9 @@ sleep 20
 for p in /sys/devices/system/cpu/cpufreq/policy*; do
     grep -qw schedutil "$p/scaling_available_governors" 2>/dev/null || continue
     if timeout 10 sh -c "echo schedutil > $p/scaling_governor"; then
-        echo "op13-governor: ${p##*/} schedutil" > /dev/kmsg
+        echo "eidolon-governor: ${p##*/} schedutil" > /dev/kmsg
     else
-        echo "op13-governor: ${p##*/} could not switch" > /dev/kmsg
+        echo "eidolon-governor: ${p##*/} could not switch" > /dev/kmsg
     fi
 done
 GOV
@@ -448,7 +448,7 @@ GOV
 
 # Whether the kernel's PD mapper knows this SoC: the rebuilt kernel's
 # qcom_pd_mapper carries a "qcom,sun" match (ci/linux/build_kernel.sh), the
-# LineageOS one does not. op13-coproc reads the answer and starts pd-mapper
+# LineageOS one does not. eidolon-coproc reads the answer and starts pd-mapper
 # only when it is not "sun".
 write_pdm_flag() {
     for f in /lib/modules/qcom_pd_mapper.ko $(find "$M" -name qcom_pd_mapper.ko 2>/dev/null); do
@@ -460,13 +460,13 @@ write_pdm_flag() {
 }
 
 # EFS mode: the first-stage UFS modules (never loaded here) are copied into
-# the Arch root with their load order, for op13-modem-start. RPMB, SD/MMC
+# the Arch root with their load order, for eidolon-modem-start. RPMB, SD/MMC
 # and OPLUS's own UFS add-ons stay out.
 copy_efs_modules() {
     # The UFS modules (never rpmb, sdhci or mmc) and whatever they need from
     # modules.dep: build 39 left out ufs-oplus-dbg, so ufs_qcom did not load
     # (unknown symbols). No vendor names here; the list comes from the phone.
-    d=/newroot/usr/lib/op13-live/efs
+    d=/newroot/usr/lib/eidolon-live/efs
     mkdir -p "$d"; : > "$d/modules.load"
     want=""
     for list in modules.load modules.load.recovery; do
@@ -505,12 +505,12 @@ copy_efs_modules() {
         grep -qx "$m" "$d/modules.load" && continue
         cp "/lib/modules/$m.ko" "$d/" && echo "$m" >> "$d/modules.load"
     done
-    log "EFS mode: $(grep -c . "$d/modules.load") UFS modules ready for op13-modem-start (not loaded): $(tr '\n' ' ' < "$d/modules.load")"
-    # udev runs under busybox too (op13-netd): any disk it sees is made
-    # read-only first, besides op13-modem-start's own pass.
+    log "EFS mode: $(grep -c . "$d/modules.load") UFS modules ready for eidolon-modem-start (not loaded): $(tr '\n' ' ' < "$d/modules.load")"
+    # udev runs under busybox too (eidolon-netd): any disk it sees is made
+    # read-only first, besides eidolon-modem-start's own pass.
     mkdir -p /newroot/etc/udev/rules.d
     echo 'SUBSYSTEM=="block", KERNEL=="sd*", RUN+="/usr/bin/blockdev --setro /dev/%k"' \
-        > /newroot/etc/udev/rules.d/00-op13-efs-readonly.rules
+        > /newroot/etc/udev/rules.d/00-eidolon-efs-readonly.rules
 }
 
 # systemd as PID 1 of the Arch root (INIT=systemd, rebuilt kernel only).
@@ -520,28 +520,28 @@ copy_efs_modules() {
 # as with the busybox shell), no coldplug (systemd-udev-trigger masked: the
 # vendor modules and the camera block stay manual steps) and the storage
 # modules refused to modprobe and udev alike.
-# /etc/op13-release: this boot's image and kernel, then where the root came
+# /etc/eidolon-release: this boot's image and kernel, then where the root came
 # from (its release.build).
 write_release() {
     {
-        echo "OP13_BUILD=${BUILD_ID:-unknown}"
-        echo "OP13_TAG=$LIVE_TAG"
-        echo "OP13_BOOT=$([ "$DIRECT" = 1 ] && echo direct || echo kexec)"
-        echo "OP13_IMAGE_COMMIT=${IMAGE_COMMIT:-unknown}"
-        echo "OP13_KERNEL=$(uname -r)"
-        echo "OP13_INIT=$INIT"
-        echo "OP13_ROOT_SHA256=$ROOT_SHA256"
-        echo "OP13_ROOT_SOURCE=$([ "${EMBEDDED:-0}" = 1 ] && echo image || echo usb)"
-        cat /newroot/usr/lib/op13/release.build 2>/dev/null
+        echo "EIDOLON_BUILD=${BUILD_ID:-unknown}"
+        echo "EIDOLON_TAG=$LIVE_TAG"
+        echo "EIDOLON_BOOT=$([ "$DIRECT" = 1 ] && echo direct || echo kexec)"
+        echo "EIDOLON_IMAGE_COMMIT=${IMAGE_COMMIT:-unknown}"
+        echo "EIDOLON_KERNEL=$(uname -r)"
+        echo "EIDOLON_INIT=$INIT"
+        echo "EIDOLON_ROOT_SHA256=$ROOT_SHA256"
+        echo "EIDOLON_ROOT_SOURCE=$([ "${EMBEDDED:-0}" = 1 ] && echo image || echo usb)"
+        cat /newroot/usr/lib/eidolon/release.build 2>/dev/null
     } > "$1"
 }
 
 # The PMIC clock on this phone counts from 1970 (Android keeps its offset
 # in /data), so the system time starts in 1970 and gpg calls every key one
 # from the future (pacman-key failed, 2026-12-18). The time the root was
-# built is a floor; op13-pacman-init sets the real time from the network.
+# built is a floor; eidolon-pacman-init sets the real time from the network.
 clock_floor() {
-    built="$(sed -n 's/^OP13_ROOT_BUILT=\([0-9-]*\)T\([0-9:]*\)Z$/\1 \2/p' /newroot/usr/lib/op13/release.build 2>/dev/null)"
+    built="$(sed -n 's/^EIDOLON_ROOT_BUILT=\([0-9-]*\)T\([0-9:]*\)Z$/\1 \2/p' /newroot/usr/lib/eidolon/release.build 2>/dev/null)"
     [ -n "$built" ] || return 0
     now="$(date -u +%s)"
     want="$(date -u -d "$built" +%s 2>/dev/null)" || return 0
@@ -554,40 +554,40 @@ prepare_systemd() {
     u=/newroot/etc/systemd/system
     mkdir -p "$u/multi-user.target.wants" "$u/getty.target.wants" \
         "$u/serial-getty@ttyGS0.service.d" /newroot/etc/modprobe.d
-    cat > "$u/op13-live-sshd.service" <<'UNIT'
+    cat > "$u/eidolon-live-sshd.service" <<'UNIT'
 [Unit]
-Description=SSH on the USB link of the op13 live boot
+Description=SSH on the USB link of the eidolon live boot
 After=network.target
 
 [Service]
-ExecStart=/usr/lib/op13-live/sshd-run
+ExecStart=/usr/lib/eidolon-live/sshd-run
 Restart=always
 RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-    ln -sf ../op13-live-sshd.service "$u/multi-user.target.wants/op13-live-sshd.service"
-    cat > "$u/op13-governor.service" <<'UNIT'
+    ln -sf ../eidolon-live-sshd.service "$u/multi-user.target.wants/eidolon-live-sshd.service"
+    cat > "$u/eidolon-governor.service" <<'UNIT'
 [Unit]
-Description=schedutil CPU governor once SSH is up (op13 live boot)
-After=op13-live-sshd.service
+Description=schedutil CPU governor once SSH is up (eidolon live boot)
+After=eidolon-live-sshd.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/lib/op13-live/governor
+ExecStart=/usr/lib/eidolon-live/governor
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-    ln -sf ../op13-governor.service "$u/multi-user.target.wants/op13-governor.service"
+    ln -sf ../eidolon-governor.service "$u/multi-user.target.wants/eidolon-governor.service"
     # udev's coldplug is off (systemd-udev-trigger masked), so the devices
     # that already exist need one trigger: net before NetworkManager can see
-    # them (as op13-netd does under busybox), tty so dev-ttyGS0.device exists
+    # them (as eidolon-netd does under busybox), tty so dev-ttyGS0.device exists
     # and serial-getty does not wait 90 s for it.
-    cat > "$u/op13-udev-trigger.service" <<'UNIT'
+    cat > "$u/eidolon-udev-trigger.service" <<'UNIT'
 [Unit]
-Description=Trigger udev for existing network and serial devices (op13 live boot)
+Description=Trigger udev for existing network and serial devices (eidolon live boot)
 After=systemd-udevd.service
 Before=NetworkManager.service
 
@@ -600,35 +600,35 @@ ExecStart=/usr/bin/udevadm settle -t 20
 [Install]
 WantedBy=multi-user.target
 UNIT
-    ln -sf ../op13-udev-trigger.service "$u/multi-user.target.wants/op13-udev-trigger.service"
+    ln -sf ../eidolon-udev-trigger.service "$u/multi-user.target.wants/eidolon-udev-trigger.service"
     # The panel comes on by itself once SSH is up (build 37: the bootloader's
-    # panel from the command line, colour bars by op13-drm-test).
-    cat > "$u/op13-display.service" <<'UNIT'
+    # panel from the command line, colour bars by eidolon-drm-test).
+    cat > "$u/eidolon-display.service" <<'UNIT'
 [Unit]
-Description=Display on once SSH is up (op13 live boot)
-After=op13-live-sshd.service
+Description=Display on once SSH is up (eidolon live boot)
+After=eidolon-live-sshd.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/op13-display-on
+ExecStart=/usr/local/bin/eidolon-display-on
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-    ln -sf ../op13-display.service "$u/multi-user.target.wants/op13-display.service"
+    ln -sf ../eidolon-display.service "$u/multi-user.target.wants/eidolon-display.service"
     # The touch controller reports only while the panel is on (build 37:
-    # evtest silent, then swipes with op13-drm-test 0 running), so a black
-    # frame keeps it on. Stop it before op13-drm-test or a compositor.
+    # evtest silent, then swipes with eidolon-drm-test 0 running), so a black
+    # frame keeps it on. Stop it before eidolon-drm-test or a compositor.
     # With the installer in the root (screen-run): the installer UI, which
     # falls back to the black frame itself, so it is started again always.
-    screen=/usr/local/bin/op13-drm-test\ hold; screen_restart=on-failure
-    if [ -x /newroot/usr/lib/op13-live/screen-run ]; then
-        screen=/usr/lib/op13-live/screen-run; screen_restart=always
+    screen=/usr/local/bin/eidolon-drm-test\ hold; screen_restart=on-failure
+    if [ -x /newroot/usr/lib/eidolon-live/screen-run ]; then
+        screen=/usr/lib/eidolon-live/screen-run; screen_restart=always
     fi
-    cat > "$u/op13-screen.service" <<UNIT
+    cat > "$u/eidolon-screen.service" <<UNIT
 [Unit]
-Description=Panel on with a black frame or the installer UI, so touch reports (op13 live boot)
-After=op13-display.service
+Description=Panel on with a black frame or the installer UI, so touch reports (eidolon live boot)
+After=eidolon-display.service
 StartLimitIntervalSec=120
 StartLimitBurst=6
 
@@ -640,32 +640,32 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
-    ln -sf ../op13-screen.service "$u/multi-user.target.wants/op13-screen.service"
+    ln -sf ../eidolon-screen.service "$u/multi-user.target.wants/eidolon-screen.service"
     # The DSPs as early as possible (the battery gauge gives up ~300 s after
     # boot): vendor_dlkm, PD mapper, ADSP/CDSP/SoCCP, GPU. Never the modem.
-    if [ -x /newroot/usr/local/bin/op13-coproc ] && [ "$COPROC" = 1 ]; then
-        cat > "$u/op13-coproc.service" <<'UNIT'
+    if [ -x /newroot/usr/local/bin/eidolon-coproc ] && [ "$COPROC" = 1 ]; then
+        cat > "$u/eidolon-coproc.service" <<'UNIT'
 [Unit]
-Description=DSPs, PD mapper and GPU, early (op13 live boot; never the modem)
+Description=DSPs, PD mapper and GPU, early (eidolon live boot; never the modem)
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 KillMode=process
-ExecStart=/usr/local/bin/op13-coproc
+ExecStart=/usr/local/bin/eidolon-coproc
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-        ln -sf ../op13-coproc.service "$u/multi-user.target.wants/op13-coproc.service"
+        ln -sf ../eidolon-coproc.service "$u/multi-user.target.wants/eidolon-coproc.service"
     fi
     # EFS mode: any disk that shows up is read-only before udev's other rules.
     if [ "$EFS" = 1 ]; then
         mkdir -p /newroot/etc/udev/rules.d
         echo 'SUBSYSTEM=="block", KERNEL=="sd*", RUN+="/usr/bin/blockdev --setro /dev/%k"' \
-            > /newroot/etc/udev/rules.d/00-op13-efs-readonly.rules
+            > /newroot/etc/udev/rules.d/00-eidolon-efs-readonly.rules
     fi
-    cat > "$u/serial-getty@ttyGS0.service.d/op13-live.conf" <<'UNIT'
+    cat > "$u/serial-getty@ttyGS0.service.d/eidolon-live.conf" <<'UNIT'
 [Service]
 ExecStart=
 ExecStart=-/usr/bin/agetty --autologin root --noclear --keep-baud 115200 - $TERM
@@ -681,30 +681,30 @@ UNIT
     ln -sf /usr/lib/systemd/system/multi-user.target "$u/default.target"
     {
         echo "# Live mode (written by stage 2): storage drivers never load."
-        find /lib/modules /newroot/usr/lib/op13-live/modules -name '*.ko' 2>/dev/null |
+        find /lib/modules /newroot/usr/lib/eidolon-live/modules -name '*.ko' 2>/dev/null |
         while read -r f; do
             n="${f##*/}"; n="${n%.ko}"
             is_blocked "$n" || continue
             n="$(echo "$n" | tr - _)"
             echo "blacklist $n"; echo "install $n /bin/false"
         done | sort -u
-    } > /newroot/etc/modprobe.d/op13-live-storage.conf
+    } > /newroot/etc/modprobe.d/eidolon-live-storage.conf
 }
 
-# The dlkm modules of the Arch root, by op13-load-dlkm inside it (kmod's
+# The dlkm modules of the Arch root, by eidolon-load-dlkm inside it (kmod's
 # insmod, each module with its chain in depmod's order; busybox insmod
 # loaded none of them in build 28). Only system_dlkm at boot: vendor_dlkm
-# is a manual step over SSH (op13-load-dlkm vendor_dlkm), so that a reset
+# is a manual step over SSH (eidolon-load-dlkm vendor_dlkm), so that a reset
 # there leaves the last module named on the screen.
 load_dlkm() {
-    mkdir -p /newroot/usr/local/bin /newroot/run/op13-live
-    cp /bin/op13-load-dlkm /newroot/usr/local/bin/ || { log "no op13-load-dlkm"; return 0; }
-    [ -r /op13/modules.block ] && cp /op13/modules.block /newroot/usr/lib/op13-live/modules.block
+    mkdir -p /newroot/usr/local/bin /newroot/run/eidolon-live
+    cp /bin/eidolon-load-dlkm /newroot/usr/local/bin/ || { log "no eidolon-load-dlkm"; return 0; }
+    [ -r /eidolon/modules.block ] && cp /eidolon/modules.block /newroot/usr/lib/eidolon-live/modules.block
     if [ ! -x /newroot/usr/bin/modprobe ] || [ ! -x /newroot/usr/bin/depmod ]; then
         log "no kmod in the Arch root; dlkm modules not loaded"; return 0
     fi
-    chroot /newroot /usr/local/bin/op13-load-dlkm system_dlkm > /run/op13-dlkm.log 2>&1
-    grep -v '^op13-load-dlkm: + ' /run/op13-dlkm.log | while read -r l; do log "$l"; done
+    chroot /newroot /usr/local/bin/eidolon-load-dlkm system_dlkm > /run/eidolon-dlkm.log 2>&1
+    grep -v '^eidolon-load-dlkm: + ' /run/eidolon-dlkm.log | while read -r l; do log "$l"; done
 }
 
 
@@ -722,7 +722,7 @@ usb_report() {
     if [ -r /sys/kernel/debug/devices_deferred ]; then
         head -n 60 /sys/kernel/debug/devices_deferred | while read -r l; do log "report: deferred: $l"; done
     fi
-    grep -v '^$' /run/op13-modules.err 2>/dev/null | head -n 60 | while read -r l; do log "report: module: $l"; done
+    grep -v '^$' /run/eidolon-modules.err 2>/dev/null | head -n 60 | while read -r l; do log "report: module: $l"; done
 }
 
 bc_lines=0
@@ -734,8 +734,8 @@ log "bootconfig from the bootloader: ${bc_lines:-0} lines"
 # root is mounted waits the whole timeout instead of failing. 2026-12-19:
 # qcom_q6v5_pas auto_boot asked for adsp/cdsp/soccp at 4.7 s (there is no
 # remoteproc.auto_boot parameter; it is per resource in the driver), fell back
-# to sysfs and blocked op13-coproc's start until 66.5 s. Fail at once instead;
-# op13-coproc starts the DSPs after the root and its firmware path are ready.
+# to sysfs and blocked eidolon-coproc's start until 66.5 s. Fail at once instead;
+# eidolon-coproc starts the DSPs after the root and its firmware path are ready.
 if [ -w /proc/sys/kernel/firmware_config/force_sysfs_fallback ]; then
     echo 0 > /proc/sys/kernel/firmware_config/force_sysfs_fallback
     log "firmware sysfs fallback off: no helper in live mode"
@@ -745,7 +745,7 @@ fi
 LOAD_PASSES=1
 load_list /lib/modules
 # Recovery's own extra modules (USB for adb on many Qualcomm phones).
-: > /run/op13-modules.err
+: > /run/eidolon-modules.err
 load_list /lib/modules modules.load.recovery
 LOAD_PASSES=0
 has_device() {
@@ -758,7 +758,7 @@ has_device() {
 # then each rail but DEBUG_SKIP_RAIL is bound, one after another.
 bind_one_at_a_time() {
     echo 0 > /sys/bus/platform/drivers_autoprobe
-    insmod "/lib/modules/$1.ko" $(mod_opts "$1") 2>>/run/op13-modules.err || echo "failed: $1" >> /run/op13-modules.err
+    insmod "/lib/modules/$1.ko" $(mod_opts "$1") 2>>/run/eidolon-modules.err || echo "failed: $1" >> /run/eidolon-modules.err
     echo 1 > /sys/bus/platform/drivers_autoprobe
     sleep 1
     drv=/sys/bus/platform/drivers/qcom,rpmh-regulator
@@ -769,30 +769,30 @@ bind_one_at_a_time() {
             *) continue ;;
         esac
         case "${d##*/}" in
-            *rpmh-regulator-$DEBUG_SKIP_RAIL) echo "not bound: ${d##*/}" >> /run/op13-modules.err ;;
-            *) echo "${d##*/}" > "$drv/bind" 2>/dev/null || echo "bind failed: ${d##*/}" >> /run/op13-modules.err ;;
+            *rpmh-regulator-$DEBUG_SKIP_RAIL) echo "not bound: ${d##*/}" >> /run/eidolon-modules.err ;;
+            *) echo "${d##*/}" > "$drv/bind" 2>/dev/null || echo "bind failed: ${d##*/}" >> /run/eidolon-modules.err ;;
         esac
     done
 }
 n=0
 for m in $SLOW_MODULES; do n=$((n + 1)); done
 # Not under QEMU (ci/live/qemu_smoke.sh): it has none of these modules.
-has_flag op13.qemu && SLOW_MODULES=""
+has_flag eidolon.qemu && SLOW_MODULES=""
 log "loading $n more modules one at a time"
 for m in $SLOW_MODULES; do
     if [ "$m" = "$DEBUG_BIND" ] && ! is_loaded "$m" && [ -f "/lib/modules/$m.ko" ]; then
         bind_one_at_a_time "$m"
     elif ! is_loaded "$m" && ! is_blocked "$m" && [ -f "/lib/modules/$m.ko" ]; then
-        insmod "/lib/modules/$m.ko" $(mod_opts "$m") 2>>/run/op13-modules.err || echo "failed: $m" >> /run/op13-modules.err
+        insmod "/lib/modules/$m.ko" $(mod_opts "$m") 2>>/run/eidolon-modules.err || echo "failed: $m" >> /run/eidolon-modules.err
     fi
 done
 # Anything else either list still has.
 load_list /lib/modules modules.load.recovery
 # Some of modules.load need modules that only the recovery list has, so give
 # modules.load one more go now. The first go's errors are stale by then.
-mv /run/op13-modules.err /run/op13-modules.err.recovery
+mv /run/eidolon-modules.err /run/eidolon-modules.err.recovery
 load_list /lib/modules
-cat /run/op13-modules.err.recovery >> /run/op13-modules.err
+cat /run/eidolon-modules.err.recovery >> /run/eidolon-modules.err
 guard_block_devices || stop_here "a block device appeared after the first-stage modules"
 
 [ "$PROBE" = modules ] && probe_restart "first-stage modules loaded"
@@ -825,7 +825,7 @@ rescue_key_held() {
     return 1
 }
 mkdir -p /dev/input
-if ! has_flag op13.qemu && rescue_key_held; then
+if ! has_flag eidolon.qemu && rescue_key_held; then
     log "rescue: key $RESCUE_CODE held at boot"
     stop_here "rescue key held: USB serial shell only, no Arch root"
     RESCUE=1
@@ -853,7 +853,7 @@ is_bound() {
 # 2026-12-18: a boot left the SMMU unbound: its retries
 # ("TBU failed probe") stopped at 1.7 s and never came back, so it was held
 # and the Wi-Fi PCIe link later started without it; waking the Wi-Fi chip
-# reset the phone (op13-modem-start now refuses that). smmu_why logs what it
+# reset the phone (eidolon-modem-start now refuses that). smmu_why logs what it
 # still waits for, and smmu_first asks the kernel to probe it and its
 # unbound suppliers once more before it gives up.
 smmu_why() {
@@ -903,8 +903,8 @@ smmu_first() {
     done
     smmu_why
     f="/sys/bus/platform/devices/$APPS_SMMU/driver_override"
-    [ -w "$f" ] && echo op13-hold > "$f"
-    log "apps-smmu still unbound after 15 s; held, so devices start without it (Wi-Fi stays off: op13-modem-start)"
+    [ -w "$f" ] && echo eidolon-hold > "$f"
+    log "apps-smmu still unbound after 15 s; held, so devices start without it (Wi-Fi stays off: eidolon-modem-start)"
     return 1
 }
 # --- Touch: the SPI controller needs GPI DMA ---------------------------------
@@ -936,23 +936,23 @@ late_modules() {
     for m in $LATE_MODULES; do
         is_loaded "$m" && continue
         [ -f "/lib/modules/$m.ko" ] || continue
-        insmod "/lib/modules/$m.ko" $(mod_opts "$m") 2>>/run/op13-modules.err || echo "failed: $m" >> /run/op13-modules.err
+        insmod "/lib/modules/$m.ko" $(mod_opts "$m") 2>>/run/eidolon-modules.err || echo "failed: $m" >> /run/eidolon-modules.err
     done
     # Anything in the lists that needed them.
     load_list /lib/modules
     ( sleep 3; has_touch && log "touch: touchpanel input up" || log "touch: no touchpanel input 3 s after $LATE_MODULES" ) &
 }
 
-if [ "$SMMU" = early ] && ! has_flag op13.qemu; then
+if [ "$SMMU" = early ] && ! has_flag eidolon.qemu; then
     smmu_first
 else
-    log "apps-smmu held (SMMU=$SMMU); the camera CRM/RSC wait for op13-camera-on"
+    log "apps-smmu held (SMMU=$SMMU); the camera CRM/RSC wait for eidolon-camera-on"
 fi
 late_modules
 
 
 # --- USB link to the PC: NCM network + ACM serial shell ---------------------
-G=/sys/kernel/config/usb_gadget/op13
+G=/sys/kernel/config/usb_gadget/eidolon
 # Without Android the charger firmware may never report the cable's role:
 # ask every role switch for device mode while waiting for the controller.
 # Where the USB chain stops, as a number sent out as timing when no USB
@@ -1062,7 +1062,7 @@ force_device_role() {
 }
 # The kernel's answer to binding the late rail, for the USB code: builds 23
 # and 24 showed it still unbound afterwards.
-: > /run/op13-late-rail.err
+: > /run/eidolon-late-rail.err
 if [ -n "$DEBUG_LATE_RAIL" ]; then
     log "binding rail $DEBUG_LATE_RAIL in 3 s"
     sleep 3
@@ -1070,7 +1070,7 @@ if [ -n "$DEBUG_LATE_RAIL" ]; then
         [ -e "$d" ] || continue
         [ -e "$d/driver" ] && continue
         e="$( { echo "${d##*/}" > /sys/bus/platform/drivers/qcom,rpmh-regulator/bind; } 2>&1 )" \
-            && log "bound ${d##*/}" || { log "could not bind ${d##*/}: $e"; echo "$e" >> /run/op13-late-rail.err; }
+            && log "bound ${d##*/}" || { log "could not bind ${d##*/}: $e"; echo "$e" >> /run/eidolon-late-rail.err; }
     done
     sleep 5
 fi
@@ -1095,7 +1095,7 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
     echo 0x0104 > "$G/idProduct"
     echo "$LIVE_TAG" > "$G/strings/0x409/serialnumber"
     echo "OnePlus 13 live" > "$G/strings/0x409/product"
-    echo "op13" > "$G/configs/c.1/strings/0x409/configuration"
+    echo "eidolon" > "$G/configs/c.1/strings/0x409/configuration"
     mkdir -p "$G/functions/ncm.usb0" "$G/functions/acm.GS0"
     ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/" 2>/dev/null
     ln -s "$G/functions/acm.GS0" "$G/configs/c.1/" 2>/dev/null
@@ -1104,8 +1104,8 @@ if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
     IFACE="$(cat "$G/functions/ncm.usb0/ifname" 2>/dev/null)"
     log "USB gadget on $UDC, network interface ${IFACE:-none}"
     # Build 29 bound them here and the phone reset a few seconds later, so
-    # that is now a manual step: op13-camera-on (see write_camera_on).
-    write_camera_on /bin/op13-camera-on
+    # that is now a manual step: eidolon-camera-on (see write_camera_on).
+    write_camera_on /bin/eidolon-camera-on
 else
     log "no USB device controller came up"
     usb_report
@@ -1115,7 +1115,7 @@ else
     # USB_BASE + 30 x code s after stage 2 began; the PC sees Android come back
     # that much later (docs/LIVE_MODE.md has the table). A power-off with
     # the cable in turns the phone straight back on, so it tells nothing.
-    if ! has_flag op13.qemu; then
+    if ! has_flag eidolon.qemu; then
         case "$USB_FAIL" in
             signal)
                 code="$(usb_code)"
@@ -1125,23 +1125,23 @@ else
                 log "flash LEDs: $(ls /sys/class/leds 2>/dev/null | grep -iE 'torch|switch|flash' | tr '\n' ' ')"
                 blink_code "$code" &
                 sleep "$left"
-                /bin/op13-reboot ;;
+                /bin/eidolon-reboot ;;
             restart)
                 log "restarting in 60 s"
                 sleep 60
-                /bin/op13-reboot recovery ;;
+                /bin/eidolon-reboot recovery ;;
             *)
                 log "powering off in 30 s"
                 sleep 30
-                /bin/op13-reboot poweroff ;;
+                /bin/eidolon-reboot poweroff ;;
         esac
     fi
 fi
 
 # Emulator check only (ci/live/qemu_smoke.sh): QEMU has no USB gadget, so its
 # virtual network card stands in for the USB link, with the PC at the same
-# address. On the phone op13.qemu is never on the command line.
-if [ -z "$IFACE" ] && has_flag op13.qemu && [ -d /sys/class/net/eth0 ]; then
+# address. On the phone eidolon.qemu is never on the command line.
+if [ -z "$IFACE" ] && has_flag eidolon.qemu && [ -d /sys/class/net/eth0 ]; then
     IFACE=eth0
     QEMU_NET=1
     log "emulator network on eth0"
@@ -1167,12 +1167,12 @@ EOF
 fi
 
 # --- Arch root in RAM ---------------------------------------------------------
-has_flag op13.shell && stop_here "op13.shell on the command line"
+has_flag eidolon.shell && stop_here "eidolon.shell on the command line"
 [ "$SHELL_ONLY" = 1 ] && stop_here "built with --shell-only"
 [ -n "$ROOT_SHA256" ] || stop_here "no root image checksum was packed"
-# A root packed into the boot image itself (OP13_ROOT_IN_IMAGE=1) needs no PC.
+# A root packed into the boot image itself (EIDOLON_ROOT_IN_IMAGE=1) needs no PC.
 EMBEDDED=0
-[ -f /op13/root.erofs ] && EMBEDDED=1
+[ -f /eidolon/root.erofs ] && EMBEDDED=1
 [ -n "$IFACE" ] || [ "$EMBEDDED" = 1 ] || stop_here "no USB network"
 
 if [ "$STAY" = 0 ]; then
@@ -1182,7 +1182,7 @@ if [ "$STAY" = 0 ]; then
     i=0; got=""
     if [ "$EMBEDDED" = 1 ]; then
         log "root packed in the boot image; checking it"
-        mv /op13/root.erofs /ram/root.erofs
+        mv /eidolon/root.erofs /ram/root.erofs
         got="$(sha256sum /ram/root.erofs | cut -d' ' -f1)"
         [ "$got" = "$ROOT_SHA256" ] || log "packed root: checksum mismatch ($got)"
         i=150
@@ -1213,7 +1213,7 @@ upper_on_ext2() {
     [ -n "$kb" ] && [ "$kb" -gt 8388608 ] && kb=8388608
     [ -n "$kb" ] && [ "$kb" -gt 65536 ] || return 1
     dd if=/dev/zero of=/ram/rw.img bs=1k count=0 seek="$kb" 2>/dev/null &&
-        mke2fs -F -m 0 -i 65536 -I 256 -L op13rw /ram/rw.img >/dev/null 2>&1 || return 1
+        mke2fs -F -m 0 -i 65536 -I 256 -L eidolonrw /ram/rw.img >/dev/null 2>&1 || return 1
     RWLOOP="$(losetup -f)" && losetup "$RWLOOP" /ram/rw.img || return 1
     mount -t ext4 "$RWLOOP" /ram/rw 2>/dev/null || mount -t ext2 "$RWLOOP" /ram/rw 2>/dev/null ||
         { losetup -d "$RWLOOP"; return 1; }
@@ -1232,7 +1232,7 @@ if [ "$STAY" = 0 ]; then
     if losetup -r "$LOOP" /ram/root.erofs &&
        mount -t erofs -o ro "$LOOP" /ram/lower &&
        mount -t overlay overlay -o lowerdir=/ram/lower,upperdir=/ram/rw/upper,workdir=/ram/rw/work /newroot &&
-       [ -f /newroot/etc/op13-live ]; then
+       [ -f /newroot/etc/eidolon-live ]; then
         log "Arch root mounted on a RAM overlay"
         # With a tmpfs upper the pacman database at least lives in plain
         # RAM, so pacman can drop the entries of the versions it replaces.
@@ -1243,28 +1243,28 @@ if [ "$STAY" = 0 ]; then
                 log "pacman database on plain RAM (tmpfs upper)"
         fi
     else
-        stop_here "root image did not mount or is not an op13 live root"
+        stop_here "root image did not mount or is not an eidolon live root"
     fi
 fi
 
 if [ "$STAY" = 0 ]; then
     for d in dev proc sys run tmp; do mkdir -p "/newroot/$d"; done
-    write_camera_on /newroot/usr/local/bin/op13-camera-on
-    write_display_on /newroot/usr/local/bin/op13-display-on
-    write_governor /newroot/usr/lib/op13-live/governor
-    cp /bin/op13-drm-test /newroot/usr/local/bin/ 2>/dev/null || log "no op13-drm-test"
+    write_camera_on /newroot/usr/local/bin/eidolon-camera-on
+    write_display_on /newroot/usr/local/bin/eidolon-display-on
+    write_governor /newroot/usr/lib/eidolon-live/governor
+    cp /bin/eidolon-drm-test /newroot/usr/local/bin/ 2>/dev/null || log "no eidolon-drm-test"
     # The on-screen installer (LVGL, DRM + touch), in this ramdisk since 2026-12-18.
-    [ -x /bin/op13-ui ] && cp /bin/op13-ui /newroot/usr/local/bin/ 2>/dev/null
-    [ -f /bin/op13-ui.licenses ] && mkdir -p /newroot/usr/share/licenses/op13-ui && cp /bin/op13-ui.licenses /newroot/usr/share/licenses/op13-ui/LICENSES 2>/dev/null
+    [ -x /bin/eidolon-ui ] && cp /bin/eidolon-ui /newroot/usr/local/bin/ 2>/dev/null
+    [ -f /bin/eidolon-ui.licenses ] && mkdir -p /newroot/usr/share/licenses/eidolon-ui && cp /bin/eidolon-ui.licenses /newroot/usr/share/licenses/eidolon-ui/LICENSES 2>/dev/null
     write_power_tools /newroot/usr/local/bin
     # dmesg -w without the lines that repeat for ever in live mode: the
     # charger driver's retries (about 30 a second), the IPA asking for its
     # firmware (ipa_fws, on the modem partition) twice a second, and the USB
-    # audio switch's reset poll every 15 s. op13-dmesg -a shows everything.
+    # audio switch's reset poll every 15 s. eidolon-dmesg -a shows everything.
     printf '%s\n' '#!/bin/sh' \
         '[ "${1:-}" = -a ] && { shift; exec dmesg -w "$@"; }' \
         'exec dmesg -w "$@" | grep --line-buffered -vE "OPLUS_CHG|ipa_fws|ipa_smmu_perph_cb_probe|wcd_usbss_is_in_reset"' \
-        > /newroot/usr/local/bin/op13-dmesg && chmod 0755 /newroot/usr/local/bin/op13-dmesg
+        > /newroot/usr/local/bin/eidolon-dmesg && chmod 0755 /newroot/usr/local/bin/eidolon-dmesg
     mount --rbind /dev /newroot/dev
     mount --rbind /proc /newroot/proc
     mount --rbind /sys /newroot/sys
@@ -1275,14 +1275,14 @@ if [ "$STAY" = 0 ]; then
     fi
     # No Android ueventd here to answer firmware requests from user space.
     [ -w /sys/class/firmware/timeout ] && echo 1 > /sys/class/firmware/timeout
-    M=/newroot/usr/lib/op13-live/modules
+    M=/newroot/usr/lib/eidolon-live/modules
     load_dlkm
-    write_pdm_flag /newroot/usr/lib/op13-live/pdm-kernel
+    write_pdm_flag /newroot/usr/lib/eidolon-live/pdm-kernel
     [ "$EFS" = 1 ] && copy_efs_modules
     # So that the logs can be read over SSH (the Arch root has its own /run).
-    mkdir -p /newroot/run/op13-live
-    cp /run/op13-*.log /run/op13-*.err* /run/op13-live.id /newroot/run/op13-live/ 2>/dev/null
-    write_release /newroot/etc/op13-release
+    mkdir -p /newroot/run/eidolon-live
+    cp /run/eidolon-*.log /run/eidolon-*.err* /run/eidolon-live.id /newroot/run/eidolon-live/ 2>/dev/null
+    write_release /newroot/etc/eidolon-release
     clock_floor
     guard_block_devices || stop_here "a block device appeared after the vendor modules"
 fi
@@ -1295,7 +1295,7 @@ if [ "$STAY" = 0 ] && [ "$INIT" = systemd ]; then
         [ -w /sys/module/firmware_class/parameters/path ] &&
             printf '%s' /usr/lib/firmware > /sys/module/firmware_class/parameters/path
         log "handing over to systemd; ssh root@172.16.42.1 once it is up (all changes stay in RAM)"
-        cp /run/op13-*.log /newroot/run/op13-live/ 2>/dev/null
+        cp /run/eidolon-*.log /newroot/run/eidolon-live/ 2>/dev/null
         exec /bin/busybox switch_root /newroot /usr/lib/systemd/systemd
     fi
     log "no systemd in the Arch root; busybox init instead"
@@ -1303,21 +1303,21 @@ fi
 
 # --- Later hand-over to systemd (INIT=handover, rebuilt kernel only) --------
 # busybox init runs the micro system and the installer; when the install is
-# done, op13-installer handover sends busybox init SIGQUIT. Its restart
+# done, eidolon-installer handover sends busybox init SIGQUIT. Its restart
 # action then stops every process (SIGTERM, a second later SIGKILL) and
-# runs op13-handover as PID 1, which starts the daemons the running modem
+# runs eidolon-handover as PID 1, which starts the daemons the running modem
 # and DSPs need again at once (rmtfs, tqftpserv, pd-mapper: the command
-# lines op13-installer saved before the signal), then switch_root into the
+# lines eidolon-installer saved before the signal), then switch_root into the
 # same Arch root with systemd. Kernel, firmware and running DSPs stay as
 # they are. If systemd cannot start, busybox init comes back.
-# profile: none here; the list of daemons is in op13-installer.
+# profile: none here; the list of daemons is in eidolon-installer.
 write_handover() {
     cat > "$1" <<'HANDOVER'
 #!/bin/sh
-R=/newroot/run/op13-live
-log() { echo "op13-handover: $*" > /dev/kmsg 2>/dev/null; echo "$(/bin/busybox date -u '+%F %T') $*" >> "$R/handover.log" 2>/dev/null; }
+R=/newroot/run/eidolon-live
+log() { echo "eidolon-handover: $*" > /dev/kmsg 2>/dev/null; echo "$(/bin/busybox date -u '+%F %T') $*" >> "$R/handover.log" 2>/dev/null; }
 back() { log "$*; busybox init again"; exec /bin/busybox init; }
-[ "$$" = 1 ] || { echo "op13-handover: PID 1 runs this (op13-installer handover)" >&2; exit 1; }
+[ "$$" = 1 ] || { echo "eidolon-handover: PID 1 runs this (eidolon-installer handover)" >&2; exit 1; }
 [ -x /newroot/usr/lib/systemd/systemd ] || back "no systemd in the root"
 /bin/busybox mountpoint -q /newroot || back "/newroot is not mounted"
 [ -f /init ] || back "no /init (switch_root needs the initramfs)"
@@ -1347,11 +1347,11 @@ HANDOVER_OK=0
 if [ "$STAY" = 0 ] && [ "$INIT" = handover ]; then
     if [ -x /newroot/usr/lib/systemd/systemd ] && grep -qw devtmpfs /proc/filesystems; then
         prepare_systemd
-        write_handover /bin/op13-handover
-        mkdir -p /newroot/run/op13-live
-        : > /newroot/run/op13-live/handover.ready
+        write_handover /bin/eidolon-handover
+        mkdir -p /newroot/run/eidolon-live
+        : > /newroot/run/eidolon-live/handover.ready
         HANDOVER_OK=1
-        log "systemd takes over after the install (op13-installer handover)"
+        log "systemd takes over after the install (eidolon-installer handover)"
     else
         log "INIT=handover but no systemd in the root or no devtmpfs in the kernel; busybox init only"
     fi
@@ -1362,27 +1362,27 @@ fi
     echo "::sysinit:/bin/true"
     [ -c /dev/ttyGS0 ] && echo "ttyGS0::respawn:-/bin/sh"
     if [ "$STAY" = 0 ]; then
-        echo "::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/sshd-run"
-        [ -x /newroot/usr/lib/op13-live/governor ] &&
-            echo "::once:/bin/busybox chroot /newroot /usr/lib/op13-live/governor"
+        echo "::respawn:/bin/busybox chroot /newroot /usr/lib/eidolon-live/sshd-run"
+        [ -x /newroot/usr/lib/eidolon-live/governor ] &&
+            echo "::once:/bin/busybox chroot /newroot /usr/lib/eidolon-live/governor"
         # The screen: the installer UI when the root has its starter (it turns
         # the panel on and falls back to the black frame), else the black frame.
-        if [ -x /newroot/usr/lib/op13-live/screen-run ]; then
-            echo "::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/screen-run"
-        elif [ -x /newroot/usr/local/bin/op13-display-on ]; then
-            echo "::once:/bin/busybox chroot /newroot /bin/sh -c \"/usr/local/bin/op13-display-on; exec /usr/local/bin/op13-drm-test hold\""
+        if [ -x /newroot/usr/lib/eidolon-live/screen-run ]; then
+            echo "::respawn:/bin/busybox chroot /newroot /usr/lib/eidolon-live/screen-run"
+        elif [ -x /newroot/usr/local/bin/eidolon-display-on ]; then
+            echo "::once:/bin/busybox chroot /newroot /bin/sh -c \"/usr/local/bin/eidolon-display-on; exec /usr/local/bin/eidolon-drm-test hold\""
         fi
-        [ -x /newroot/usr/local/bin/op13-coproc ] && [ "$COPROC" = 1 ] &&
-            echo "::once:/bin/busybox chroot /newroot /usr/local/bin/op13-coproc"
-        # The root's own boot list (/usr/lib/op13/inittab): "once" or
+        [ -x /newroot/usr/local/bin/eidolon-coproc ] && [ "$COPROC" = 1 ] &&
+            echo "::once:/bin/busybox chroot /newroot /usr/local/bin/eidolon-coproc"
+        # The root's own boot list (/usr/lib/eidolon/inittab): "once" or
         # "respawn", then a command under /usr, run inside the root.
-        if [ -r /newroot/usr/lib/op13/inittab ]; then
+        if [ -r /newroot/usr/lib/eidolon/inittab ]; then
             while read -r kind cmd; do
                 case "$kind" in once|respawn) ;; *) continue ;; esac
                 case "$cmd" in /usr/*) ;; *) continue ;; esac
                 case "$cmd" in *[!A-Za-z0-9/._\ -]*) continue ;; esac
                 echo "::$kind:/bin/busybox chroot /newroot $cmd"
-            done < /newroot/usr/lib/op13/inittab
+            done < /newroot/usr/lib/eidolon/inittab
         fi
         # syslog for the root's programs (logger, sshd): /dev/log is in the
         # /dev the root shares; the file is in its RAM /var/log.
@@ -1390,7 +1390,7 @@ fi
             echo "::respawn:/bin/busybox syslogd -n -O /newroot/var/log/messages -s 2048 -b 1"
     fi
     echo "::shutdown:/bin/sync"
-    [ "$HANDOVER_OK" = 1 ] && echo "::restart:/bin/op13-handover"
+    [ "$HANDOVER_OK" = 1 ] && echo "::restart:/bin/eidolon-handover"
 } > /etc/inittab
 if [ "$STAY" = 0 ]; then
     log "ready: ssh root@172.16.42.1 (all changes stay in RAM)"

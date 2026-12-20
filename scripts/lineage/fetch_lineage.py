@@ -24,7 +24,7 @@ NAME_RE = re.compile(r"lineage-[0-9.]+-[0-9]{8}-[a-z]+-dodge-signed\.zip")
 
 
 def _get(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "op13-build/1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "eidolon-build/1"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return r.read()
 
@@ -68,7 +68,7 @@ def main() -> int:
     dest = args.out / pick["filename"]
     tmp = dest.with_suffix(".part")
     h = hashlib.sha256()
-    req = urllib.request.Request(pick["url"], headers={"User-Agent": "op13-build/1"})
+    req = urllib.request.Request(pick["url"], headers={"User-Agent": "eidolon-build/1"})
     with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
         for chunk in iter(lambda: r.read(1 << 20), b""):
             h.update(chunk)

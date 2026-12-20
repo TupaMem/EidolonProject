@@ -22,16 +22,16 @@ yet**.
 | --- | --- |
 | Boot | phone: the bootloader takes a header v3 image (LineageOS kernel, the phone's flashed `vendor_boot` ramdisk, ours on top, all lz4). USB serial about 17 s after `fastboot boot` (55 s on the older kexec path). |
 | Arch root, SSH | phone: Arch Linux ARM in RAM, `ssh root@172.16.42.1` over the USB cable. PID 1 is busybox (see Limits). |
-| DSPs, battery | phone: PD mapper, ADSP, CDSP and SoCCP started at boot by `op13-coproc`; battery level and charging read. |
+| DSPs, battery | phone: PD mapper, ADSP, CDSP and SoCCP started at boot by `eidolon-coproc`; battery level and charging read. |
 | GPU | phone: KGSL up, `/dev/kgsl-3d0`. Userspace (Turnip) not tried on Linux yet. |
 | Display | phone: `mdss_mdp` bound, DSI-1 1440x3168 command mode, backlight. A picture on this kernel not shown yet (colour bars were shown on the rebuilt kernel). |
-| Modem | phone: starts from a copy of the phone's own EFS backup, kept in RAM and served read-only (`op13-modem-start`). No SIM, calls or mobile data yet. |
-| Wi-Fi | phone: `wlan0` with its real MAC from the modem, scan, WPA2 connection and internet, with wpa_supplicant and dhcpcd by hand. Through NetworkManager (`op13-wifi`): not on hardware yet. |
-| First setup, logs, health check | not on hardware yet: `op13-firstboot` (keyring, mirror, full `pacman -Syu`, NetworkManager), logs in `/var/log/op13` pulled to the PC, `op13-doctor`, `/etc/op13-release`, rescue shell with Volume down held. |
-| One image with the root inside | not on hardware yet: used when it fits the bootloader's buffer (768 MiB on the test phone), otherwise the root goes over USB (`OP13_ROOT_IN_IMAGE`). |
+| Modem | phone: starts from a copy of the phone's own EFS backup, kept in RAM and served read-only (`eidolon-modem-start`). No SIM, calls or mobile data yet. |
+| Wi-Fi | phone: `wlan0` with its real MAC from the modem, scan, WPA2 connection and internet, with wpa_supplicant and dhcpcd by hand. Through NetworkManager (`eidolon-wifi`): not on hardware yet. |
+| First setup, logs, health check | not on hardware yet: `eidolon-firstboot` (keyring, mirror, full `pacman -Syu`, NetworkManager), logs in `/var/log/eidolon` pulled to the PC, `eidolon-doctor`, `/etc/eidolon-release`, rescue shell with Volume down held. |
+| One image with the root inside | not on hardware yet: used when it fits the bootloader's buffer (768 MiB on the test phone), otherwise the root goes over USB (`EIDOLON_ROOT_IN_IMAGE`). |
 | Touch, buttons | not checked on this path yet. |
-| On-screen installer | not on hardware yet (branch installer-ui): `op13-ui` on the panel, Material You, like Android's first setup: welcome (Russian or English) → Wi-Fi list and password → package sets and any extra packages (search like archinstall) → your account (user, sudo) → install animation → black screen with the address for `ssh root@ADDRESS`, dark while someone is logged in. Own screen keyboard. The phone updates Arch in RAM from the mirrors itself. Back end `op13-installer`, the same steps over SSH. The screen and scripts update with a root rebuild on the PC, no CI ([DIRECT_BOOT.md](docs/DIRECT_BOOT.md#updating-the-screen-and-the-micro-system-without-ci)). |
-| Modem without the PC | not on hardware yet: `op13-modem-auto` reads the phone's own EFS partitions read-only into RAM at boot (`OP13_EFS=1`, the default now), so Wi-Fi gets its MAC with no backup on the PC. |
+| On-screen installer | not on hardware yet (branch installer-ui): `eidolon-ui` on the panel, Material You, like Android's first setup: welcome (Russian or English) → Wi-Fi list and password → package sets and any extra packages (search like archinstall) → your account (user, sudo) → install animation → black screen with the address for `ssh root@ADDRESS`, dark while someone is logged in. Own screen keyboard. The phone updates Arch in RAM from the mirrors itself. Back end `eidolon-installer`, the same steps over SSH. The screen and scripts update with a root rebuild on the PC, no CI ([DIRECT_BOOT.md](docs/DIRECT_BOOT.md#updating-the-screen-and-the-micro-system-without-ci)). |
+| Modem without the PC | not on hardware yet: `eidolon-modem-auto` reads the phone's own EFS partitions read-only into RAM at boot (`EIDOLON_EFS=1`, the default now), so Wi-Fi gets its MAC with no backup on the PC. |
 
 ### Seen only on the rebuilt kernel (the kexec path)
 
@@ -54,11 +54,11 @@ bootloader, or in Android with USB debugging:
 ```bash
 git clone https://github.com/TupaMem/oneplus13-headless-linux-sm8750
 cd oneplus13-headless-linux-sm8750
-bash scripts/live/op13-live-arch.sh [RUN_ID]
+bash scripts/live/eidolon-live-arch.sh [RUN_ID]
 ```
 
 `RUN_ID` is a run of the `live-lineage.yml` workflow (the newest successful
-one without it). The Arch root comes from that run's `op13-arch-base.tar.gz`:
+one without it). The Arch root comes from that run's `eidolon-arch-base.tar.gz`:
 the signed Arch Linux ARM tarball, checked and brought up to date with
 NetworkManager by the run. A tarball of your own still works as the first
 argument (with its `.sig` next to it), but it has no NetworkManager, so no
@@ -71,25 +71,25 @@ Optional switches:
 
 | Variable | Meaning |
 | --- | --- |
-| `OP13_BOOT` | `direct` (default) or `kexec` (the older stage 1 path) |
-| `OP13_ROOT_IN_IMAGE` | `auto` (default), `1` or `0`: the root inside the image or over USB |
-| `OP13_KERNEL=rebuilt` | the rebuilt kernel instead of LineageOS's (not tried with direct boot) |
-| `OP13_COPROC=0` | do not start the DSPs at boot |
-| `OP13_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |
-| `OP13_ROOT_TRIM=0`, `OP13_EROFS_OPTS` | keep the root whole; other erofs options |
+| `EIDOLON_BOOT` | `direct` (default) or `kexec` (the older stage 1 path) |
+| `EIDOLON_ROOT_IN_IMAGE` | `auto` (default), `1` or `0`: the root inside the image or over USB |
+| `EIDOLON_KERNEL=rebuilt` | the rebuilt kernel instead of LineageOS's (not tried with direct boot) |
+| `EIDOLON_COPROC=0` | do not start the DSPs at boot |
+| `EIDOLON_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |
+| `EIDOLON_ROOT_TRIM=0`, `EIDOLON_EROFS_OPTS` | keep the root whole; other erofs options |
 
 On the phone's screen: the installer (Wi-Fi, packages, your user
-account). Over SSH: `op13-installer state|scan|join|search|install|user|password|log`,
-`op13-doctor` (what came up), `op13-firstboot --status`,
-`op13-wifi` and `op13-wifi NAME`, `op13-modem-start DIR`, `op13-logs`.
+account). Over SSH: `eidolon-installer state|scan|join|search|install|user|password|log`,
+`eidolon-doctor` (what came up), `eidolon-firstboot --status`,
+`eidolon-wifi` and `eidolon-wifi NAME`, `eidolon-modem-start DIR`, `eidolon-logs`.
 Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 
 ## Safety
 
 - The image is booted with `fastboot boot`, never flashed.
-- With `OP13_EFS=1` (the default) the UFS driver loads and every disk is set
+- With `EIDOLON_EFS=1` (the default) the UFS driver loads and every disk is set
   read-only before anything reads it; only the modem's EFS partitions are
-  read, into RAM. With `OP13_EFS=0` no storage driver loads at all.
+  read, into RAM. With `EIDOLON_EFS=0` no storage driver loads at all.
 - The modem's EFS comes from your own backup
   (`scripts/host/backup_partitions.sh`) or a read-only copy, lives in RAM,
   and the modem's writes stay there.
@@ -101,7 +101,7 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 ## Limits of the stock kernel
 
 - No FHANDLE or DEVTMPFS, so systemd cannot be PID 1. busybox init runs the
-  root, and `op13-netd` starts udev, D-Bus and NetworkManager.
+  root, and `eidolon-netd` starts udev, D-Bus and NetworkManager.
 - No TMPFS_XATTR, so the RAM overlay's upper layer is ext2 in a file in RAM.
 - No Landlock, so pacman runs with `DisableSandbox`.
 - erofs with lz4 only (no lzma, no squashfs).
@@ -117,7 +117,7 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 3. One final rebuild of the LineageOS kernel from the running commit with
    the options above (systemd, Landlock, erofs lzma).
 4. The universal layer: one engine with SoC and device profiles
-   ([`docs/UNIVERSAL_LAYER.md`](docs/UNIVERSAL_LAYER.md)); `op13-doctor` is
+   ([`docs/UNIVERSAL_LAYER.md`](docs/UNIVERSAL_LAYER.md)); `eidolon-doctor` is
    the first piece of its hardware probe.
 5. The modem through ModemManager, sound, a mobile desktop.
 
@@ -125,9 +125,9 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 
 | Path | What it is |
 | --- | --- |
-| `scripts/live/` | PC side: `op13-live-arch.sh`, the root builder, the image patcher. |
+| `scripts/live/` | PC side: `eidolon-live-arch.sh`, the root builder, the image patcher. |
 | `ci/live/` | The live ramdisk: busybox, stage 2 (`ci/live/stage2/init`), the QEMU checks. |
-| `scripts/arch/` | Scripts inside the Arch root (`op13-*`). |
+| `scripts/arch/` | Scripts inside the Arch root (`eidolon-*`). |
 | `scripts/lineage/` | Download and take apart the official LineageOS build. |
 | `scripts/host/` | Read-only backup of the phone's partitions, test helpers. |
 | `ci/linux/` | The rebuilt LineageOS kernel (optional path). |

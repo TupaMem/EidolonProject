@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Serve the live root image to the phone over the USB cable, on your PC.
 #
-#   bash scripts/live/serve_live.sh op13-live-root.erofs
+#   bash scripts/live/serve_live.sh eidolon-live-root.erofs
 #
 # Start it before or after `fastboot boot`. When the live boot is up, the
 # phone appears as a USB network adapter and gives the PC 172.16.42.2 by
@@ -18,7 +18,7 @@ die() {
     echo "[!] $*" >&2
     exit 1
 }
-[ -n "$IMG" ] || die "Usage: serve_live.sh <op13-live-root.erofs>"
+[ -n "$IMG" ] || die "Usage: serve_live.sh <eidolon-live-root.erofs>"
 [ -f "$IMG" ] || die "Image not found: $IMG"
 command -v python3 >/dev/null || die "Missing python3."
 command -v ip >/dev/null || die "Missing ip (iproute2)."
@@ -37,7 +37,7 @@ fi
 
 DIR="$(mktemp -d)"
 trap 'rm -rf -- "$DIR"' EXIT
-ln -s "$(readlink -f "$IMG")" "$DIR/op13-live-root.erofs"
+ln -s "$(readlink -f "$IMG")" "$DIR/eidolon-live-root.erofs"
 echo "[*] sha256 $(sha256sum "$IMG" | cut -d' ' -f1); it must match the one you patched in."
 
 have_addr() { ip -4 -o addr show | grep -q " inet $PC_ADDR/"; }
@@ -53,6 +53,6 @@ until have_addr; do
     sleep 2
     waited=$((waited + 2))
 done
-echo "[+] $PC_ADDR is up. Serving on http://$PC_ADDR:$PORT/op13-live-root.erofs"
+echo "[+] $PC_ADDR is up. Serving on http://$PC_ADDR:$PORT/eidolon-live-root.erofs"
 echo "    When the phone is ready: ssh root@172.16.42.1"
 PYTHONUNBUFFERED=1 python3 -u -m http.server --bind "$PC_ADDR" --directory "$DIR" "$PORT"

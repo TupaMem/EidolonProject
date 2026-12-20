@@ -3,8 +3,8 @@ Description=Sensor daemon (sensorfw) with the Android sensors HAL over binder
 Documentation=https://github.com/sailfishos/sensorfw
 # NOT TESTED ON A PHONE YET. The sensors HAL runs in the Android container.
 Requires=dbus.service
-After=dbus.socket op13-android.service
-Wants=op13-android.service
+After=dbus.socket eidolon-android.service
+Wants=eidolon-android.service
 
 [Service]
 Type=notify

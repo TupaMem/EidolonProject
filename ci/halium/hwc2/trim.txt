@@ -2,7 +2,7 @@
 # is built (build_hwc2_lib.sh). One path prefix per line; a project is left
 # out when its path equals a prefix or starts with "prefix/". Everything the
 # hybris-patches touch stays. Trial and error: put a project back by listing
-# it in OP13_TRIM_KEEP when the build asks for it.
+# it in EIDOLON_TRIM_KEEP when the build asks for it.
 
 # Apps, Java services and providers
 packages/apps

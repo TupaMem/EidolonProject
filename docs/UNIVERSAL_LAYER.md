@@ -66,11 +66,11 @@ noise = ["OPLUS_CHG", "ipa_fws", "wcd_usbss_is_in_reset"]
 | Today | Later |
 | --- | --- |
 | Probe holds and order in `ci/live/stage2/init` (SMMU, sde_cesta, EUD, rpmh-regulator) | engine + `soc/sm8750` |
-| `op13-coproc` | engine command reading `[coproc]` |
-| `op13-modem-start` and its partition map | engine command reading `[modem.efs]` |
-| `op13-display-on`, the black frame that keeps touch on | `device/oneplus-dodge` `[display]` |
-| logind drop-in, `op13-dmesg` filter | `[logind]`, `[dmesg]` |
-| `op13-pacman-init`, `op13-xfer` | engine (not device specific) |
+| `eidolon-coproc` | engine command reading `[coproc]` |
+| `eidolon-modem-start` and its partition map | engine command reading `[modem.efs]` |
+| `eidolon-display-on`, the black frame that keeps touch on | `device/oneplus-dodge` `[display]` |
+| logind drop-in, `eidolon-dmesg` filter | `[logind]`, `[dmesg]` |
+| `eidolon-pacman-init`, `eidolon-xfer` | engine (not device specific) |
 
 ## A new phone (for example a Xiaomi with a LineageOS kernel)
 

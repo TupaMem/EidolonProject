@@ -1,4 +1,4 @@
-"""The on-screen installer: op13-installer, op13-ui, the root and image parts (no phone)."""
+"""The on-screen installer: eidolon-installer, eidolon-ui, the root and image parts (no phone)."""
 from __future__ import annotations
 
 import os
@@ -10,14 +10,14 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALLER = ROOT / "scripts/arch/op13-installer.sh"
+INSTALLER = ROOT / "scripts/arch/eidolon-installer.sh"
 PROFILES = ROOT / "scripts/arch/install.profiles"
-UI = ROOT / "ci/live/tools/op13-ui"
+UI = ROOT / "ci/live/tools/eidolon-ui"
 
 
 def lib(code: str, env: dict | None = None, stdin: str | None = None) -> subprocess.CompletedProcess:
-    """Runs CODE after sourcing op13-installer's functions only."""
-    e = dict(os.environ, OP13_INSTALLER_LIB="1", OP13_INSTALL_PROFILES=str(PROFILES))
+    """Runs CODE after sourcing eidolon-installer's functions only."""
+    e = dict(os.environ, EIDOLON_INSTALLER_LIB="1", EIDOLON_INSTALL_PROFILES=str(PROFILES))
     e.update(env or {})
     return subprocess.run(["bash", "-c", f'. "{INSTALLER}"\n{code}'], env=e, capture_output=True,
                           text=True, input=stdin, timeout=60)
@@ -27,12 +27,12 @@ def fake_nmcli(d: Path) -> dict:
     (d / "bin").mkdir()
     (d / "bin/nmcli").write_text('#!/bin/sh\necho "$*" >> "$NMLOG"\nexit 0\n')
     (d / "bin/nmcli").chmod(0o755)
-    return {"PATH": f"{d / 'bin'}:{os.environ['PATH']}", "OP13_NM_DIR": str(d / "nm"), "NMLOG": str(d / "log")}
+    return {"PATH": f"{d / 'bin'}:{os.environ['PATH']}", "EIDOLON_NM_DIR": str(d / "nm"), "NMLOG": str(d / "log")}
 
 
 class InstallerBackEndTests(unittest.TestCase):
     def test_scripts_parse_and_are_executable(self) -> None:
-        for n in ("op13-installer", "op13-modem-auto"):
+        for n in ("eidolon-installer", "eidolon-modem-auto"):
             p = ROOT / f"scripts/arch/{n}.sh"
             subprocess.run(["bash", "-n", str(p)], check=True)
             self.assertTrue(os.access(p, os.X_OK), p)
@@ -69,11 +69,11 @@ class InstallerBackEndTests(unittest.TestCase):
             env = fake_nmcli(t)
             r = lib('join "My Net" WPA2', env, stdin=" pa\\ss word\n")
             self.assertEqual(r.returncode, 0, r.stderr)
-            files = list((t / "nm").glob("op13-*.nmconnection"))
+            files = list((t / "nm").glob("eidolon-*.nmconnection"))
             self.assertEqual(len(files), 1)
             self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
             kf = files[0].read_text()
-            self.assertIn("id=op13 My Net\n", kf)
+            self.assertIn("id=eidolon My Net\n", kf)
             self.assertIn("ssid=77;121;32;78;101;116;\n", kf)
             self.assertIn("key-mgmt=wpa-psk\n", kf)
             self.assertIn("psk=\\spa\\\\ss word\n", kf)
@@ -81,7 +81,7 @@ class InstallerBackEndTests(unittest.TestCase):
             # A second try for the same network replaces the first one.
             r = lib('join "My Net" WPA3', env, stdin="password2\n")
             self.assertEqual(r.returncode, 0, r.stderr)
-            files = list((t / "nm").glob("op13-*.nmconnection"))
+            files = list((t / "nm").glob("eidolon-*.nmconnection"))
             self.assertEqual(len(files), 1)
             self.assertIn("key-mgmt=sae\n", files[0].read_text())
             # The password is in the file only, never on nmcli's command line.
@@ -97,7 +97,7 @@ class InstallerBackEndTests(unittest.TestCase):
             eap = lib('join net "WPA2 802.1X"', env, stdin="longenough\n")
             self.assertNotEqual(eap.returncode, 0)
             self.assertIn("802.1X", eap.stderr)
-            self.assertEqual(list(t.glob("nm/op13-*")), [])
+            self.assertEqual(list(t.glob("nm/eidolon-*")), [])
 
     def test_state_lines(self) -> None:
         r = lib("state", {"PATH": "/usr/bin:/bin"})
@@ -154,7 +154,7 @@ class InstallerBackEndTests(unittest.TestCase):
             (d / "bin/pacman").chmod(0o755)
             (d / "sync").mkdir()
             (d / "sync/core.db").write_text("")
-            env = {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "OP13_PACMAN_SYNC": str(d / "sync")}
+            env = {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "EIDOLON_PACMAN_SYNC": str(d / "sync")}
             r = lib("check vim base-devel sh vimm", env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stdout.splitlines(), [
@@ -169,15 +169,15 @@ class InstallerBackEndTests(unittest.TestCase):
 
     def test_profiles_in_english(self) -> None:
         ru = lib("profiles").stdout.splitlines()
-        en = lib("profiles", {"OP13_LANG": "en"}).stdout.splitlines()
+        en = lib("profiles", {"EIDOLON_LANG": "en"}).stdout.splitlines()
         self.assertEqual(len(ru), len(en))
         self.assertIn("base\t1\tBasics: sudo, nano, htop, curl", en)
         self.assertNotEqual(ru, en)
 
     def test_modem_message_in_the_screens_language(self) -> None:
-        msg = Path("/run/op13-live/modem-auto.msg")
+        msg = Path("/run/eidolon-live/modem-auto.msg")
         code = (f'mkdir() {{ :; }}; RUN=$(mktemp -d); MSG="$RUN/m"; . /dev/stdin <<< "$(sed -n "/^say()/p" '
-                f'"{ROOT / "scripts/arch/op13-modem-auto.sh"}")"; say "жду DSP" "waiting for DSP"; cat "$MSG"')
+                f'"{ROOT / "scripts/arch/eidolon-modem-auto.sh"}")"; say "жду DSP" "waiting for DSP"; cat "$MSG"')
         r = subprocess.run(["bash", "-c", code], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.stdout, "жду DSP\twaiting for DSP\n", r.stderr)
         src = INSTALLER.read_text()
@@ -205,7 +205,7 @@ class InstallerBackEndTests(unittest.TestCase):
             (d / "bin/pacman").chmod(0o755)
             (d / "sync").mkdir()
             (d / "sync/core.db").write_text("")
-            env = {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "OP13_PACMAN_SYNC": str(d / "sync")}
+            env = {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "EIDOLON_PACMAN_SYNC": str(d / "sync")}
             r = lib("search Vim", env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual([line.split("\t")[0] for line in r.stdout.splitlines()],
@@ -233,20 +233,20 @@ class InstallerBackEndTests(unittest.TestCase):
             (d / "bin/pacman").chmod(0o755)
             (d / "sync").mkdir()
             (d / "sync/core.db").write_text("")
-            r = lib("search py", {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "OP13_PACMAN_SYNC": str(d / "sync")})
+            r = lib("search py", {"PATH": f"{d / 'bin'}:/usr/bin:/bin", "EIDOLON_PACMAN_SYNC": str(d / "sync")})
             lines = r.stdout.splitlines()
             self.assertEqual(len(lines), 41)
             self.assertEqual(lines[-1], "#more\t5")
 
     def test_screen_texts_in_english(self) -> None:
         r = lib('put() { echo "$3"; }; ST=/dev/null; put running 0 "$(L "Начинаю" "Starting")"',
-                {"OP13_LANG": "en"})
+                {"EIDOLON_LANG": "en"})
         self.assertEqual(r.stdout.strip(), "Starting")
         r = lib('echo "$(L "Начинаю" "Starting")"')
         self.assertEqual(r.stdout.strip(), "Начинаю")
 
     def test_every_russian_text_has_english(self) -> None:
-        c = re.sub(r'"\s*\n\s*"', "", (UI / "op13-ui.c").read_text())  # "a" "b" -> "ab"
+        c = re.sub(r'"\s*\n\s*"', "", (UI / "eidolon-ui.c").read_text())  # "a" "b" -> "ab"
         table = c[c.index("static const char *const TR[][2] = {"):c.index("#define N_TR")]
         ru = set(re.findall(r'\{"([^"]*)"', table))
         body = c[c.index("#define N_TR"):c.index("drawing on a PC (checks)")]
@@ -268,13 +268,13 @@ class InstallerBackEndTests(unittest.TestCase):
                      'logv "progress:', ' B/s now, ',
                      'logv "install: done in'):
             self.assertIn(want, s)
-        fb = (ROOT / "scripts/arch/op13-firstboot.sh").read_text()
-        self.assertIn('say "stage op13-pacman-init:', fb)
+        fb = (ROOT / "scripts/arch/eidolon-firstboot.sh").read_text()
+        self.assertIn('say "stage eidolon-pacman-init:', fb)
         self.assertIn('say "stage pacman -Syu:', fb)
         self.assertIn('say "stage online:', fb)
-        pi = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        pi = (ROOT / "scripts/arch/eidolon-pacman-init.sh").read_text()
         self.assertIn("mirror 128 KiB probe (KiB/s):", pi)
-        self.assertIn("op13-xfer:", pi)
+        self.assertIn("eidolon-xfer:", pi)
         with tempfile.TemporaryDirectory() as t:
             r = lib(f'LOG="{t}/log"; logv "stage test: 1s"')
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -300,12 +300,12 @@ class InstallerBackEndTests(unittest.TestCase):
             self.assertIn("a password", r.stderr)
             self.assertFalse((Path(t) / "calls").exists())
 
-    def test_power_calls_op13_reboot(self) -> None:
+    def test_power_calls_eidolon_reboot(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             b = Path(t) / "bin"
             b.mkdir()
-            (b / "op13-reboot").write_text(f'#!/bin/sh\necho "[$*]" >> "{t}/calls"\n')
-            (b / "op13-reboot").chmod(0o755)
+            (b / "eidolon-reboot").write_text(f'#!/bin/sh\necho "[$*]" >> "{t}/calls"\n')
+            (b / "eidolon-reboot").chmod(0o755)
             env = {"PATH": f"{b}:{os.environ['PATH']}"}
             for how in ("off", "reboot", "bootloader"):
                 self.assertEqual(lib(f"power {how}", env).returncode, 0, how)
@@ -319,29 +319,29 @@ class InstallerBackEndTests(unittest.TestCase):
         u = s[s.index("\nuser() {"):s.index("\npassword() {")]
         for want in ('useradd -m -G "$USER_GROUPS" -s /bin/bash "$name"', "chpasswd",
                      "/root/.ssh/authorized_keys", "%%wheel ALL=(ALL:ALL) ALL",
-                     "chmod 0440 /etc/sudoers.d/10-op13-wheel", "/etc/op13/user",
-                     ": > /etc/op13/ssh-password",
+                     "chmod 0440 /etc/sudoers.d/10-eidolon-wheel", "/etc/eidolon/user",
+                     ": > /etc/eidolon/ssh-password",
                      "pkill -f '^(sshd: )?/usr/bin/sshd -D' 2>/dev/null || true"):
             self.assertIn(want, u)
         self.assertNotIn("root-password", u)  # root stays key only
-        self.assertIn('[ -s /etc/op13/user ] && pkgs="${pkgs:+$pkgs }sudo"', s)
-        self.assertIn('kv user "$(head -n 1 /etc/op13/user 2>/dev/null)"', s)
+        self.assertIn('[ -s /etc/eidolon/user ] && pkgs="${pkgs:+$pkgs }sudo"', s)
+        self.assertIn('kv user "$(head -n 1 /etc/eidolon/user 2>/dev/null)"', s)
         p = s[s.index("\npassword() {"):]
-        self.assertIn(": > /etc/op13/root-password", p)
+        self.assertIn(": > /etc/eidolon/root-password", p)
         self.assertIn("pkill -f '^(sshd: )?/usr/bin/sshd -D' 2>/dev/null || true", p)
 
     def test_password_and_safety(self) -> None:
         s = INSTALLER.read_text()
         self.assertIn('[ "$(id -u)" = 0 ] || die "run as root"', s)
         self.assertIn("chpasswd", s)
-        self.assertIn(": > /etc/op13/ssh-password", s)
+        self.assertIn(": > /etc/eidolon/ssh-password", s)
         self.assertNotRegex(s, r"\bof=/dev/")
         self.assertNotIn("mkfs", s)
 
     def test_ui_reads_touch_itself(self) -> None:
         # LVGL's evdev driver kept only the last state per poll (quick taps
         # were lost) and ignored multi-touch slots; the UI queues every event.
-        c = (UI / "op13-ui.c").read_text()
+        c = (UI / "eidolon-ui.c").read_text()
         self.assertNotIn("lv_evdev_create", c)
         for want in ("ABS_MT_SLOT", "ABS_MT_TRACKING_ID", "BTN_TOUCH", "data->continue_reading",
                      "pthread_create(&t, NULL, touch_thread", "lv_indev_set_scroll_limit"):
@@ -349,16 +349,16 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn("#define LV_USE_EVDEV 0", (UI / "lv_conf.h").read_text())
 
     def test_ui_screen_off_keeps_the_panel_powered(self):
-        c = (ROOT / "ci/live/tools/op13-ui/op13-ui.c").read_text()
+        c = (ROOT / "ci/live/tools/eidolon-ui/eidolon-ui.c").read_text()
         body = c[c.index("static void display_power(int on)\n{"):]
         body = body[:body.index("\n}\n")]
-        self.assertIn("OP13_UI_DPMS", body)
+        self.assertIn("EIDOLON_UI_DPMS", body)
         for line in body.splitlines():
             if "set_dpms(" in line:
                 self.assertIn("if (use_dpms)", body[:body.index(line)].splitlines()[-1])
 
     def test_ui_buttons_and_power_menu(self) -> None:
-        c = (UI / "op13-ui.c").read_text()
+        c = (UI / "eidolon-ui.c").read_text()
         for want in ("KEY_POWER", "KEY_VOLUMEUP", "EVIOCGBIT(EV_KEY", "#define IDLE_MS 15000",
                      "#define LONG_MS 500", "lv_display_get_inactive_time(NULL)", "idle >= IDLE_MS",
                      'BACKEND, "power", how', '"off"', '"reboot"', '"bootloader"',
@@ -368,7 +368,7 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn("if (!screen_on) {  // off: nothing on the glass counts", c)
 
     def test_ui_fades_out_and_checks_touch_times(self) -> None:
-        c = (UI / "op13-ui.c").read_text()
+        c = (UI / "eidolon-ui.c").read_text()
         timer = c[c.index("static void keys_timer(lv_timer_t *t)"):]
         timer = timer[:timer.index("\n}\n")]
         # 12 s untouched dims, 15 s fades out and ends in screen_sleep; the
@@ -388,7 +388,7 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn("if (!tq.mono || off > 1000)", c)
 
     def test_time_zone_step(self) -> None:
-        c = (UI / "op13-ui.c").read_text()
+        c = (UI / "eidolon-ui.c").read_text()
         self.assertIn('"Далее", NULL, open_tz);', c)  # packages, then the zone
         self.assertIn('act_start(tz_done, NULL, "timezone", z_pick, NULL)', c)
         s = INSTALLER.read_text()
@@ -403,13 +403,13 @@ class InstallerBackEndTests(unittest.TestCase):
             self.assertIn("a zone like", r.stderr)
 
     def test_networkmanager_waits_for_the_supplicant(self) -> None:
-        s = (ROOT / "scripts/arch/op13-netd.sh").read_text()
+        s = (ROOT / "scripts/arch/eidolon-netd.sh").read_text()
         nm = s[s.index("    nm)"):]
         self.assertIn("fi\\.w1\\.wpa_supplicant1", nm)
         self.assertLess(nm.index("wpa_supplicant1"), nm.index("exec /usr/bin/NetworkManager"))
 
     def test_ui_calls_only_commands_the_back_end_has(self) -> None:
-        c = (UI / "op13-ui.c").read_text()
+        c = (UI / "eidolon-ui.c").read_text()
         used = set(re.findall(r'act_start\([a-z_]+, [^,]+, "([a-z]+)"', c)) | {"state"}
         # act_startv(done, input, LIST): the command is LIST's first entry.
         for var in re.findall(r'act_startv\([a-z_]+, [^,]+, ([a-z_]+)\)', c):
@@ -420,7 +420,7 @@ class InstallerBackEndTests(unittest.TestCase):
         main = s[s.rindex('case "${1:-}" in'):]
         for cmd in used:
             self.assertIn(f"    {cmd})", main, cmd)
-        self.assertIn('#define BACKEND "op13-installer"', c)
+        self.assertIn('#define BACKEND "eidolon-installer"', c)
         # Passwords go to the back end on stdin, never on a command line.
         self.assertIn('act_start(join_done, in, "join", cur_ssid, cur_sec, NULL)', c)
         self.assertIn('act_start(rootpw_done, in, "user", name, NULL)', c)
@@ -431,30 +431,30 @@ class InstallerImageTests(unittest.TestCase):
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
         for want in ('-o "AllowUsers \\$users" -o PermitRootLogin=\\$rl',
                      'sed -i "s/^#*PasswordAuthentication .*/PasswordAuthentication yes/" "$root/etc/ssh/sshd_config"',
-                     "rl=prohibit-password", "[ -e /etc/op13/root-password ] && rl=yes",
+                     "rl=prohibit-password", "[ -e /etc/eidolon/root-password ] && rl=yes",
                      "s/^root:[^:]*:/root:*:/",
-                     "/usr/lib/op13-live/screen-run", '"once /usr/local/bin/op13-modem-auto"',
-                     "op13-installer op13-modem-auto", "usr/lib/op13/install.profiles",
-                     "usr/lib/op13/installer.on"):
+                     "/usr/lib/eidolon-live/screen-run", '"once /usr/local/bin/eidolon-modem-auto"',
+                     "eidolon-installer eidolon-modem-auto", "usr/lib/eidolon/install.profiles",
+                     "usr/lib/eidolon/installer.on"):
             self.assertIn(want, s)
         self.assertNotIn("PasswordAuthentication=\\$pa", s)
-        run = s[s.index("usr/lib/op13-live/sshd-run"):s.index("usr/lib/op13-live/screen-run")]
+        run = s[s.index("usr/lib/eidolon-live/sshd-run"):s.index("usr/lib/eidolon-live/screen-run")]
         self.assertNotIn("ListenAddress", run)
 
     def test_screen_run_prefers_the_root_copy(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
         body = s[s.index('screen-run" <<RUN\n') + len('screen-run" <<RUN\n'):]
         body = body[:body.index("\nRUN\n")]
-        self.assertIn('install -D -m 0755 "$OP13_UI_BIN" "$root/usr/lib/op13/op13-ui"', s)
+        self.assertIn('install -D -m 0755 "$EIDOLON_UI_BIN" "$root/usr/lib/eidolon/eidolon-ui"', s)
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
             # The heredoc as the root build writes it, then the paths moved here.
             run = subprocess.run(["bash", "-c", f"cat <<RUN\n{body}\nRUN"], capture_output=True, text=True,
                                  check=True).stdout
-            for old, new in (("/usr/lib/op13/op13-ui", d / "root-ui"), ("/usr/local/bin/op13-ui", d / "img-ui"),
-                             ("/run/op13-ui.tries", d / "tries"), ("/var/log/op13/ui.log", d / "log"),
-                             ("/run/op13-display.done", d / "dd"),
-                             ("exec /usr/local/bin/op13-drm-test hold", "echo hold")):
+            for old, new in (("/usr/lib/eidolon/eidolon-ui", d / "root-ui"), ("/usr/local/bin/eidolon-ui", d / "img-ui"),
+                             ("/run/eidolon-ui.tries", d / "tries"), ("/var/log/eidolon/ui.log", d / "log"),
+                             ("/run/eidolon-display.done", d / "dd"),
+                             ("exec /usr/local/bin/eidolon-drm-test hold", "echo hold")):
                 run = run.replace(old, str(new))
             for name in ("root-ui", "img-ui"):
                 (d / name).write_text(f"#!/bin/sh\necho {name} >> {d / 'ran'}\n")
@@ -467,29 +467,29 @@ class InstallerImageTests(unittest.TestCase):
             self.assertEqual((d / "ran").read_text().split()[-1], "img-ui")
 
     def test_host_script_builds_the_ui(self) -> None:
-        a = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
-        self.assertIn('case "${OP13_UI:-auto}" in', a)
+        a = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
+        self.assertIn('case "${EIDOLON_UI:-auto}" in', a)
         self.assertIn('CROSS_COMPILE=aarch64-linux-gnu- bash "$UI_SRC/build.sh"', a)
-        self.assertIn('OP13_UI_BIN="$UI_BIN"', a)
+        self.assertIn('EIDOLON_UI_BIN="$UI_BIN"', a)
         self.assertIn("$QTAG$UTAG$PTAG.erofs", a)
 
     def test_stage2_runs_the_screen(self) -> None:
         s = (ROOT / "ci/live/stage2/init").read_text()
-        self.assertIn("::respawn:/bin/busybox chroot /newroot /usr/lib/op13-live/screen-run", s)
-        self.assertIn("cp /bin/op13-ui /newroot/usr/local/bin/", s)
+        self.assertIn("::respawn:/bin/busybox chroot /newroot /usr/lib/eidolon-live/screen-run", s)
+        self.assertIn("cp /bin/eidolon-ui /newroot/usr/local/bin/", s)
         self.assertIn('KERNEL=="sd*", RUN+="/usr/bin/blockdev --setro /dev/%k"', s)
 
     def test_firstboot_waits_for_the_installer(self) -> None:
-        fb = (ROOT / "scripts/arch/op13-firstboot.sh").read_text()
-        self.assertIn("if [ -e /usr/lib/op13/installer.on ]; then", fb)
+        fb = (ROOT / "scripts/arch/eidolon-firstboot.sh").read_text()
+        self.assertIn("if [ -e /usr/lib/eidolon/installer.on ]; then", fb)
         self.assertIn('case "$extra" in *[!a-z0-9@._+\\ -]*)', fb)
 
     def test_template_builds_the_ui(self) -> None:
         t = (ROOT / "ci/live/build_live_template.sh").read_text()
-        self.assertIn('bash "$HERE/tools/op13-ui/build.sh" "$TOOLS/op13-ui"', t)
-        self.assertIn("file /op13/stage2/bin/op13-ui $TOOLS/op13-ui 0755 0 0", t)
-        self.assertIn("file /bin/op13-ui $TOOLS/op13-ui 0755 0 0", t)
-        self.assertIn('"$TOOLS/op13-drm-test" "$TOOLS/op13-ui"; do', t)
+        self.assertIn('bash "$HERE/tools/eidolon-ui/build.sh" "$TOOLS/eidolon-ui"', t)
+        self.assertIn("file /eidolon/stage2/bin/eidolon-ui $TOOLS/eidolon-ui 0755 0 0", t)
+        self.assertIn("file /bin/eidolon-ui $TOOLS/eidolon-ui 0755 0 0", t)
+        self.assertIn('"$TOOLS/eidolon-drm-test" "$TOOLS/eidolon-ui"; do', t)
         b = (UI / "build.sh").read_text()
         self.assertIn("LVGL_COMMIT=a57f5f6880774798fed780267f0c7f7ed28e4973", b)
         for sha in ("56a45233d29f11b4dfb86d248e921939d115778f87325e7ae8cc108383d6664d",   # Roboto Regular
@@ -504,7 +504,7 @@ class InstallerImageTests(unittest.TestCase):
         self.assertIn("  arch-base:\n", w)
         self.assertIn("needs: [qcom-tools, arch-base]", w)
         self.assertIn("sudo -E bash ci/live/build_arch_base.sh", w)
-        self.assertIn('"$RUNNER_TEMP/arch-base/op13-arch-base.tar.gz"', w)
+        self.assertIn('"$RUNNER_TEMP/arch-base/eidolon-arch-base.tar.gz"', w)
         b = (ROOT / "ci/live/build_arch_base.sh").read_text()
         for want in ("68B3537F39A313B3E574D06777193F152BDBE6A6", "VALIDSIG",
                      'EXTRA_PKGS="networkmanager wpa_supplicant iw"', '"$R/etc/pacman.d/gnupg"',
@@ -512,34 +512,34 @@ class InstallerImageTests(unittest.TestCase):
             self.assertIn(want, b)
 
     def test_host_script_takes_the_base_and_reads_efs_by_default(self) -> None:
-        a = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
-        self.assertIn('TARBALL="$LIVE/op13-arch-base.tar.gz"', a)
-        self.assertIn('case "${OP13_EFS:-1}" in', a)
+        a = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
+        self.assertIn('TARBALL="$LIVE/eidolon-arch-base.tar.gz"', a)
+        self.assertIn('case "${EIDOLON_EFS:-1}" in', a)
         rs = a[a.index("RS_SHA="):a.index("QCOM_TOOLS=")]
-        for n in ("op13-installer.sh", "op13-modem-auto.sh", "install.profiles"):
+        for n in ("eidolon-installer.sh", "eidolon-modem-auto.sh", "install.profiles"):
             self.assertIn(n, rs)
         # Something that is neither a run id nor an existing file is refused.
-        r = subprocess.run(["bash", str(ROOT / "scripts/live/op13-live-arch.sh"), "12;x"],
-                           env=dict(os.environ, OP13_WORK=tempfile.mkdtemp(), OP13_NO_PULL="1"),
+        r = subprocess.run(["bash", str(ROOT / "scripts/live/eidolon-live-arch.sh"), "12;x"],
+                           env=dict(os.environ, EIDOLON_WORK=tempfile.mkdtemp(), EIDOLON_NO_PULL="1"),
                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("No tarball", r.stderr)
 
 
-@unittest.skipUnless(os.environ.get("OP13_UI_WORK") and shutil.which("gcc"),
-                     "set OP13_UI_WORK to a folder with lvgl/ and font/ to compile op13-ui here")
+@unittest.skipUnless(os.environ.get("EIDOLON_UI_WORK") and shutil.which("gcc"),
+                     "set EIDOLON_UI_WORK to a folder with lvgl/ and font/ to compile eidolon-ui here")
 class UiBuildTests(unittest.TestCase):
     def test_builds_and_draws(self) -> None:
         with tempfile.TemporaryDirectory() as t:
-            out = Path(t) / "op13-ui"
-            subprocess.run(["bash", str(UI / "build.sh"), str(out), os.environ["OP13_UI_WORK"]],
-                           env=dict(os.environ, OP13_UI_STATIC="0"), check=True, capture_output=True, timeout=900)
+            out = Path(t) / "eidolon-ui"
+            subprocess.run(["bash", str(UI / "build.sh"), str(out), os.environ["EIDOLON_UI_WORK"]],
+                           env=dict(os.environ, EIDOLON_UI_STATIC="0"), check=True, capture_output=True, timeout=900)
             screens = ("welcome", "net", "netpass", "pkgs", "own", "ownlist", "rootpw", "install", "done")
             for lang in ("ru", "en"):
                 for screen in screens:
                     ppm = Path(t) / f"{lang}-{screen}.ppm"
                     r = subprocess.run([str(out), "--dump", str(ppm), screen], capture_output=True, timeout=120,
-                                       env=dict(os.environ, OP13_LANG=lang))
+                                       env=dict(os.environ, EIDOLON_LANG=lang))
                     self.assertEqual(r.returncode, 0, r.stderr)
                     self.assertEqual(ppm.read_bytes()[:17], b"P6\n1440 3168\n255\n")
             # The languages differ on the screen (the English table is used).
@@ -553,29 +553,29 @@ if __name__ == "__main__":
 
 class DesktopSetTests(unittest.TestCase):
     """The desktop set: shown only with the phone-built GPU driver, its system files."""
-    DESKTOP = ROOT / "scripts/arch/op13-desktop.sh"
+    DESKTOP = ROOT / "scripts/arch/eidolon-desktop.sh"
 
     def test_desktop_set_needs_the_local_package(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            env = {"OP13_LOCAL_PKGS": d}
+            env = {"EIDOLON_LOCAL_PKGS": d}
             self.assertNotIn("desktop", lib("profiles", env).stdout)
             r = lib("packages_for desktop", env)
             self.assertNotEqual(r.returncode, 0)
-            (Path(d) / "op13-turnip-kgsl-26.3.2-9-aarch64.pkg.tar.zst").write_bytes(b"")
+            (Path(d) / "eidolon-turnip-kgsl-26.3.2-9-aarch64.pkg.tar.zst").write_bytes(b"")
             self.assertIn("desktop\t0\tDesktop: sway, GPU driver",
-                          lib("profiles", dict(env, OP13_LANG="en")).stdout)
+                          lib("profiles", dict(env, EIDOLON_LANG="en")).stdout)
             r = lib("packages_for desktop", env)
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
-            for want in ("op13-turnip-kgsl", "seatd", "uwsm", "pipewire-audio",
+            for want in ("eidolon-turnip-kgsl", "seatd", "uwsm", "pipewire-audio",
                          "pipewire-pulse", "pipewire-alsa", "wireplumber",
                          "alsa-ucm-conf", "alsa-utils"):
                 self.assertIn(want, pkgs)
 
     def test_hyprland_set_does_not_need_the_local_package(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            env = {"OP13_LOCAL_PKGS": d}
-            r = lib("profiles", dict(env, OP13_LANG="en"))
+            env = {"EIDOLON_LOCAL_PKGS": d}
+            r = lib("profiles", dict(env, EIDOLON_LANG="en"))
             self.assertIn("hyprland\t0\tHyprland, GPU driver, shell", r.stdout)
             r = lib("packages_for hyprland", env)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -585,14 +585,14 @@ class DesktopSetTests(unittest.TestCase):
                          "pipewire-pulse", "pipewire-alsa", "wireplumber",
                          "alsa-ucm-conf", "alsa-utils"):
                 self.assertIn(want, pkgs)
-            self.assertNotIn("op13-turnip-kgsl", pkgs)
+            self.assertNotIn("eidolon-turnip-kgsl", pkgs)
 
     def test_set_setup_runs_the_sets_tool(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             (p / "bin").mkdir()
-            (p / "bin/op13-desktop").write_text('#!/bin/sh\necho "desktop $*" >> "$T"\n')
-            (p / "bin/op13-desktop").chmod(0o755)
+            (p / "bin/eidolon-desktop").write_text('#!/bin/sh\necho "desktop $*" >> "$T"\n')
+            (p / "bin/eidolon-desktop").chmod(0o755)
             env = {"PATH": f"{p / 'bin'}:{os.environ['PATH']}", "T": str(p / "t")}
             r = lib(f'LOG="{p}/log"; set_setup base desktop', env)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -602,18 +602,18 @@ class DesktopSetTests(unittest.TestCase):
     def test_files(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             subprocess.run(["bash", str(self.DESKTOP), "files", d], check=True, capture_output=True)
-            q = (Path(d) / "usr/share/libinput/90-op13.quirks").read_text()
+            q = (Path(d) / "usr/share/libinput/90-eidolon.quirks").read_text()
             self.assertIn("MatchName=touchpanel", q)
             self.assertIn("AttrEventCode=-ABS_PRESSURE;-ABS_MT_WIDTH_MAJOR;-ABS_MT_PRESSURE;", q)
-            r = (Path(d) / "usr/lib/udev/rules.d/71-op13-desktop.rules").read_text()
+            r = (Path(d) / "usr/lib/udev/rules.d/71-eidolon-desktop.rules").read_text()
             self.assertIn('KERNEL=="card*-Virtual-1", ATTR{status}="off"', r)
             self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"', r)
             self.assertIn('SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/bin/chmod 0660 '
-                          '/sys/class/backlight/%k/brightness", RUN+="/usr/local/bin/op13-desktop backlight"', r)
-            self.assertFalse((Path(d) / "etc/systemd/system/op13-desktop.service").exists())
+                          '/sys/class/backlight/%k/brightness", RUN+="/usr/local/bin/eidolon-desktop backlight"', r)
+            self.assertFalse((Path(d) / "etc/systemd/system/eidolon-desktop.service").exists())
             self.assertFalse((Path(d) / "etc/systemd/user").exists())
-            self.assertIn("exec foot", (Path(d) / "usr/share/op13/sway.conf").read_text())
+            self.assertIn("exec foot", (Path(d) / "usr/share/eidolon/sway.conf").read_text())
         src = self.DESKTOP.read_text()
         self.assertEqual(src.count("# profile:"), 7)
         self.assertNotIn("cat > \"$root/etc/systemd/user", src)
@@ -625,8 +625,8 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("--i-am-really-stupid", src)
         self.assertIn("https://github.com/TupaMem/oneplus13-headless-linux-sm8750", src)
         self.assertIn("https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz", src)
-        self.assertIn("packages/op13-turnip-kgsl/PKGBUILD", src)
-        self.assertIn("runuser -u op13build -- env SRCDEST=", src)
+        self.assertIn("packages/eidolon-turnip-kgsl/PKGBUILD", src)
+        self.assertIn("runuser -u eidolonbuild -- env SRCDEST=", src)
         self.assertIn("makepkg -f --noconfirm --nodeps", src)
         self.assertIn('pacman -U --noconfirm "$pkg"', src)
         self.assertIn('bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE"', src)
@@ -661,7 +661,7 @@ class DesktopSetTests(unittest.TestCase):
     def test_udev_refresh_triggers_gpu_heap_input_backlight(self) -> None:
         # 2026-12-20: the live root has udev coldplug masked; the GPU package
         # arrived after boot and its trigger ran before the new rule was
-        # loaded, while op13-desktop passed a /dev path that matched nothing.
+        # loaded, while eidolon-desktop passed a /dev path that matched nothing.
         # Default input permissions need action=add on existing devices; a
         # change event left /dev/input/event7 root-only (no touchpanel).
         src = self.DESKTOP.read_text()
@@ -683,11 +683,11 @@ class DesktopSetTests(unittest.TestCase):
 
     def test_root_and_host_carry_it(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
-        self.assertIn('bash "$ARCH_SCRIPTS/op13-desktop.sh" files "$root"', s)
-        self.assertIn('"$root/usr/lib/op13/pkgs/"', s)
-        a = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
-        self.assertIn('"$REPO/scripts/arch/op13-desktop.sh"', a)
-        self.assertIn('OP13_LOCAL_PKGS="$LOCAL_PKGS"', a)
-        m = (ROOT / "scripts/live/op13-phone-makepkg.sh").read_text()
+        self.assertIn('bash "$ARCH_SCRIPTS/eidolon-desktop.sh" files "$root"', s)
+        self.assertIn('"$root/usr/lib/eidolon/pkgs/"', s)
+        a = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
+        self.assertIn('"$REPO/scripts/arch/eidolon-desktop.sh"', a)
+        self.assertIn('EIDOLON_LOCAL_PKGS="$LOCAL_PKGS"', a)
+        m = (ROOT / "scripts/live/eidolon-phone-makepkg.sh").read_text()
         self.assertIn("--fetch", m)
-        self.assertIn("$HOME/.cache/op13/pkgs", m)
+        self.assertIn("$HOME/.cache/eidolon/pkgs", m)

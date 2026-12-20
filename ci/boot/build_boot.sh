@@ -7,14 +7,14 @@
 #                init_boot.img, vendor_boot.img of the pinned LineageOS build)
 #   KERNEL_DIR   artifact of linux-kernel-build.yml (Image, modules.tar.gz,
 #                kernel-release)
-#   SEED_SHA256  op13-seed.sha256 from seed-image.yml ("SHA256 SIZE")
+#   SEED_SHA256  eidolon-seed.sha256 from seed-image.yml ("SHA256 SIZE")
 #
 #   boot.img         LineageOS's boot header with the rebuilt kernel
 #   vendor_boot.img  LineageOS's vendor_boot (device tree, command line,
 #                    ramdisk) with every first-stage module swapped for the
 #                    rebuilt one of the same name
 #   init_boot.img    our early-boot ramdisk: ci/boot/init, static busybox,
-#                    op13-lp, installer/op13-restore.sh, the seed checksum
+#                    eidolon-lp, installer/eidolon-restore.sh, the seed checksum
 #
 # Runs on the PC or in CI; works only in WORKSPACE.
 set -Eeuo pipefail
@@ -67,8 +67,8 @@ echo "[*] Static aarch64 tools"
     done
     make -s ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" busybox 2>/dev/null
 )
-"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -Werror -o "$W/op13-lp" "$HERE/op13-lp.c"
-"${CROSS_COMPILE}strip" "$W/op13-lp" "$W/busybox/busybox"
+"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -Werror -o "$W/eidolon-lp" "$HERE/eidolon-lp.c"
+"${CROSS_COMPILE}strip" "$W/eidolon-lp" "$W/busybox/busybox"
 
 unpack() {  # IMAGE DIR -> mkbootimg arguments, one per line, in DIR/args
     python3 "$W/mkbootimg/unpack_bootimg.py" --boot_img "$1" --out "$2" --format=mkbootimg -0 > "$2.args0"
@@ -133,13 +133,13 @@ dir sys 0755
 dir tmp 0755
 dir mnt 0755
 dir newroot 0755
-dir op13 0755
+dir eidolon 0755
 file init $HERE/init 0755
 file bin/busybox $W/busybox/busybox 0755
 link bin/sh busybox
-file bin/op13-lp $W/op13-lp 0755
-file op13/op13-restore.sh $PROJECT_ROOT/installer/op13-restore.sh 0755
-file op13/seed.sha256 $SEED_SHA256 0644
+file bin/eidolon-lp $W/eidolon-lp 0755
+file eidolon/eidolon-restore.sh $PROJECT_ROOT/installer/eidolon-restore.sh 0755
+file eidolon/seed.sha256 $SEED_SHA256 0644
 EOF
 python3 "$HERE/ramdisk.py" pack "$W/init_boot.cpio" "$W/init_boot.spec"
 lz4 -l -12 --favor-decSpeed -c "$W/init_boot.cpio" > "$W/ib/ramdisk"

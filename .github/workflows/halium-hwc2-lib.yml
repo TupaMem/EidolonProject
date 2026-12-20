@@ -51,14 +51,14 @@ jobs:
           root=$(avail /); mnt=$(avail /mnt)
           if [ "$mnt" -gt "$root" ]; then big=/mnt; small=/; else big=/; small=/mnt; fi
           echo "root ${root}G, /mnt ${mnt}G: tree on $big"
-          sudo mkdir -p "$big/op13/aosp" "$small/op13/out"
-          sudo chown -R "$USER" "$big/op13" "$small/op13"
-          echo "OP13_AOSP_TREE=$big/op13/aosp" >> "$GITHUB_ENV"
+          sudo mkdir -p "$big/eidolon/aosp" "$small/eidolon/out"
+          sudo chown -R "$USER" "$big/eidolon" "$small/eidolon"
+          echo "EIDOLON_AOSP_TREE=$big/eidolon/aosp" >> "$GITHUB_ENV"
           # Build output on the other disk when it has room, else beside the tree.
           if [ "$(avail "$small")" -ge 30 ] && [ "$small" != "$big" ]; then
-            echo "OUT_DIR=$small/op13/out" >> "$GITHUB_ENV"; swapdir="$small/op13"
+            echo "OUT_DIR=$small/eidolon/out" >> "$GITHUB_ENV"; swapdir="$small/eidolon"
           else
-            echo "OUT_DIR=$big/op13/aosp/out" >> "$GITHUB_ENV"; swapdir="$big/op13"
+            echo "OUT_DIR=$big/eidolon/aosp/out" >> "$GITHUB_ENV"; swapdir="$big/eidolon"
           fi
           sudo fallocate -l 8G "$swapdir/swapfile"
           sudo chmod 600 "$swapdir/swapfile"
@@ -77,19 +77,19 @@ jobs:
 
       - name: Build the library
         env:
-          OP13_TRIM_KEEP: ${{ inputs.trim_keep }}
-          OP13_DROP_GIT: ${{ inputs.drop_git && '1' || '0' }}
+          EIDOLON_TRIM_KEEP: ${{ inputs.trim_keep }}
+          EIDOLON_DROP_GIT: ${{ inputs.drop_git && '1' || '0' }}
         run: |
           set -euo pipefail
-          echo "OP13_LIB_OUT=$RUNNER_TEMP/lib" >> "$GITHUB_ENV"
+          echo "EIDOLON_LIB_OUT=$RUNNER_TEMP/lib" >> "$GITHUB_ENV"
           # A full disk or memory stops the runner without a log, so report both as it goes.
           ( while sleep 120; do echo "[watch] $(date -u +%T) $(df -h --output=avail / | tail -n 1) free on /, $(free -g | awk '/Mem:/ {print $7}')G memory available, swap used $(free -g | awk '/Swap:/ {print $3}')G"; done ) &
-          OP13_LIB_OUT="$RUNNER_TEMP/lib" JOBS=3 ci/halium/hwc2/build_hwc2_lib.sh
+          EIDOLON_LIB_OUT="$RUNNER_TEMP/lib" JOBS=3 ci/halium/hwc2/build_hwc2_lib.sh
 
       - name: Free the tree before the GSI check
         if: always()
         run: |
-          rm -rf "$OP13_AOSP_TREE" "$OUT_DIR" || true
+          rm -rf "$EIDOLON_AOSP_TREE" "$OUT_DIR" || true
           df -h / /mnt
 
       - name: Check it against the pinned LuneOS GSI
@@ -104,9 +104,9 @@ jobs:
           tar -C "$RUNNER_TEMP/gsi" -xjf "$RUNNER_TEMP/gsi/$GSI_ASSET"
           rm -f "$RUNNER_TEMP/gsi/$GSI_ASSET"
           img="$(find "$RUNNER_TEMP/gsi" -type f -name 'system*.img' | head -n 1)"
-          echo "gsi=$GSI_TAG $GSI_ASSET" >> "$OP13_LIB_OUT/BUILD_INFO"
-          python3 ci/halium/hwc2/check_lib.py "$OP13_LIB_OUT/libhwc2_compat_layer.so" "$img" \
-            --report "$OP13_LIB_OUT/check.txt"
+          echo "gsi=$GSI_TAG $GSI_ASSET" >> "$EIDOLON_LIB_OUT/BUILD_INFO"
+          python3 ci/halium/hwc2/check_lib.py "$EIDOLON_LIB_OUT/libhwc2_compat_layer.so" "$img" \
+            --report "$EIDOLON_LIB_OUT/check.txt"
 
       - name: Upload the library and report (no images)
         if: always()

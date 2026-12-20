@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Put the full-OS installer package together on the PC (no phone needed).
 #
-#   bash installer/make_package.sh --lineage DIR --gsi system.img --seed op13-seed.erofs \
+#   bash installer/make_package.sh --lineage DIR --gsi system.img --seed eidolon-seed.erofs \
 #        --boot DIR --out DIR [--ssh-key ~/.ssh/id_ed25519.pub]
 #
 #   --lineage  output of: scripts/lineage/lineage_extract.py --os-images \
@@ -9,16 +9,16 @@
 #              (dtbo, vbmeta, vendor, odm, vendor_dlkm, system_dlkm,
 #              firmware-reference.txt, system-apex/)
 #   --gsi      the Halium system image (Decision 2), written to system_<slot>
-#   --seed     the op13_seed image from the seed-image workflow
+#   --seed     the eidolon_seed image from the seed-image workflow
 #   --boot     boot.img, init_boot.img and vendor_boot.img with the rebuilt
 #              kernel and our early-boot init (boot-images workflow; vendor_boot
 #              is built on the PC from the same LineageOS build)
 #
 #   --ssh-key  a public SSH key for root on trial runs: it goes into
-#              op13_extra as ssh/authorized_keys, and the op13-debug package
+#              eidolon_extra as ssh/authorized_keys, and the eidolon-debug package
 #              installs it at boot (ssh root@172.16.42.1 over the USB cable)
 #
-# op13_extra.img is made here (ext4, needs mke2fs from e2fsprogs): apex/ holds
+# eidolon_extra.img is made here (ext4, needs mke2fs from e2fsprogs): apex/ holds
 # the APEXes from LineageOS's system image that the GSI lacks; the Android
 # container adds them to the GSI's /system/apex.
 #
@@ -61,12 +61,12 @@ for name in boot init_boot vendor_boot; do
     copy "$name" "$BOOT/$name.img"
 done
 copy system "$GSI"
-copy op13_seed "$SEED"
+copy eidolon_seed "$SEED"
 
 command -v mke2fs >/dev/null || die "mke2fs is missing (install e2fsprogs)"
 [ -n "$(ls "$LINEAGE"/system-apex/*.*apex 2>/dev/null)" ] \
     || die "$LINEAGE has no system-apex/; run lineage_extract.py with --system-apex com.android.tethering"
-extra="$OUT/.op13_extra"
+extra="$OUT/.eidolon_extra"
 mkdir -p "$extra/apex"
 cp "$LINEAGE"/system-apex/*.*apex "$extra/apex/"
 (cd "$extra/apex" && ls) > "$extra/EXTRA.txt"
@@ -77,8 +77,8 @@ if [ -n "$SSH_KEY" ]; then
     chmod 600 "$extra/ssh/authorized_keys"
 fi
 kib=$(( $(du -sk "$extra" | cut -f1) + 8192 ))
-mke2fs -q -t ext4 -L op13_extra -m 0 -O ^has_journal -E root_owner=0:0 -d "$extra" \
-    "$OUT/images/op13_extra.img" "${kib}K"
+mke2fs -q -t ext4 -L eidolon_extra -m 0 -O ^has_journal -E root_owner=0:0 -d "$extra" \
+    "$OUT/images/eidolon_extra.img" "${kib}K"
 rm -rf "$extra"
 cp "$LINEAGE/firmware-reference.txt" "$OUT/"
 cp "$HERE/firmware_check.sh" "$HERE/install.sh" "$OUT/"

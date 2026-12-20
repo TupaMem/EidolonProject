@@ -18,7 +18,7 @@ anything that works here works on the same kernel after installation.
   changed, `--set-active` is never used.
 - Stage 1 has no storage, USB or display driver at all.
 - Stage 2 never loads UFS, RPMB, SD or MMC modules (`*ufs*|*rpmb*|*sdhci*|*mmc*`,
-  plus anything listed in `/op13/modules.block`). If any disk still appears,
+  plus anything listed in `/eidolon/modules.block`). If any disk still appears,
   every disk and partition is set read-only with `blockdev --setro` and the
   boot stops before the Arch root.
 - It never opens `/dev/block/by-name`, `super`, `userdata` or `/data`.
@@ -29,12 +29,12 @@ anything that works here works on the same kernel after installation.
 ## How the chain works
 
 ```
-fastboot boot op13-live.img
+fastboot boot eidolon-live.img
   │  bootloader (ABL): DTB from the flashed vendor_boot + dtbo overlays,
   │  its command line, bootconfig, vendor_boot + init_boot ramdisks
   ▼
 stage 1: tiny mainline kernel (ci/live/stage1.config), built-in initramfs
-  │  /op13/init: check the payload (SHA-256), unpack the LineageOS Image
+  │  /eidolon/init: check the payload (SHA-256), unpack the LineageOS Image
   │  and its first-stage modules, keep the bootloader's
   │  /sys/firmware/fdt, chosen/bootargs and /proc/bootconfig,
   │  build the stage-2 initrd + bootconfig trailer, kexec
@@ -42,7 +42,7 @@ stage 1: tiny mainline kernel (ci/live/stage1.config), built-in initramfs
 stage 2: the LineageOS kernel (6.6 GKI), our busybox init
   │  first-stage vendor modules in modules.load order (storage skipped)
   │  storage guard, USB NCM + ACM gadget, 172.16.42.1, DHCP for the PC
-  │  wget op13-live-root.erofs from 172.16.42.2 into RAM, SHA-256 check
+  │  wget eidolon-live-root.erofs from 172.16.42.2 into RAM, SHA-256 check
   │  erofs read-only + tmpfs overlay = /newroot
   │  LineageOS system_dlkm + vendor_dlkm modules (GPU, …) from the root image,
   │  firmware from /newroot/usr/lib/firmware, storage guard again
@@ -85,10 +85,10 @@ when the phone has an `init_boot` partition, the ABL takes the ramdisk from
 modules and `modules.load`) and puts the uploaded image's own ramdisk after
 it, as Android did before `init_boot`. Our files win where names clash.
 
-`op13_live_patch.py direct` builds such an image: the LineageOS kernel byte
+`eidolon_live_patch.py direct` builds such an image: the LineageOS kernel byte
 for byte, header v3, and one lz4 legacy ramdisk (like the phone's vendor ramdisk; a gzip one did not unpack after it, build 40) with stage 2 as `/init`
-(`op13-direct-base.cpio` from the template build), optionally the first-stage
-modules, and `meta.env`. The command line adds `op13.direct=1 rdinit=/init`
+(`eidolon-direct-base.cpio` from the template build), optionally the first-stage
+modules, and `meta.env`. The command line adds `eidolon.direct=1 rdinit=/init`
 and the `fw_devlink`/`deferred_probe_timeout` values stage 1 sets. Stage 2 is
 the same file in both ways in.
 
@@ -111,12 +111,12 @@ profile, whichever way the kernel was started.
 The full OS on this kernel needs no `fastboot boot` at all: our ramdisk
 flashed as `init_boot` (`ci/boot/`) is the same path Android takes.
 
-Images (live-lineage workflow): `op13-direct-probe-init.img` (restarts as
-soon as our init runs), `op13-direct-shell.img` (carried modules, serial
-shell), `op13-direct-shell-flashed.img` (the phone's own vendor_boot
+Images (live-lineage workflow): `eidolon-direct-probe-init.img` (restarts as
+soon as our init runs), `eidolon-direct-shell.img` (carried modules, serial
+shell), `eidolon-direct-shell-flashed.img` (the phone's own vendor_boot
 modules; they fit only the same LineageOS build, and stage 2 logs a
-mismatch). `bash scripts/live/op13-live-arch.sh` boots the Arch root this
-way by default since 2026-12-18; the stage 1 path is `OP13_BOOT=kexec`.
+mismatch). `bash scripts/live/eidolon-live-arch.sh` boots the Arch root this
+way by default since 2026-12-18; the stage 1 path is `EIDOLON_BOOT=kexec`.
 
 ## On the test phone (PJZ110, now EvolutionX)
 
@@ -140,7 +140,7 @@ compares the firmware hashes only. Details:
 | Question | How it shows |
 | --- | --- |
 | Does the LineageOS GKI kernel survive `kexec` from stage 1 (Gunyah, SMMU, GIC state)? Omamobile only proved mainline → mainline. | Phone hangs, or reboots to Android about a minute later. |
-| Do the first-stage and dlkm vendor modules work without Android's init and ueventd? | Shell works but `/run/op13-modules.err` lists failures. |
+| Do the first-stage and dlkm vendor modules work without Android's init and ueventd? | Shell works but `/run/eidolon-modules.err` lists failures. |
 | Does a watchdog bite stage 1 (it has no watchdog driver)? | Reboot after a fixed few seconds, every time. |
 | Does the USB controller come up from the first-stage modules alone? | No USB device appears on the PC. |
 
@@ -190,25 +190,25 @@ extracting them for writing.
    SSH key.
 1. **Ready-made first test.** Run the *Live boot image from the official
    LineageOS build* workflow (`live-lineage.yml`; leave the file name empty
-   for the newest build). Download `op13-live-lineage-*`, check it with
+   for the newest build). Download `eidolon-live-lineage-*`, check it with
    `sha256sum -c SHA256SUMS`, and look at `BUILD_INFO.txt` for the LineageOS
-   build it used. `op13-live-lineage-shell.img` stops after the USB link (no
+   build it used. `eidolon-live-lineage-shell.img` stops after the USB link (no
    Arch root yet); it tests stage 1, kexec and the LineageOS kernel:
    ```bash
    adb reboot bootloader
-   fastboot boot op13-live-lineage-shell.img      # boot, never flash
+   fastboot boot eidolon-live-lineage-shell.img      # boot, never flash
    ```
    On the PC: `dmesg -w` should show a USB device "OnePlus 13 live"
    (`1d6b:0104`) with a CDC NCM network and an ACM serial port. Open the
    shell with `picocom /dev/ttyACM0` (or `screen /dev/ttyACM0`). Useful
-   first looks: `cat /run/op13-live.log /run/op13-modules.err`, `dmesg`.
+   first looks: `cat /run/eidolon-live.log /run/eidolon-modules.err`, `dmesg`.
 2. **The LineageOS parts on your PC** (same build as the workflow used):
    ```bash
    python3 scripts/lineage/fetch_lineage.py ./lineage-zip --file <lineage_file from BUILD_INFO.txt>
-   python3 scripts/lineage/lineage_extract.py ./lineage-zip/<that file> ./op13-lineage
+   python3 scripts/lineage/lineage_extract.py ./lineage-zip/<that file> ./eidolon-lineage
    ```
 3. **Arch in RAM, in one command.** With `ArchLinuxARM-aarch64-latest.tar.gz`
-   and its `.sig` downloaded, `bash scripts/live/op13-live-arch.sh
+   and its `.sig` downloaded, `bash scripts/live/eidolon-live-arch.sh
    ArchLinuxARM-aarch64-latest.tar.gz` does steps 2 and 3 below: it checks
    the signature against the Arch Linux ARM build key, downloads the newest
    live artifact and its LineageOS build, builds the root here with your SSH
@@ -219,21 +219,21 @@ extracting them for writing.
    ```bash
    ARCH_TARBALL=ArchLinuxARM-aarch64-latest.tar.gz \
    ARCH_TARBALL_SHA256=<checksum you verified> \
-   STOCK_DIR=./op13-lineage SSH_PUBKEY=~/.ssh/id_ed25519.pub \
-   OUT=op13-live-root.erofs bash scripts/live/make_live_rootfs.sh
-   python3 scripts/live/op13_live_patch.py patch \
-       --template op13-live-template.img \
-       --stock-boot op13-lineage/images/boot.img \
-       --first-stage-modules op13-lineage/modules/vendor_boot \
-       --root-sha256 <sha256 printed above> -o op13-live.img
-   bash scripts/live/serve_live.sh op13-live-root.erofs   # leave running
-   fastboot boot op13-live.img
+   STOCK_DIR=./eidolon-lineage SSH_PUBKEY=~/.ssh/id_ed25519.pub \
+   OUT=eidolon-live-root.erofs bash scripts/live/make_live_rootfs.sh
+   python3 scripts/live/eidolon_live_patch.py patch \
+       --template eidolon-live-template.img \
+       --stock-boot eidolon-lineage/images/boot.img \
+       --first-stage-modules eidolon-lineage/modules/vendor_boot \
+       --root-sha256 <sha256 printed above> -o eidolon-live.img
+   bash scripts/live/serve_live.sh eidolon-live-root.erofs   # leave running
+   fastboot boot eidolon-live.img
    ssh root@172.16.42.1
    ```
    The phone needs enough RAM for the image plus your work (the OnePlus 13
    has 12 to 24 GB; a base Arch image is well under 1 GB).
 4. **GPU.** `TURNIP_ZIP` and `TURNIP_SHA256` in step 3 add an A8xx Linux
-   Turnip build (KGSL) under `/opt/op13-turnip`; then `vulkaninfo --summary`
+   Turnip build (KGSL) under `/opt/eidolon-turnip`; then `vulkaninfo --summary`
    (package `vulkan-tools`).
 5. **Back to Android.** `reboot` in the shell, or hold Power + Volume up.
    The phone boots its normal slot, with nothing changed.
@@ -252,19 +252,19 @@ instead, hold Power + Volume up for about 10 s.
 
 ### Probe images
 
-`live-lineage.yml` also builds `op13-live-probe-stage1.img`,
-`op13-live-probe-kexec.img` and `op13-live-probe-modules.img`
-(`op13_live_patch.py --probe`). Each restarts the phone at one point: stage 1
+`live-lineage.yml` also builds `eidolon-live-probe-stage1.img`,
+`eidolon-live-probe-kexec.img` and `eidolon-live-probe-modules.img`
+(`eidolon_live_patch.py --probe`). Each restarts the phone at one point: stage 1
 after its payload check (a normal restart, stage 1 has no reboot-mode
 driver), stage 2 right after kexec, and stage 2 after the first-stage
-modules. The last two restart into recovery with `op13-reboot recovery`
+modules. The last two restart into recovery with `eidolon-reboot recovery`
 (the kernel's reboot reason; without a handler it is a normal restart), so
 recovery's kernel shows the live boot's log under `/sys/fs/pstore`. Stage 2
 of the normal images also restarts into recovery 60 s after finding no USB
 device controller, instead of waiting where nobody can reach it.
 
 First result on the PJZ110 (2026-12-14, EvolutionX):
-`op13-live-lineage-shell.img` was accepted by `fastboot boot`, the screen
+`eidolon-live-lineage-shell.img` was accepted by `fastboot boot`, the screen
 kept the fastboot logo, no USB device appeared on the PC for over 90 s and
 the phone did not restart on its own. That rules out the 60 s restart of a
 stage 1 stop, so the stop is in the stage 1 kernel before its init, in the
@@ -287,8 +287,8 @@ Third result (2026-12-15, build 49447586029): `fastboot boot` of the shell
 image was accepted, no USB device appeared, and the phone was back in
 Android 163 s later, too fast to catch with Volume down. Stage 2 now powers
 the phone off 30 s after the USB report (`USB_FAIL=poweroff`, the default,
-`op13_live_patch.py --usb-fail`), so the owner chooses what boots next.
-A power-off loses the RAM log. `op13-live-lineage-shell-restart.img`
+`eidolon_live_patch.py --usb-fail`), so the owner chooses what boots next.
+A power-off loses the RAM log. `eidolon-live-lineage-shell-restart.img`
 (`--usb-fail restart`) keeps the old behaviour: the installed Android
 boots, and with root (adb root, or su from Magisk or KernelSU, which
 `collect_logs.sh` now tries) it can read the live boot's report under
@@ -393,7 +393,7 @@ code = round((seconds − 102) / 15) − 1.
 | 132 | 1 | all 49 modules in, `dwc3-msm` itself did not load |
 | 147 to 867 | 2 to 50 | module number code − 1 in `DWC3_CHAIN` failed |
 
-The longest wait is about 14.5 minutes, so `op13-test.sh boot` now watches
+The longest wait is about 14.5 minutes, so `eidolon-test.sh boot` now watches
 for 1000 s by default.
 
 Eighth result (2026-12-15, build 49480433156): Android back at 57 s, before
@@ -408,7 +408,7 @@ Android comes back at about 57 + 5 × (place − 1) + 2 to 5 s, so
 place = floor((seconds − 57) / 5) + 1 in `SLOW_MODULES`, give or take one.
 If none does, the run takes 660 s longer and the USB code reads as
 code = round((seconds − 762) / 15) − 1; watch with
-`op13-test.sh boot IMAGE 1800`.
+`eidolon-test.sh boot IMAGE 1800`.
 
 Ninth result (2026-12-15, build 49487424294): Android back at 255 s, place
 floor((255 − 57) / 5) + 1 = 40, `rpmh-regulator` (a reset during its probe
@@ -647,7 +647,7 @@ USB is up, after every module; the log then says `bound late:` and how many
 devices are still waiting.
 
 Twentieth result (2026-12-16): the full image of build 28, made by
-`scripts/live/op13-live-arch.sh`, fetched the Arch root over the USB link,
+`scripts/live/eidolon-live-arch.sh`, fetched the Arch root over the USB link,
 mounted it on a RAM overlay and started sshd (`ready: ssh root@172.16.42.1`).
 None of the `system_dlkm` (77) and `vendor_dlkm` (88) modules loaded; the
 cause is still open. The same run with build 29 restarted the phone a few
@@ -662,26 +662,26 @@ in, but `/sys/class/drm` is empty and only the SPSS remoteproc exists, as
 the interconnects predict.
 
 Build 30 changes three things:
-- **dlkm modules:** a new `op13-load-dlkm` in the Arch root runs `depmod`
+- **dlkm modules:** a new `eidolon-load-dlkm` in the Arch root runs `depmod`
   and loads each module with its whole chain, in dependency order, by
   kmod's `insmod`. A module whose chain holds a blocked one (storage) is
   skipped with its chain. Stage 2 runs it for `system_dlkm` only;
   `vendor_dlkm` (audio, display, Wi-Fi, camera drivers) is loaded by hand
-  over SSH with `op13-load-dlkm vendor_dlkm`, which names every module
+  over SSH with `eidolon-load-dlkm vendor_dlkm`, which names every module
   before it goes in, so the last line names the culprit if the phone
-  resets. Logs are in `/run/op13-live/` in the Arch root.
+  resets. Logs are in `/run/eidolon-live/` in the Arch root.
 - **Camera block:** held from the start and bound only by hand: run
-  `op13-camera-on` over SSH, with `dmesg -w` open in a second SSH window to
+  `eidolon-camera-on` over SSH, with `dmesg -w` open in a second SSH window to
   see the last lines if the phone resets.
-- **Internet:** after SSH is up, `op13-live-arch.sh` asks whether to share
+- **Internet:** after SSH is up, `eidolon-live-arch.sh` asks whether to share
   the PC's internet. On a yes it turns on forwarding and adds one masquerade
   rule for 172.16.42.0/24 (and a UFW route rule if UFW is on), and sets the
   phone's route, DNS (1.1.1.1) and clock; everything on the PC is put back
   when the script ends.
 
-Twenty-second result (2026-12-16, build 30): `op13-load-dlkm vendor_dlkm`
+Twenty-second result (2026-12-16, build 30): `eidolon-load-dlkm vendor_dlkm`
 loaded 55 more modules (Wi-Fi `cnss2` and `qca_cld3`, audio, `msm_video`,
-`msm_kgsl`) with 4 failures and no reset. `op13-camera-on` bound the camera
+`msm_kgsl`) with 4 failures and no reset. `eidolon-camera-on` bound the camera
 CRM and RSC, and the phone reset right after, most likely in the deferred
 probes that the bind sets off (interconnects, PCIe, remoteprocs, display).
 Next by hand: hold every waiting device with `driver_override`, then bind
@@ -689,12 +689,12 @@ the CRM, the RSC, the three interconnect providers and the rest one at a
 time.
 
 Build 31 adds:
-- **Build tag:** the USB serial number is `op13-live-RUNID-ROOTSHA12`; when
+- **Build tag:** the USB serial number is `eidolon-live-RUNID-ROOTSHA12`; when
   the phone already runs the image the script would boot and SSH answers,
   the script connects without a restart.
 - **reboot and poweroff** in the Arch root under busybox (`reboot`,
   `reboot bootloader`, `reboot recovery`, `poweroff`).
-- **The rebuilt kernel with systemd:** `OP13_KERNEL=rebuilt` (or a
+- **The rebuilt kernel with systemd:** `EIDOLON_KERNEL=rebuilt` (or a
   `linux-kernel-build` run id) makes the PC script take that run's `Image`
   and modules, put them in LineageOS's module lists (names with no rebuilt
   twin are listed and left out) and patch the image with `--kernel` and
@@ -724,22 +724,22 @@ Build 32 binds it the way Android does, before anything that does DMA:
   failed probe" and the SMMU was held, leaving no DRM device;
   a 25 s wait ran past the deferred-probe timeout and USB failed, code 10),
   and only then brings up USB. If the SMMU does not bind in time it is held, so that it cannot
-  bind later under running drivers. `op13-camera-on` has nothing left to do.
-  Without the SMMU, `op13-modem-start` does not wake Wi-Fi: on 2026-12-18 a
+  bind later under running drivers. `eidolon-camera-on` has nothing left to do.
+  Without the SMMU, `eidolon-modem-start` does not wake Wi-Fi: on 2026-12-18 a
   boot whose SMMU never bound reset the moment the Wi-Fi chip's PCIe link
-  came up (`OP13_WIFI_NO_SMMU=1` forces it).
-- **Way back:** `OP13_SMMU=hold` on the PC script leaves the SMMU unbound,
-  the order of build 30 (the camera block waits for `op13-camera-on`, which
+  came up (`EIDOLON_WIFI_NO_SMMU=1` forces it).
+- **Way back:** `EIDOLON_SMMU=hold` on the PC script leaves the SMMU unbound,
+  the order of build 30 (the camera block waits for `eidolon-camera-on`, which
   then cannot pull the SMMU in). The USB serial number ends in `-hold`.
-- **`op13-dmesg`:** `dmesg -w` without the charger driver's retry lines.
-- **`OP13_EFS=1`** on the PC script (2026-12-17, untested): the boot carries
+- **`eidolon-dmesg`:** `dmesg -w` without the charger driver's retry lines.
+- **`EIDOLON_EFS=1`** on the PC script (2026-12-17, untested): the boot carries
   the first-stage UFS modules into the root, unloaded, so that
-  `op13-modem-start` can read the modem EFS read-only. Without it no storage
+  `eidolon-modem-start` can read the modem EFS read-only. Without it no storage
   driver reaches the root at all. The USB serial number ends in `-efs`.
-- **Modem:** never starts by itself. `op13-modem-start` over SSH shows the
+- **Modem:** never starts by itself. `eidolon-modem-start` over SSH shows the
   EFS copies and their hashes, then asks before it starts remoteproc2.
 Twenty-fourth result (2026-12-16, build 32): the apps SMMU bound 1 s after
-the camera CRM/RSC, USB and SSH came up, and `op13-load-dlkm vendor_dlkm`
+the camera CRM/RSC, USB and SSH came up, and `eidolon-load-dlkm vendor_dlkm`
 loaded 56 more modules with no reset. Nothing is left in
 `devices_deferred`; the GPU (`kgsl-3d0`) and video (`vidc`) bound with
 their SMMU banks; the five remoteprocs (spss, adsp, mss, cdsp, soccp) are
@@ -751,13 +751,13 @@ empty, and its driver has no unbind file.
 
 Build 33:
 - **Display:** stage 2 holds `*.qcom,sde_cesta` from the start;
-  `op13-display-on` in the Arch root binds it once the interconnects are
+  `eidolon-display-on` in the Arch root binds it once the interconnects are
   up, then shows the display's component list and the DRM devices. The
   display then takes the screen over from the bootloader, so the phone may
   reset there.
-- **`op13-dmesg`** also leaves out the IPA firmware requests and the USB
-  audio switch's reset poll (`op13-dmesg -a` shows everything).
-Twenty-fifth result (2026-12-16, build 33): `op13-display-on` bound
+- **`eidolon-dmesg`** also leaves out the IPA firmware requests and the USB
+  audio switch's reset poll (`eidolon-dmesg -a` shows everything).
+Twenty-fifth result (2026-12-16, build 33): `eidolon-display-on` bound
 `sde_cesta`, the display's DRM device bound with all eight components and
 `card0` came up with `card0-DSI-1` (connected, 1080x2400 at 60, 90 and
 144 Hz), `card0-DP-1` and `renderD128`, with no reset. The panel stayed
@@ -774,17 +774,17 @@ build 34 because `insmod` passes no command-line options, so `msm_drm` never
 saw `msm_drm.dsi_display0` and bound the default video-mode panel. Build 36
 passed every module its options and the USB 3 PHY never came up (flash code
 10); build 37 passes them to `msm_drm` and `oplus_bsp_tp_custom` only. On
-build 37 the AA569 command-mode panel showed `op13-drm-test`'s colour bars
+build 37 the AA569 command-mode panel showed `eidolon-drm-test`'s colour bars
 (1440x3168 at 60 Hz) and the Synaptics touch panel registered as an input
 device. Touch stayed silent in `evtest` until the panel was held on
-(`op13-drm-test 0`); then swipes came through at about 125 reports a second.
-Build 38 keeps the panel on with a black frame after `op13-display-on`
-(`op13-screen.service`, `op13-drm-test hold`); stop it before
-`op13-drm-test` or a compositor takes the screen.
-Build 34 adds `op13-drm-test [SECONDS]`, a static tool with no library:
+(`eidolon-drm-test 0`); then swipes came through at about 125 reports a second.
+Build 38 keeps the panel on with a black frame after `eidolon-display-on`
+(`eidolon-screen.service`, `eidolon-drm-test hold`); stop it before
+`eidolon-drm-test` or a compositor takes the screen.
+Build 34 adds `eidolon-drm-test [SECONDS]`, a static tool with no library:
 it sets the DSI panel's 60 Hz mode on a dumb buffer with colour bars for
-15 s. `op13-display-on` also shows the backlight level.
-- **Second SSH window:** `bash scripts/live/op13-ssh.sh`. Each live boot
+15 s. `eidolon-display-on` also shows the backlight level.
+- **Second SSH window:** `bash scripts/live/eidolon-ssh.sh`. Each live boot
   has a new host key, so plain `ssh` warns that it changed.
 
 ## Fallbacks if this ABL path fails
@@ -810,23 +810,23 @@ it sets the DSI panel's 60 Hz mode on a dumb buffer with colour bars for
 | `ci/live/stage1.config` | Stage-1 kernel options (on top of `allnoconfig`). |
 | `ci/live/stage1/init` | Stage 1: payload, bootloader data, kexec. |
 | `ci/live/stage2/init` | Stage 2 on the LineageOS kernel: guard, USB, root in RAM. |
-| `ci/live/tools/op13-bootconfig.c` | Appends a bootconfig trailer to an initrd. |
-| `ci/live/build_live_template.sh` | Builds `op13-live-template.img` (CI). |
+| `ci/live/tools/eidolon-bootconfig.c` | Appends a bootconfig trailer to an initrd. |
+| `ci/live/build_live_template.sh` | Builds `eidolon-live-template.img` (CI). |
 | `ci/live/qemu_smoke.sh`, `ci/live/qemu/stock-standin.config` | The emulator test of the whole chain. |
 | `scripts/lineage/fetch_lineage.py` | Downloads the official LineageOS build for dodge, checks its SHA-256. |
 | `scripts/lineage/lineage_extract.py` | Takes the OS parts out of it; lists the firmware partitions. |
 | `.github/workflows/live-lineage.yml` | Builds the ready shell-only image from the newest (or a named) build. |
-| `scripts/live/op13_live_patch.py` | Puts the LineageOS kernel and first-stage modules into the template. |
+| `scripts/live/eidolon_live_patch.py` | Puts the LineageOS kernel and first-stage modules into the template. |
 | `scripts/live/make_live_rootfs.sh` | Arch root as erofs, with modules, firmware and your SSH key. |
 | `scripts/live/serve_live.sh` | Serves the root over the USB link only. |
-| `scripts/live/op13-live-arch.sh` | The Arch live boot in one command (PC side); `OP13_KERNEL=rebuilt` for the rebuilt kernel with systemd. |
-| `scripts/arch/op13-coproc.sh` | Runs on the phone at every live boot (systemd unit or busybox inittab): loads vendor_dlkm, then one PD mapper (the rebuilt kernel's own, which knows `qcom,sun`, or the userspace `pd-mapper` with `OP13_PDM=user`), starts ADSP, CDSP and SoCCP (never the modem) so the battery gauge finds the ADSP before it gives up at ~300 s, and loads msm_kgsl. Its lines are in dmesg as `op13-coproc:`. Untested as a whole. |
-| `scripts/arch/op13-modem-start.sh` | `op13-modem-start [DIR]` by hand over SSH. With `OP13_EFS=1` on the PC script it loads the UFS driver, makes every disk read-only, copies modemst1/2, fsc, fsg and the OnePlus NV partitions twice into RAM (`/run/efs`) and checks both copies match; with DIR it takes the files from there (modem_fs1, modem_fs2, modem_fsc, modem_fsg, oem_stanvbk, oem_dycnvbk). It prints sizes and hashes, starts `rmtfs -r` on the RAM copies (never `-P` or `-s`), asks for `yes`, then starts the modem and, once DMS answers, Wi-Fi. Nothing is written to the phone. Untested on a phone. |
-| `ci/live/build_qcom_tools.sh` | Builds qrtr, pd-mapper, rmtfs and tqftpserv from pinned linux-msm tags (`ci/live/qcom-tools.env`) on an arm64 runner; the live-lineage run ships them as `op13-qcom-tools.tar.gz`, which the PC script puts in the root under /usr/local. |
-| `scripts/arch/op13-setup.sh` | Runs on the phone (`op13-setup`): pacman keyring, cage + foot, the terminal on the screen, power key ignored. |
-| `scripts/arch/op13-pacman-init.sh` | Runs on the phone (`op13-pacman-init`), by itself once the PC script shares its internet: public DNS if names do not resolve, regional mirrors probed from the phone (128 KiB, then 4 MiB for the best four; the three fastest plus known fallbacks go to the top of the mirrorlist, with probe speeds logged; `OP13_MIRRORS`, default tw de3 de sg au, plus the file's own list; `mirror.archlinuxarm.org` stays as the fallback), keyring init and populate, `DisableSandbox` without Landlock, the `op13-xfer` `XferCommand` (with `DownloadUser` commented out so curl can write the root-owned sync and cache dirs), `pacman -Syy` and a fresh `archlinuxarm-keyring`, each tried a few times (`OP13_PACMAN_TRIES`), with elapsed times for each stage. Safe to run again. |
-| `scripts/arch/op13-xfer.sh` | Pacman `XferCommand` around curl for one mirror per call (pacman's own server loop does the failover): drops a mirror below 128 KiB/s for 10 s, logs each attempt as `op13-xfer: URL bytes time speed`, and after `OP13_XFER_STALLS` (default 3) consecutive curl 28 stalls demotes that mirror for the rest of the boot (`/run/op13/xfer`). While another mirror in the mirrorlist is healthy, calls for the demoted one exit 28 at once so new files skip it without the 10 s stall; a successful file clears its stall streak, and when all are demoted they are all tried again. |
-| `ci/live/stage2/op13-load-dlkm` | Loads the dlkm modules with kmod, in dependency order, storage chains skipped. |
+| `scripts/live/eidolon-live-arch.sh` | The Arch live boot in one command (PC side); `EIDOLON_KERNEL=rebuilt` for the rebuilt kernel with systemd. |
+| `scripts/arch/eidolon-coproc.sh` | Runs on the phone at every live boot (systemd unit or busybox inittab): loads vendor_dlkm, then one PD mapper (the rebuilt kernel's own, which knows `qcom,sun`, or the userspace `pd-mapper` with `EIDOLON_PDM=user`), starts ADSP, CDSP and SoCCP (never the modem) so the battery gauge finds the ADSP before it gives up at ~300 s, and loads msm_kgsl. Its lines are in dmesg as `eidolon-coproc:`. Untested as a whole. |
+| `scripts/arch/eidolon-modem-start.sh` | `eidolon-modem-start [DIR]` by hand over SSH. With `EIDOLON_EFS=1` on the PC script it loads the UFS driver, makes every disk read-only, copies modemst1/2, fsc, fsg and the OnePlus NV partitions twice into RAM (`/run/efs`) and checks both copies match; with DIR it takes the files from there (modem_fs1, modem_fs2, modem_fsc, modem_fsg, oem_stanvbk, oem_dycnvbk). It prints sizes and hashes, starts `rmtfs -r` on the RAM copies (never `-P` or `-s`), asks for `yes`, then starts the modem and, once DMS answers, Wi-Fi. Nothing is written to the phone. Untested on a phone. |
+| `ci/live/build_qcom_tools.sh` | Builds qrtr, pd-mapper, rmtfs and tqftpserv from pinned linux-msm tags (`ci/live/qcom-tools.env`) on an arm64 runner; the live-lineage run ships them as `eidolon-qcom-tools.tar.gz`, which the PC script puts in the root under /usr/local. |
+| `scripts/arch/eidolon-setup.sh` | Runs on the phone (`eidolon-setup`): pacman keyring, cage + foot, the terminal on the screen, power key ignored. |
+| `scripts/arch/eidolon-pacman-init.sh` | Runs on the phone (`eidolon-pacman-init`), by itself once the PC script shares its internet: public DNS if names do not resolve, regional mirrors probed from the phone (128 KiB, then 4 MiB for the best four; the three fastest plus known fallbacks go to the top of the mirrorlist, with probe speeds logged; `EIDOLON_MIRRORS`, default tw de3 de sg au, plus the file's own list; `mirror.archlinuxarm.org` stays as the fallback), keyring init and populate, `DisableSandbox` without Landlock, the `eidolon-xfer` `XferCommand` (with `DownloadUser` commented out so curl can write the root-owned sync and cache dirs), `pacman -Syy` and a fresh `archlinuxarm-keyring`, each tried a few times (`EIDOLON_PACMAN_TRIES`), with elapsed times for each stage. Safe to run again. |
+| `scripts/arch/eidolon-xfer.sh` | Pacman `XferCommand` around curl for one mirror per call (pacman's own server loop does the failover): drops a mirror below 128 KiB/s for 10 s, logs each attempt as `eidolon-xfer: URL bytes time speed`, and after `EIDOLON_XFER_STALLS` (default 3) consecutive curl 28 stalls demotes that mirror for the rest of the boot (`/run/eidolon/xfer`). While another mirror in the mirrorlist is healthy, calls for the demoted one exit 28 at once so new files skip it without the 10 s stall; a successful file clears its stall streak, and when all are demoted they are all tried again. |
+| `ci/live/stage2/eidolon-load-dlkm` | Loads the dlkm modules with kmod, in dependency order, storage chains skipped. |
 
 ## Buttons (build 39, 2026-12-17, read with evtest)
 

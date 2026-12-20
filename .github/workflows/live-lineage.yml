@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: op13-live-lineage-${{ github.ref }}
+  group: eidolon-live-lineage-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -47,8 +47,8 @@ jobs:
       - name: Hand over to the live job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: op13-qcom-tools-${{ github.run_number }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qcom-tools-out/op13-qcom-tools.tar.gz
+          name: eidolon-qcom-tools-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qcom-tools-out/eidolon-qcom-tools.tar.gz
           if-no-files-found: error
           retention-days: 1
 
@@ -71,10 +71,10 @@ jobs:
       - name: Hand over to the live job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: op13-arch-base-${{ github.run_number }}-${{ github.run_attempt }}
+          name: eidolon-arch-base-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/arch-base-out/op13-arch-base.tar.gz
-            ${{ runner.temp }}/arch-base-out/op13-arch-base.txt
+            ${{ runner.temp }}/arch-base-out/eidolon-arch-base.tar.gz
+            ${{ runner.temp }}/arch-base-out/eidolon-arch-base.txt
           if-no-files-found: error
           retention-days: 1
 
@@ -126,58 +126,58 @@ jobs:
         run: bash ci/live/build_live_template.sh
         env:
           SLOT_MIB: "64"
-          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
-          ARTIFACT_DIR: ${{ runner.temp }}/op13-live-artifacts
+          KERNEL_WORKSPACE: ${{ runner.temp }}/eidolon-live
+          ARTIFACT_DIR: ${{ runner.temp }}/eidolon-live-artifacts
 
       - name: QEMU chain test (stage 1, kexec, stage 2; direct boot; root in RAM)
         run: bash ci/live/qemu_smoke.sh
         env:
-          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
-          ARTIFACT_DIR: ${{ runner.temp }}/op13-live-artifacts
+          KERNEL_WORKSPACE: ${{ runner.temp }}/eidolon-live
+          ARTIFACT_DIR: ${{ runner.temp }}/eidolon-live-artifacts
 
       - name: Take the qcom tools from the arm64 job
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: op13-qcom-tools-${{ github.run_number }}-${{ github.run_attempt }}
+          name: eidolon-qcom-tools-${{ github.run_number }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qcom-tools
 
       - name: Take the Arch base from the arm64 job
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: op13-arch-base-${{ github.run_number }}-${{ github.run_attempt }}
+          name: eidolon-arch-base-${{ github.run_number }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/arch-base
 
       - name: Put the LineageOS kernel and modules into the template (shell-only image)
         run: |
           set -euo pipefail
           L="$RUNNER_TEMP/lineage"
-          A="$RUNNER_TEMP/op13-live-artifacts"
-          O="$RUNNER_TEMP/op13-live-lineage"
+          A="$RUNNER_TEMP/eidolon-live-artifacts"
+          O="$RUNNER_TEMP/eidolon-live-lineage"
           mkdir -p "$O"
-          python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \
+          python3 scripts/live/eidolon_live_patch.py patch --template "$A/eidolon-live-template.img" \
             --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
-            --shell-only -o "$O/op13-live-lineage-shell.img"
+            --shell-only -o "$O/eidolon-live-lineage-shell.img"
           # Probe images: each restarts the phone at one point of the chain.
           for probe in stage1 kexec modules; do
-            python3 scripts/live/op13_live_patch.py patch --template "$A/op13-live-template.img" \
+            python3 scripts/live/eidolon_live_patch.py patch --template "$A/eidolon-live-template.img" \
               --stock-boot "$L/images/boot.img" --first-stage-modules "$L/modules/vendor_boot" \
-              --shell-only --probe "$probe" -o "$O/op13-live-probe-$probe.img"
+              --shell-only --probe "$probe" -o "$O/eidolon-live-probe-$probe.img"
           done
           # Direct boot (header v3, no stage 1, no kexec): untested on a phone.
-          # op13-direct-probe-init restarts as soon as our init runs.
-          D=(--base "$A/op13-direct-base.cpio" --stock-boot "$L/images/boot.img" --shell-only)
-          python3 scripts/live/op13_live_patch.py direct "${D[@]}" --probe init \
-            -o "$O/op13-direct-probe-init.img"
-          python3 scripts/live/op13_live_patch.py direct "${D[@]}" \
-            --first-stage-modules "$L/modules/vendor_boot" -o "$O/op13-direct-shell.img"
+          # eidolon-direct-probe-init restarts as soon as our init runs.
+          D=(--base "$A/eidolon-direct-base.cpio" --stock-boot "$L/images/boot.img" --shell-only)
+          python3 scripts/live/eidolon_live_patch.py direct "${D[@]}" --probe init \
+            -o "$O/eidolon-direct-probe-init.img"
+          python3 scripts/live/eidolon_live_patch.py direct "${D[@]}" \
+            --first-stage-modules "$L/modules/vendor_boot" -o "$O/eidolon-direct-shell.img"
           # Without carried modules: the ones the bootloader takes from the
           # phone's own vendor_boot (they fit only the same LineageOS build).
-          python3 scripts/live/op13_live_patch.py direct "${D[@]}" -o "$O/op13-direct-shell-flashed.img"
-          cp "$A/op13-direct-base.cpio" "$O/"
-          cp "$RUNNER_TEMP/qcom-tools/op13-qcom-tools.tar.gz" "$O/"
-          cp "$RUNNER_TEMP/arch-base/op13-arch-base.tar.gz" "$RUNNER_TEMP/arch-base/op13-arch-base.txt" "$O/"
-          cp "$A/op13-ui.licenses" "$O/"
-          cp "$A/op13-live-template.img" "$L/firmware-reference.txt" "$L/super-layout.txt" "$L/kernel.config" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
+          python3 scripts/live/eidolon_live_patch.py direct "${D[@]}" -o "$O/eidolon-direct-shell-flashed.img"
+          cp "$A/eidolon-direct-base.cpio" "$O/"
+          cp "$RUNNER_TEMP/qcom-tools/eidolon-qcom-tools.tar.gz" "$O/"
+          cp "$RUNNER_TEMP/arch-base/eidolon-arch-base.tar.gz" "$RUNNER_TEMP/arch-base/eidolon-arch-base.txt" "$O/"
+          cp "$A/eidolon-ui.licenses" "$O/"
+          cp "$A/eidolon-live-template.img" "$L/firmware-reference.txt" "$L/super-layout.txt" "$L/kernel.config" "$L/MANIFEST.txt" "$L/kernel-release" "$O/"
           source "$RUNNER_TEMP/lineage-zip/lineage-build.env"
           {
             cat "$A/BUILD_INFO.txt"
@@ -194,7 +194,7 @@ jobs:
       - name: Upload (fastboot boot only, never flash)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: op13-live-lineage-${{ github.run_number }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/op13-live-lineage/
+          name: eidolon-live-lineage-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/eidolon-live-lineage/
           if-no-files-found: error
           retention-days: 14

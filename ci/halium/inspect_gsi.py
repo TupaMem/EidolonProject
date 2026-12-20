@@ -366,7 +366,7 @@ CONTAINER_PATHS = ("init", "system", "system/apex", "vendor", "odm", "vendor_dlk
 
 
 def root_layout(tree: Path) -> list[str]:
-    """How the GSI's root looks to the Android container: what op13-android-mounts
+    """How the GSI's root looks to the Android container: what eidolon-android-mounts
     mounts on, and whether init.rc mounts binderfs itself."""
     out = []
     for rel in CONTAINER_PATHS:

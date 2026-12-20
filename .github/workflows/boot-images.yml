@@ -7,7 +7,7 @@ on:
         description: "Run id of linux-kernel-build.yml (rebuilt kernel and modules)"
         required: true
       seed_run_id:
-        description: "Run id of seed-image.yml (its op13-seed.sha256 goes into init_boot)"
+        description: "Run id of seed-image.yml (its eidolon-seed.sha256 goes into init_boot)"
         required: true
 
 permissions:
@@ -15,7 +15,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: op13-boot-images-${{ github.ref }}
+  group: eidolon-boot-images-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -53,11 +53,11 @@ jobs:
           }
           get "$KERNEL_RUN" "$RUNNER_TEMP/kernel"
           get "$SEED_RUN" "$RUNNER_TEMP/seed-art"
-          sha="$(find "$RUNNER_TEMP/seed-art" -name op13-seed.sha256 | head -n 1)"
-          [ -n "$sha" ] || { echo "[!] no op13-seed.sha256 in seed run $SEED_RUN" >&2; exit 1; }
-          cp "$sha" "$RUNNER_TEMP/op13-seed.sha256"
+          sha="$(find "$RUNNER_TEMP/seed-art" -name eidolon-seed.sha256 | head -n 1)"
+          [ -n "$sha" ] || { echo "[!] no eidolon-seed.sha256 in seed run $SEED_RUN" >&2; exit 1; }
+          cp "$sha" "$RUNNER_TEMP/eidolon-seed.sha256"
           rm -rf "$RUNNER_TEMP/seed-art"
-          cat "$RUNNER_TEMP/kernel/BUILD_INFO.txt" "$RUNNER_TEMP/op13-seed.sha256"
+          cat "$RUNNER_TEMP/kernel/BUILD_INFO.txt" "$RUNNER_TEMP/eidolon-seed.sha256"
 
       - name: LineageOS boot images
         run: |
@@ -73,7 +73,7 @@ jobs:
         env:
           LINEAGE_DIR: ${{ runner.temp }}/lineage
           KERNEL_DIR: ${{ runner.temp }}/kernel
-          SEED_SHA256: ${{ runner.temp }}/op13-seed.sha256
+          SEED_SHA256: ${{ runner.temp }}/eidolon-seed.sha256
           OUT: ${{ runner.temp }}/boot-out
           WORKSPACE: ${{ runner.temp }}/boot-ws
         run: bash ci/boot/build_boot.sh
@@ -90,7 +90,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: op13-boot-images-${{ github.run_number }}-${{ github.run_attempt }}
+          name: eidolon-boot-images-${{ github.run_number }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/upload/
           if-no-files-found: warn
           retention-days: 14

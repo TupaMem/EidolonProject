@@ -1,0 +1,14 @@
+[Unit]
+Description=SSH key for root from the installer package (eidolon_extra)
+Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+# NOT TESTED ON A PHONE YET. Part of eidolon-debug, for trial runs.
+Before=sshd.service
+ConditionPathExists=!/root/.ssh/authorized_keys
+ConditionPathExists=/dev/disk/by-partlabel/super
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/eidolon/eidolon-debug-key
+
+[Install]
+WantedBy=multi-user.target

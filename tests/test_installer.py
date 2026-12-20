@@ -35,7 +35,7 @@ FAKE_ADB = textwrap.dedent(r'''
             print(st["props"].get(cmd.split()[1], ""))
         elif "firmware_check" in cmd:
             print("firmware check: fake")
-            print("op13-rc=%d" % st["fw_rc"])
+            print("eidolon-rc=%d" % st["fw_rc"])
         sys.exit(0)
     if args[0] == "push":
         sys.exit(0)
@@ -76,7 +76,7 @@ FAKE_FASTBOOT = textwrap.dedent(r'''
 WRITE_VERBS = ("flash", "delete-logical-partition", "create-logical-partition",
                "resize-logical-partition", "format:ext4", "erase", "--disable-verity")
 
-IMAGES = ["system", "vendor", "odm", "vendor_dlkm", "system_dlkm", "op13_seed", "op13_extra",
+IMAGES = ["system", "vendor", "odm", "vendor_dlkm", "system_dlkm", "eidolon_seed", "eidolon_extra",
           "boot", "init_boot", "vendor_boot", "dtbo", "vbmeta"]
 
 
@@ -134,8 +134,8 @@ class InstallerTests(unittest.TestCase):
     def run_install(self, *extra, answer="yes\n"):
         if self.log.exists():
             self.log.unlink()
-        env = dict(os.environ, OP13_ADB=str(self.adb), OP13_FASTBOOT=str(self.fastboot),
-                   OP13_WAIT_SECONDS="2", FAKE_STATE=str(self.state), FAKE_LOG=str(self.log))
+        env = dict(os.environ, EIDOLON_ADB=str(self.adb), EIDOLON_FASTBOOT=str(self.fastboot),
+                   EIDOLON_WAIT_SECONDS="2", FAKE_STATE=str(self.state), FAKE_LOG=str(self.log))
         r = subprocess.run(["bash", str(INSTALL), str(self.pkg), "--backup", str(self.backup), *extra],
                            input=answer, capture_output=True, text=True, env=env, timeout=60)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
@@ -150,10 +150,10 @@ class InstallerTests(unittest.TestCase):
             s + "delete-logical-partition product_a",
             s + "delete-logical-partition system_ext_a",
             *[s + f"flash {n}_a {self.pkg}/images/{n}.img" for n in ("system", "vendor", "odm", "vendor_dlkm", "system_dlkm")],
-            s + f"create-logical-partition op13_seed_a {len('op13_seed') * 100}",
-            s + f"flash op13_seed_a {self.pkg}/images/op13_seed.img",
-            s + f"create-logical-partition op13_extra_a {len('op13_extra') * 100}",
-            s + f"flash op13_extra_a {self.pkg}/images/op13_extra.img",
+            s + f"create-logical-partition eidolon_seed_a {len('eidolon_seed') * 100}",
+            s + f"flash eidolon_seed_a {self.pkg}/images/eidolon_seed.img",
+            s + f"create-logical-partition eidolon_extra_a {len('eidolon_extra') * 100}",
+            s + f"flash eidolon_extra_a {self.pkg}/images/eidolon_extra.img",
             *[s + f"flash {n}_a {self.pkg}/images/{n}.img" for n in ("boot", "init_boot", "vendor_boot", "dtbo")],
             s + f"--disable-verity --disable-verification flash vbmeta_a {self.pkg}/images/vbmeta.img",
             s + "format:ext4 userdata",
@@ -165,12 +165,12 @@ class InstallerTests(unittest.TestCase):
     def test_slot_b_and_existing_seed_is_resized(self):
         self.set_state(vars={"current-slot": "b"},
                        logical=["system_b", "vendor_b", "odm_b", "vendor_dlkm_b", "system_dlkm_b",
-                                "op13_seed_b", "op13_extra_b", "my_product_b", "system_a"])
+                                "eidolon_seed_b", "eidolon_extra_b", "my_product_b", "system_a"])
         r, writes = self.run_install()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn("fastboot -s ABC123 delete-logical-partition my_product_b", writes)
-        self.assertIn(f"fastboot -s ABC123 resize-logical-partition op13_seed_b {len('op13_seed') * 100}", writes)
-        self.assertIn(f"fastboot -s ABC123 resize-logical-partition op13_extra_b {len('op13_extra') * 100}", writes)
+        self.assertIn(f"fastboot -s ABC123 resize-logical-partition eidolon_seed_b {len('eidolon_seed') * 100}", writes)
+        self.assertIn(f"fastboot -s ABC123 resize-logical-partition eidolon_extra_b {len('eidolon_extra') * 100}", writes)
         self.assertFalse([w for w in writes if "_a " in w + " "])
 
     def test_dry_run_writes_nothing(self):
@@ -279,18 +279,18 @@ class InstallerTests(unittest.TestCase):
         r = subprocess.run(args + ["--ssh-key", str(src / "key.pub")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("ssh_key=yes", (out / "PACKAGE.txt").read_text())
-        cat = subprocess.run(["debugfs", "-R", "cat /ssh/authorized_keys", str(out / "images/op13_extra.img")],
+        cat = subprocess.run(["debugfs", "-R", "cat /ssh/authorized_keys", str(out / "images/eidolon_extra.img")],
                              capture_output=True, text=True)
         self.assertIn("ssh-ed25519 AAAAC3", cat.stdout)
         self.assertIn("lineage_zip=lineage.zip", (out / "PACKAGE.txt").read_text())
         self.assertIn("extra_apex=com.android.tethering.capex", (out / "PACKAGE.txt").read_text())
-        ls = subprocess.run(["debugfs", "-R", "ls -p /apex", str(out / "images/op13_extra.img")],
+        ls = subprocess.run(["debugfs", "-R", "ls -p /apex", str(out / "images/eidolon_extra.img")],
                             capture_output=True, text=True)
         self.assertIn("com.android.tethering.capex", ls.stdout)
         self.pkg = out
         r, writes = self.run_install("--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("create   op13_seed_a  (40 bytes)", r.stdout)
+        self.assertIn("create   eidolon_seed_a  (40 bytes)", r.stdout)
         self.assertEqual(writes, [])
 
     def test_never_writes_forbidden_names(self):

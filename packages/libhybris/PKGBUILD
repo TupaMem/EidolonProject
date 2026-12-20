@@ -4,10 +4,10 @@
 # hwc2 display-mode patch (ci/halium/patches/libhybris-hwc2-configs.patch,
 # sent upstream as Halium/libhybris#26), so that hwc2_compat_display_get_configs
 # and hwc2_compat_display_set_active_config reach the patched
-# libhwc2_compat_layer.so in the container (op13-hwc2-compat).
+# libhwc2_compat_layer.so in the container (eidolon-hwc2-compat).
 # Built from a pinned upstream commit; this project ships no code of it.
 # NOT TESTED ON A PHONE YET: it needs the container running, with
-# op13-android-binder's /system, /vendor, /apex ... links.
+# eidolon-android-binder's /system, /vendor, /apex ... links.
 pkgname=libhybris
 pkgver=0.1.0.20261027
 pkgrel=1
@@ -21,7 +21,7 @@ makedepends=(git android-headers autoconf automake libtool pkgconf make gcc)
 source=("git+https://github.com/Halium/libhybris.git#commit=$_commit"
         libhybris-hwc2-configs.patch)
 sha256sums=(SKIP
-            7a410fda89668ffe809ceec0fa8c4f538ed2ba7da4a34f82e77536ea359744b2)
+            7737781fcdd62a441c6412fc17426d99d76bf754ab69fd314ad82340ece99f44)
 options=(!debug)
 
 prepare() {
@@ -35,7 +35,7 @@ build() {
     export CFLAGS="$CFLAGS -D_GNU_SOURCE"
     NOCONFIGURE=1 ./autogen.sh
     # The Android libraries are found through the container: /vendor,
-    # /system and /odm are links into it (op13-android-binder).
+    # /system and /odm are links into it (eidolon-android-binder).
     ./configure \
         --prefix=/usr \
         --enable-wayland \

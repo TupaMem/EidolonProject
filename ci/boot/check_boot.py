@@ -5,7 +5,7 @@
 - vendor_boot.img: every first-stage module LineageOS ships is there, each
   with the rebuilt kernel's vermagic, and every other ramdisk file is the
   same as in LineageOS's vendor_boot.
-- init_boot.img: our init, busybox, op13-lp, op13-restore.sh and the seed
+- init_boot.img: our init, busybox, eidolon-lp, eidolon-restore.sh and the seed
   checksum are in its ramdisk.
 Exit 0 when all hold, 1 otherwise.
 """
@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts/lineage"))
 sys.path.insert(0, str(ROOT / "scripts/live"))
 sys.path.insert(0, str(ROOT / "ci/boot"))
 import lineage_extract as lx  # noqa: E402
-import op13_live_patch as livepatch  # noqa: E402
+import eidolon_live_patch as livepatch  # noqa: E402
 import ramdisk  # noqa: E402
 
 
@@ -78,10 +78,10 @@ def main() -> int:
     result(not changed, "other vendor_boot ramdisk files unchanged" + (f" ({', '.join(changed[:5])})" if changed else ""))
 
     files = {e["name"]: e for e in ramdisk.read(boot_ramdisk((args.out / "init_boot.img").read_bytes()))}
-    for name in ("init", "bin/busybox", "bin/op13-lp", "op13/op13-restore.sh"):
+    for name in ("init", "bin/busybox", "bin/eidolon-lp", "eidolon/eidolon-restore.sh"):
         e = files.get(name)
         result(bool(e) and e["mode"] & 0o111 != 0, f"init_boot has {name}")
-    seed = files.get("op13/seed.sha256")
+    seed = files.get("eidolon/seed.sha256")
     result(bool(seed) and seed["data"] == args.seed_sha256.read_bytes(), "init_boot has the seed checksum")
     print("verdict: " + ("ok" if ok else "FAILED"))
     return 0 if ok else 1

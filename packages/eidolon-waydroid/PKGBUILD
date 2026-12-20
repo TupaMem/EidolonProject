@@ -1,0 +1,24 @@
+# Binder setup for Waydroid's Android 16 system on top of the Halium
+# container. NOT TESTED ON A PHONE YET. Not enabled: Waydroid has no
+# Android 16 images yet (survey run 49450562618, 2026-12-15).
+pkgname=eidolon-waydroid
+pkgver=0.1
+pkgrel=1
+pkgdesc="Binder devices for Waydroid next to the Halium container on the OnePlus 13 (untested)"
+arch=(any)
+url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
+# The project has no licence file yet; the owner picks one.
+license=(unknown)
+depends=(eidolon-android util-linux)
+optdepends=('waydroid: the second Android container, once its Android 16 images exist')
+source=(eidolon-waydroid-binder waydroid-host-binder.conf eidolon-waydroid-binder.service waydroid-container-eidolon.conf)
+sha256sums=(SKIP SKIP SKIP SKIP)
+options=(!strip !debug)
+
+package() {
+    install -Dm755 eidolon-waydroid-binder "$pkgdir/usr/lib/eidolon/eidolon-waydroid-binder"
+    install -Dm644 waydroid-host-binder.conf "$pkgdir/usr/lib/eidolon/waydroid-host-binder.conf"
+    install -Dm644 eidolon-waydroid-binder.service "$pkgdir/usr/lib/systemd/system/eidolon-waydroid-binder.service"
+    install -Dm644 waydroid-container-eidolon.conf \
+        "$pkgdir/usr/lib/systemd/system/waydroid-container.service.d/eidolon.conf"
+}

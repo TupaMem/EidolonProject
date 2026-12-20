@@ -235,13 +235,13 @@ class MissingProjectsTests(unittest.TestCase):
     def test_soong_errors_name_the_projects(self):
         log = (
             'error: hardware/broadcom/wlan/bcmdhd/wifi_hal/Android.bp:25:9: module "x": from: failed to open '
-            '"frameworks/opt/net/wifi/libwifi_hal/Android.bp": open /op13/aosp/frameworks/opt/net/wifi/'
+            '"frameworks/opt/net/wifi/libwifi_hal/Android.bp": open /eidolon/aosp/frameworks/opt/net/wifi/'
             'libwifi_hal/Android.bp: no such file or directory\n'
             'error: hardware/lineage/interfaces/power-libperfmgr/Android.bp:7:1: module "soong_namespace": '
             'namespace hardware/google/interfaces does not exist\n'
             '[ 50% 1/2] compile frameworks/native/libs/ui/Gralloc.cpp\n')
         removed = missing.removed_paths(self.MERGED, self.TRIM)
-        self.assertEqual(missing.asked_for(log, removed, "/op13/aosp"),
+        self.assertEqual(missing.asked_for(log, removed, "/eidolon/aosp"),
                          ["LineageOS/android_frameworks_opt_net_wifi", "platform/hardware/google/interfaces"])
 
     def test_other_failures_name_nothing(self):

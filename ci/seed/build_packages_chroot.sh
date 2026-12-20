@@ -1,14 +1,14 @@
 #!/bin/bash
 # Runs inside the Arch root (see build_packages.sh): build the project's
-# packages in /var/tmp/op13-build/<name> in dependency order, installing each
+# packages in /var/tmp/eidolon-build/<name> in dependency order, installing each
 # one before the next is built, then remove what was added only for building.
 set -euo pipefail
-B="${OP13_BUILD_DIR:-/var/tmp/op13-build}"
+B="${EIDOLON_BUILD_DIR:-/var/tmp/eidolon-build}"
 names=("$@")
 local_pkg() { local n; for n in "${names[@]}"; do [ "$n" = "$1" ] && return 0; done; return 1; }
 
-useradd -M -d "$B" -s /usr/bin/nologin op13build
-chown -R op13build: "$B"
+useradd -M -d "$B" -s /usr/bin/nologin eidolonbuild
+chown -R eidolonbuild: "$B"
 # makepkg assumes base-devel (make, gcc, fakeroot, patch, ...) is present.
 had_base_devel=0
 pacman -Q base-devel >/dev/null 2>&1 && had_base_devel=1
@@ -16,7 +16,7 @@ pacman -S --noconfirm --needed --asdeps base-devel
 
 declare -A DEPS MAKEDEPS
 for n in "${names[@]}"; do
-    info="$(cd "$B/$n" && runuser -u op13build -- makepkg --printsrcinfo)"
+    info="$(cd "$B/$n" && runuser -u eidolonbuild -- makepkg --printsrcinfo)"
     # Strip version constraints (">=252") from dependency names.
     DEPS[$n]="$(sed -n 's/^[[:space:]]*depends = \([^<>=]*\).*/\1/p' <<<"$info" | tr '\n' ' ')"
     MAKEDEPS[$n]="$(sed -n 's/^[[:space:]]*makedepends = \([^<>=]*\).*/\1/p' <<<"$info" | tr '\n' ' ')"
@@ -51,11 +51,11 @@ for n in "${order[@]}"; do
         mk+=("$d")
     done
     [ "${#mk[@]}" = 0 ] || pacman -S --noconfirm --needed --asdeps "${mk[@]}"
-    (cd "$B/$n" && runuser -u op13build -- env PKGDEST="$B/out" \
+    (cd "$B/$n" && runuser -u eidolonbuild -- env PKGDEST="$B/out" \
         makepkg --nodeps --noconfirm --cleanbuild --clean)
     pacman -U --noconfirm "$B"/out/"$n"-[0-9]*.pkg.tar.*
 done
-userdel op13build
+userdel eidolonbuild
 [ "$had_base_devel" = 1 ] || build_only+=(base-devel)
 mapfile -t build_only < <(printf '%s\n' "${build_only[@]}" | sed '/^$/d' | sort -u)
 if [ "${#build_only[@]}" -gt 0 ]; then

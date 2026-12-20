@@ -1,0 +1,24 @@
+[Unit]
+Description=Android container (Halium GSI with LineageOS vendor)
+Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+# NOT TESTED ON A PHONE YET.
+After=eidolon-load-modules.service local-fs.target
+Wants=eidolon-load-modules.service
+# Only on the phone: super must exist.
+ConditionPathExists=/dev/disk/by-partlabel/super
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/lib/eidolon/eidolon-android-mounts stop
+ExecStartPre=/usr/lib/eidolon/eidolon-android-mounts start
+ExecStart=/usr/bin/lxc-start -F -n android
+ExecStartPost=/usr/lib/eidolon/eidolon-android-binder link
+ExecStop=/usr/bin/lxc-stop -n android -t 30
+ExecStopPost=-/usr/lib/eidolon/eidolon-android-binder unlink
+ExecStopPost=/usr/lib/eidolon/eidolon-android-mounts stop
+TimeoutStartSec=120
+TimeoutStopSec=60
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

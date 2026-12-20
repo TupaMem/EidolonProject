@@ -1,7 +1,7 @@
 # Sensor framework (Sailfish OS), built from a pinned upstream commit twice:
 # the daemon and plugins, then the hybris adaptors with the binder backend,
 # which reads the vendor's AIDL android.hardware.sensors.ISensors/default
-# over /dev/binder (linked into the Android container by op13-android).
+# over /dev/binder (linked into the Android container by eidolon-android).
 # This project ships no code of it. NOT TESTED ON A PHONE YET.
 pkgname=sensorfw
 pkgver=0.15.2

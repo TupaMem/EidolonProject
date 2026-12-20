@@ -79,7 +79,7 @@ jobs:
           curl -fsSL https://www.apache.org/licenses/LICENSE-2.0.txt -o LICENSE
           grep -q "Apache License" LICENSE && grep -q "Version 2.0, January 2004" LICENSE
           {
-            echo "libhwc2_compat_layer.so, modified build for the OnePlus 13 (op13) project"
+            echo "libhwc2_compat_layer.so, modified build for the OnePlus 13 (eidolon) project"
             echo
             echo "This library is built from Apache-2.0 licensed sources of the Halium"
             echo "project (libhybris, hwc2 compat layer) inside a Halium 16 Android tree."
@@ -111,7 +111,7 @@ jobs:
           {
             echo "Patched \`libhwc2_compat_layer.so\` for the Android container (LuneOS Halium 16 GSI), built by run $RUN from commit $SHA."
             echo
-            echo "Modified Apache-2.0 software: see NOTICE and the patches. The op13-hwc2-compat package"
+            echo "Modified Apache-2.0 software: see NOTICE and the patches. The eidolon-hwc2-compat package"
             echo "checks check.txt and the sha256 in BUILD_INFO before it installs the library."
             echo "Not tested on a phone yet."
             echo

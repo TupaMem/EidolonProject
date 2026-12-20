@@ -8,8 +8,8 @@
 #   2. finds userdata and super by their GPT names;
 #   3. mounts userdata (ext4 from the installer, f2fs after a factory reset
 #      in LineageOS recovery);
-#   4. Arch root present: go on. userdata empty: check op13_seed (in super,
-#      found with op13-lp) against /op13/seed.sha256 and unpack it.
+#   4. Arch root present: go on. userdata empty: check eidolon_seed (in super,
+#      found with eidolon-lp) against /eidolon/seed.sha256 and unpack it.
 #      Anything else: stop, change nothing;
 #   5. switch_root to systemd in the Arch root.
 # It never formats or deletes anything. When it stops, it writes the reason
@@ -26,8 +26,8 @@ mount -t devtmpfs dev /dev
 mount -t tmpfs tmp /tmp
 
 log() {
-    echo "op13-init: $*"
-    echo "op13-init: $*" > /dev/kmsg 2>/dev/null
+    echo "eidolon-init: $*"
+    echo "eidolon-init: $*" > /dev/kmsg 2>/dev/null
 }
 
 hold() {
@@ -90,21 +90,21 @@ mount -t ext4 -o noatime "$USERDATA" /mnt/data 2>/dev/null ||
     hold "cannot mount userdata (not ext4 or f2fs, or still encrypted by Android)"
 
 # --- 4. Arch root --------------------------------------------------------------
-state="$(sh /op13/op13-restore.sh state /mnt/data)" || hold "cannot read userdata"
+state="$(sh /eidolon/eidolon-restore.sh state /mnt/data)" || hold "cannot read userdata"
 log "userdata: $state"
 case "$state" in
     arch) ;;
     empty)
-        read -r hash size < /op13/seed.sha256 || hold "no seed checksum in this boot image"
-        range="$(op13-lp range "$SUPER" "$lpslot" "op13_seed$slot")" || hold "no op13_seed$slot in super"
+        read -r hash size < /eidolon/seed.sha256 || hold "no seed checksum in this boot image"
+        range="$(eidolon-lp range "$SUPER" "$lpslot" "eidolon_seed$slot")" || hold "no eidolon_seed$slot in super"
         set -- $range
-        [ "$2" -ge "$size" ] || hold "op13_seed$slot is smaller than the seed"
+        [ "$2" -ge "$size" ] || hold "eidolon_seed$slot is smaller than the seed"
         loop="$(losetup -f)" || hold "no loop device"
-        losetup -r -o "$1" "$loop" "$SUPER" || hold "cannot attach op13_seed"
-        sh /op13/op13-restore.sh verify "$loop" "$hash" "$size" || hold "op13_seed does not match its checksum"
-        mount -t erofs -o ro "$loop" /mnt/seed || hold "cannot mount op13_seed"
+        losetup -r -o "$1" "$loop" "$SUPER" || hold "cannot attach eidolon_seed"
+        sh /eidolon/eidolon-restore.sh verify "$loop" "$hash" "$size" || hold "eidolon_seed does not match its checksum"
+        mount -t erofs -o ro "$loop" /mnt/seed || hold "cannot mount eidolon_seed"
         log "unpacking the Arch base image"
-        sh /op13/op13-restore.sh unpack /mnt/data /mnt/seed || hold "unpack failed"
+        sh /eidolon/eidolon-restore.sh unpack /mnt/data /mnt/seed || hold "unpack failed"
         umount /mnt/seed
         losetup -d "$loop"
         ;;
@@ -114,11 +114,11 @@ case "$state" in
 esac
 
 # --- 5. systemd ----------------------------------------------------------------
-mount --bind /mnt/data/op13/arch /newroot || hold "cannot bind the Arch root"
+mount --bind /mnt/data/eidolon/arch /newroot || hold "cannot bind the Arch root"
 [ -x /newroot/usr/lib/systemd/systemd ] || hold "no systemd in the Arch root"
 umount /tmp
 umount /proc
 umount /sys
 mount --move /dev /newroot/dev
-echo "op13-init: switching to systemd" > /newroot/dev/kmsg 2>/dev/null
+echo "eidolon-init: switching to systemd" > /newroot/dev/kmsg 2>/dev/null
 exec switch_root /newroot /usr/lib/systemd/systemd

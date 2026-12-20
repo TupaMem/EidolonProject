@@ -23,22 +23,22 @@
 # Exit status: 0 = checked (matches or only warnings), 1 = a warning and
 # --strict was given, 2 = could not run.
 #
-# Test hooks: OP13_BLOCK_DIR (default /dev/block/by-name), OP13_SLOT
-# (default: the running slot), OP13_PRJNAME, OP13_OS_PROPS (a build.prop file
+# Test hooks: EIDOLON_BLOCK_DIR (default /dev/block/by-name), EIDOLON_SLOT
+# (default: the running slot), EIDOLON_PRJNAME, EIDOLON_OS_PROPS (a build.prop file
 # to read instead of mounting the installed OS).
 set -u
 
 REF="${1:-}"
 STRICT=0
 [ "${2:-}" = "--strict" ] && STRICT=1
-BLOCK_DIR="${OP13_BLOCK_DIR:-/dev/block/by-name}"
+BLOCK_DIR="${EIDOLON_BLOCK_DIR:-/dev/block/by-name}"
 
 say() { echo "firmware check: $*"; }
 
 [ -n "$REF" ] && [ -r "$REF" ] || { say "usage: firmware_check.sh firmware-reference.txt [--strict]"; exit 2; }
 [ -d "$BLOCK_DIR" ] || { say "no $BLOCK_DIR"; exit 2; }
 
-slot="${OP13_SLOT:-}"
+slot="${EIDOLON_SLOT:-}"
 if [ -z "$slot" ] && command -v getprop >/dev/null 2>&1; then
     slot="$(getprop ro.boot.slot_suffix 2>/dev/null)"
 fi
@@ -52,7 +52,7 @@ bootconfig_value() {
     sed -n "s/^androidboot\.$1 = \"\([^\"]*\)\"$/\1/p" /proc/bootconfig | head -n 1
 }
 
-prjname="${OP13_PRJNAME:-}"
+prjname="${EIDOLON_PRJNAME:-}"
 if [ -z "$prjname" ] && command -v getprop >/dev/null 2>&1; then
     prjname="$(getprop ro.boot.prjname 2>/dev/null)"
 fi
@@ -67,11 +67,11 @@ esac
 # Android version and build of the installed OS, read-only.
 prop() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1; }
 read_os_props() {
-    if [ -n "${OP13_OS_PROPS:-}" ]; then
-        cat "$OP13_OS_PROPS"
+    if [ -n "${EIDOLON_OS_PROPS:-}" ]; then
+        cat "$EIDOLON_OS_PROPS"
         return 0
     fi
-    mnt="/tmp/op13-fwcheck-mnt"
+    mnt="/tmp/eidolon-fwcheck-mnt"
     for part in my_manifest system; do
         dev="/dev/block/mapper/$part$slot"
         [ -e "$dev" ] || continue
@@ -84,7 +84,7 @@ read_os_props() {
         rmdir "$mnt" 2>/dev/null
     done
 }
-props="/tmp/op13-fwcheck-props.$$"
+props="/tmp/eidolon-fwcheck-props.$$"
 read_os_props > "$props" 2>/dev/null
 os_android="$(prop ro.build.version.release "$props")"
 os_build="$(prop ro.build.display.full_id "$props")"

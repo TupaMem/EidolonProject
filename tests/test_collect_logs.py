@@ -24,21 +24,21 @@ class CollectLogsTests(unittest.TestCase):
         return str(p)
 
     def run_it(self, **tools):
-        env = dict(os.environ, OP13_SSH=tools.get("ssh", self.fake("nossh", "exit 255")),
-                   OP13_SCP=tools.get("scp", self.fake("noscp", "exit 1")),
-                   OP13_ADB=tools.get("adb", self.fake("noadb", 'echo "List of devices attached"')))
+        env = dict(os.environ, EIDOLON_SSH=tools.get("ssh", self.fake("nossh", "exit 255")),
+                   EIDOLON_SCP=tools.get("scp", self.fake("noscp", "exit 1")),
+                   EIDOLON_ADB=tools.get("adb", self.fake("noadb", 'echo "List of devices attached"')))
         return subprocess.run(["bash", str(SCRIPT), str(self.out)], env=env, capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=60)
 
     def test_full_os_over_ssh_copies_the_archive(self):
         ssh = self.fake("ssh", 'for a; do last="$a"; done\n'
-                        'case "$last" in true) exit 0 ;; "command -v op13-collect-logs") echo /usr/bin/op13-collect-logs ;;'
-                        ' "op13-collect-logs /tmp") echo /tmp/op13-logs-X.tar.gz ;; *) exit 1 ;; esac')
-        scp = self.fake("scp", 'for a; do last="$a"; done\ntouch "$last/op13-logs-X.tar.gz"')
+                        'case "$last" in true) exit 0 ;; "command -v eidolon-collect-logs") echo /usr/bin/eidolon-collect-logs ;;'
+                        ' "eidolon-collect-logs /tmp") echo /tmp/eidolon-logs-X.tar.gz ;; *) exit 1 ;; esac')
+        scp = self.fake("scp", 'for a; do last="$a"; done\ntouch "$last/eidolon-logs-X.tar.gz"')
         r = self.run_it(ssh=ssh, scp=scp)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), f"{self.out}/op13-logs-X.tar.gz")
-        self.assertTrue((self.out / "op13-logs-X.tar.gz").exists())
+        self.assertEqual(r.stdout.strip(), f"{self.out}/eidolon-logs-X.tar.gz")
+        self.assertTrue((self.out / "eidolon-logs-X.tar.gz").exists())
 
     def test_recovery_reads_pstore(self):
         adb = self.fake("adb", 'case "$1" in devices) printf "List of devices attached\\nABC\\trecovery\\n" ;;'

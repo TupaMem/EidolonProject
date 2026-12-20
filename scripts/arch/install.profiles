@@ -1,12 +1,12 @@
-# Package sets of the on-screen installer (op13-installer profiles).
+# Package sets of the on-screen installer (eidolon-installer profiles).
 # ID<TAB>ticked by default (1/0)<TAB>title on the screen<TAB>packages<TAB>English title
 # NetworkManager, wpa_supplicant and iw always come (firstboot.pkgs).
 # profile: generic sets; a device profile may add its own lines later.
-# A set with one of our own packages (op13-*) shows only when the image
-# carries it (built on the phone: op13-phone-makepkg.sh).
+# A set with one of our own packages (eidolon-*) shows only when the image
+# carries it (built on the phone: eidolon-phone-makepkg.sh).
 base	1	Основа: sudo, nano, htop, curl	sudo nano htop curl	Basics: sudo, nano, htop, curl
 dev	0	Разработка: base-devel, git	base-devel git	Development: base-devel, git
 screen	0	Терминал на экране: cage, foot	cage foot ttf-dejavu	Terminal on the screen: cage, foot
 modem	0	Модем: ModemManager, qmicli	modemmanager libqmi	Modem: ModemManager, qmicli
-desktop	0	Рабочий стол: sway, драйвер GPU	op13-turnip-kgsl sway swaybg foot ttf-dejavu seatd uwsm pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils	Desktop: sway, GPU driver
+desktop	0	Рабочий стол: sway, драйвер GPU	eidolon-turnip-kgsl sway swaybg foot ttf-dejavu seatd uwsm pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils	Desktop: sway, GPU driver
 hyprland	0	Hyprland, драйвер GPU, оболочка	hyprland uwsm quickshell qt6-declarative qt6-svg qt6-wayland python jq qt6-5compat wtype brightnessctl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils networkmanager bluez bluez-utils libnotify polkit playerctl xdg-desktop-portal-hyprland xdg-desktop-portal-gtk wl-clipboard cliphist matugen ttf-material-symbols-variable noto-fonts-emoji foot ttf-dejavu seatd base-devel mesa	Hyprland, GPU driver, shell

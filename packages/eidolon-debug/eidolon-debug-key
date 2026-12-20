@@ -1,0 +1,55 @@
+#!/bin/sh
+# Put the SSH key that the installer package carries (made with
+# make_package.sh --ssh-key) into /root/.ssh/authorized_keys, so that
+# "ssh root@172.16.42.1" works over the USB cable on a trial run.
+# The key is the file ssh/authorized_keys in the eidolon_extra partition of the
+# active slot, mapped and mounted read-only here and released again. An
+# existing /root/.ssh/authorized_keys is left as it is.
+# NOT TESTED ON A PHONE YET.
+set -eu
+LP="${EIDOLON_LP:-eidolon-lp}"
+DMSETUP="${EIDOLON_DMSETUP:-dmsetup}"
+MOUNT="${EIDOLON_MOUNT:-mount}"
+UMOUNT="${EIDOLON_UMOUNT:-umount}"
+SYSFS="${EIDOLON_SYSFS:-/sys}"
+PROC="${EIDOLON_PROC:-/proc}"
+DEV="${EIDOLON_DEV:-/dev}"
+ROOTHOME="${EIDOLON_ROOT_HOME:-/root}"
+MNT="${EIDOLON_DEBUG_MNT:-/run/eidolon/debug-extra}"
+NAME=eidolon-debug-extra
+
+die() { echo "eidolon-debug-key: $*" >&2; exit 1; }
+
+if [ -s "$ROOTHOME/.ssh/authorized_keys" ]; then
+    echo "eidolon-debug-key: $ROOTHOME/.ssh/authorized_keys exists, left as it is"
+    exit 0
+fi
+s="$(sed -n 's/^androidboot\.slot_suffix = "\(_[ab]\)"$/\1/p' "$PROC/bootconfig" 2>/dev/null || true)"
+[ -n "$s" ] || s="$(sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\).*/\1/p' "$PROC/cmdline")"
+case "$s" in _a) lpslot=0 ;; _b) lpslot=1 ;; *) die "unknown slot '$s'" ;; esac
+super=""
+for u in "$SYSFS"/class/block/*/uevent; do
+    [ -r "$u" ] || continue
+    if grep -qx "PARTNAME=super" "$u"; then super="$DEV/$(sed -n 's/^DEVNAME=//p' "$u")"; break; fi
+done
+[ -n "$super" ] || die "no super partition"
+table="$("$LP" table "$super" "$lpslot" "eidolon_extra$s")" || die "no eidolon_extra$s in super"
+[ -n "$table" ] || die "eidolon_extra$s has no extents"
+printf '%s\n' "$table" | "$DMSETUP" create --readonly "$NAME" || die "cannot map eidolon_extra$s"
+rc=0
+mkdir -p "$MNT"
+if "$MOUNT" -o ro,nodev,nosuid,noexec "$DEV/mapper/$NAME" "$MNT"; then
+    if [ -s "$MNT/ssh/authorized_keys" ]; then
+        install -d -m 700 "$ROOTHOME/.ssh"
+        install -m 600 "$MNT/ssh/authorized_keys" "$ROOTHOME/.ssh/authorized_keys"
+        echo "eidolon-debug-key: SSH key installed for root"
+    else
+        echo "eidolon-debug-key: the package carries no SSH key"
+    fi
+    "$UMOUNT" "$MNT" || rc=1
+else
+    echo "eidolon-debug-key: cannot mount eidolon_extra$s" >&2
+    rc=1
+fi
+"$DMSETUP" remove "$NAME" || rc=1
+exit $rc

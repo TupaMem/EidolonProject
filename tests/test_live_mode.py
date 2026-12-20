@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIVE = ROOT / "ci/live"
 SCRIPTS = ROOT / "scripts/live"
 
-spec = importlib.util.spec_from_file_location("op13_live_patch", SCRIPTS / "op13_live_patch.py")
+spec = importlib.util.spec_from_file_location("eidolon_live_patch", SCRIPTS / "eidolon_live_patch.py")
 patcher = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 spec.loader.exec_module(patcher)
@@ -126,8 +126,8 @@ class PatcherTests(unittest.TestCase):
         self.assertIn('[ "$PROBE" = modules ] && probe_restart', s2)
         # With no USB controller, stage 2 powers off (default) or restarts, except under QEMU.
         tail = s2.split("no USB device controller came up")[1].split("\nfi\n")[0]
-        self.assertIn("/bin/op13-reboot poweroff", tail)
-        self.assertIn("/bin/op13-reboot recovery", tail)
+        self.assertIn("/bin/eidolon-reboot poweroff", tail)
+        self.assertIn("/bin/eidolon-reboot recovery", tail)
         self.assertIn('left=$((T0 + USB_BASE + 30 * code - $(cut -d. -f1 /proc/uptime)))', tail)
         self.assertLess(s2.index('T0="$(cut -d. -f1 /proc/uptime)"'), s2.index("load_list /lib/modules\n"))
         slow = s2.split('SLOW_MODULES="')[1].split('"')[0].split()
@@ -173,12 +173,12 @@ class PatcherTests(unittest.TestCase):
         self.assertIn(b"USB_FAIL=restart\n", meta)
         with self.assertRaises(patcher.PatchError):
             patcher.make_meta(SHA, patcher.DEFAULT_ROOT_URL, "r", True, None, "halt; x")
-        c = (LIVE / "tools/op13-reboot.c").read_text()
+        c = (LIVE / "tools/eidolon-reboot.c").read_text()
         self.assertIn("LINUX_REBOOT_CMD_POWER_OFF", c)
         restart2 = c.index("LINUX_REBOOT_CMD_RESTART2")
         restart = c.index("LINUX_REBOOT_CMD_RESTART,")
         self.assertLess(restart2, restart)
-        self.assertIn("perror(\"op13-reboot: restart2\")", c[restart2:restart])
+        self.assertIn("perror(\"eidolon-reboot: restart2\")", c[restart2:restart])
         self.assertIn("return 1;", c[restart2:restart])
 
     def test_cli_refuses_to_overwrite(self) -> None:
@@ -199,9 +199,9 @@ class BootconfigToolTests(unittest.TestCase):
             self.skipTest("no C compiler")
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        self.tool = self.dir / "op13-bootconfig"
+        self.tool = self.dir / "eidolon-bootconfig"
         subprocess.run(["cc", "-O2", "-Wall", "-Werror", "-o", str(self.tool),
-                        str(LIVE / "tools/op13-bootconfig.c")], check=True)
+                        str(LIVE / "tools/eidolon-bootconfig.c")], check=True)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -312,12 +312,12 @@ class LiveScriptTests(unittest.TestCase):
                 f"if [ -n \"$d\" ] && [ ! -d {t}/sys/$d ]; then echo \"$n: Unknown symbol\" >&2; return 1; fi; "
                 f"mkdir {t}/sys/$n; }}\n"
                 "is_blocked() { return 1; }\nlog() { echo \"$*\"; }\n"
-                f"{fn}\n: > {t}/run/op13-modules.err\nload_list {t}/m\n"
+                f"{fn}\n: > {t}/run/eidolon-modules.err\nload_list {t}/m\n"
             )
             out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout
             self.assertEqual(sorted(p.name for p in (t / "sys").iterdir()), ["gh_rm_drv", "qcom_scm", "secure_buffer"])
             self.assertIn("3 loaded, 1 failed", out)
-            err = (t / "run/op13-modules.err").read_text()
+            err = (t / "run/eidolon-modules.err").read_text()
             self.assertIn("broken: Unknown symbol", err)
             self.assertNotIn("secure_buffer", err)
 
@@ -392,7 +392,7 @@ class LiveScriptTests(unittest.TestCase):
             subprocess.run(["sh", "-c", script], check=True)
             self.assertEqual(log.read_text().count("on"), 3)
             self.assertEqual((leds / "led:torch_0/brightness").read_text().strip(), "0")
-        self.assertNotIn('op13-rails-seen', init)
+        self.assertNotIn('eidolon-rails-seen', init)
 
     def test_modules_archive_needs_modules_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -402,7 +402,7 @@ class LiveScriptTests(unittest.TestCase):
 
 
 def direct_base() -> bytes:
-    return patcher.newc([("op13", 0o040755, b""), ("init", 0o100755, b"#!/bin/busybox sh\n")])
+    return patcher.newc([("eidolon", 0o040755, b""), ("init", 0o100755, b"#!/bin/busybox sh\n")])
 
 
 def read_newc(data: bytes) -> dict[str, bytes]:
@@ -465,13 +465,13 @@ class DirectBootTests(unittest.TestCase):
         self.assertEqual(img[4096:4096 + ksize], patcher.boot_kernel(stock))
         cmdline = img[44:44 + 1536].split(b"\0")[0].decode()
         self.assertTrue(cmdline.startswith("stock=one "))
-        for flag in ("op13.direct=1", "rdinit=/init", "deferred_probe_timeout=30"):
+        for flag in ("eidolon.direct=1", "rdinit=/init", "deferred_probe_timeout=30"):
             self.assertIn(flag, cmdline.split())
         rstart = 4096 + ((ksize + 4095) & ~4095)
         ramdisk = img[rstart:rstart + rsize]
         files = read_newc(read_lz4_literal(ramdisk))
         self.assertIn("init", files)
-        meta = files["op13/meta.env"]
+        meta = files["eidolon/meta.env"]
         self.assertIn(b"PROBE=init\n", meta)
         self.assertIn(b"BOOT=direct\n", meta)
         self.assertEqual(len(img) % 4096, 0)
@@ -486,13 +486,13 @@ class DirectBootTests(unittest.TestCase):
         rstart = 4096 + ((ksize + 4095) & ~4095)
         files = read_newc(read_lz4_literal(img[rstart:rstart + rsize]))
         self.assertEqual(files["lib/modules/a.ko"], b"ko")
-        self.assertIn("op13/meta.env", files)
+        self.assertIn("eidolon/meta.env", files)
 
     def test_refuses_bad_inputs(self) -> None:
         with self.assertRaises(patcher.PatchError):
             patcher.direct_image(b"junk", self.stock(), SHA, patcher.DEFAULT_ROOT_URL)
         with self.assertRaises(patcher.PatchError):
-            patcher.direct_image(patcher.newc([("op13/init", 0o100644, b"")]), self.stock(), SHA,
+            patcher.direct_image(patcher.newc([("eidolon/init", 0o100644, b"")]), self.stock(), SHA,
                                  patcher.DEFAULT_ROOT_URL)
         with self.assertRaises(patcher.PatchError):
             patcher.direct_image(direct_base(), self.stock(), SHA, patcher.DEFAULT_ROOT_URL, probe="stage1")
@@ -512,8 +512,8 @@ class DirectBootTests(unittest.TestCase):
                                       commit="648e0105f678-dirty", coproc=False)
         files = self.ramdisk_files(img)
         self.assertEqual(files["init"], b"#!/bin/busybox sh\n# branch\n")
-        self.assertEqual(files["op13/root.erofs"], root)
-        meta = files["op13/meta.env"]
+        self.assertEqual(files["eidolon/root.erofs"], root)
+        meta = files["eidolon/meta.env"]
         self.assertIn(b"IMAGE_COMMIT=648e0105f678-dirty\n", meta)
         self.assertIn(b"COPROC=0\n", meta)
 
@@ -534,8 +534,8 @@ class DirectBootTests(unittest.TestCase):
     def test_stage2_extras(self) -> None:
         s2 = (LIVE / "stage2/init").read_text()
         for want in ('COPROC) [ "$v" = 0 ] && COPROC=0', 'RESCUE_INPUT="gpio-keys"', "rescue_key_held",
-                     '[ -f /op13/root.erofs ] && EMBEDDED=1', "write_release /newroot/etc/op13-release",
-                     "/newroot/usr/lib/op13/inittab", "syslogd -n -O /newroot/var/log/messages"):
+                     '[ -f /eidolon/root.erofs ] && EMBEDDED=1', "write_release /newroot/etc/eidolon-release",
+                     "/newroot/usr/lib/eidolon/inittab", "syslogd -n -O /newroot/var/log/messages"):
             self.assertIn(want, s2)
         # The rescue check comes before the root is fetched.
         self.assertLess(s2.index("rescue_key_held; then"), s2.index('log "fetching $ROOT_URL"'))
@@ -543,11 +543,11 @@ class DirectBootTests(unittest.TestCase):
 
     def test_stage2_knows_the_direct_boot(self) -> None:
         s2 = (LIVE / "stage2/init").read_text()
-        self.assertIn("has_flag op13.direct=1 && DIRECT=1", s2)
+        self.assertIn("has_flag eidolon.direct=1 && DIRECT=1", s2)
         self.assertIn("PROBE) case \"$v\" in kexec|init|modules)", s2)
         b = (LIVE / "build_live_template.sh").read_text()
         self.assertIn("file /init $HERE/stage2/init", b)
-        self.assertIn("op13-direct-base.cpio", b)
+        self.assertIn("eidolon-direct-base.cpio", b)
 
 
 if __name__ == "__main__":

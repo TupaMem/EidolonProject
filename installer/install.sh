@@ -8,7 +8,7 @@
 # tests in tests/test_installer.py have run it.
 #
 # Why a PC script and not a recovery ZIP: creating and resizing logical
-# partitions in super (op13_seed, the Halium system) needs fastbootd, the
+# partitions in super (eidolon_seed, the Halium system) needs fastbootd, the
 # userspace fastboot that LineageOS recovery starts with "adb reboot
 # fastboot". A sideload ZIP would need a static lptools of our own inside
 # recovery. Driving recovery (adb) and fastbootd from the PC uses only the
@@ -23,7 +23,7 @@
 #      active slot known; the logical partitions of that slot are read.
 #   4. The plan is shown; nothing is written until "yes" is typed.
 #   5. Writes, active slot only: logical (system = Halium GSI, vendor, odm,
-#      vendor_dlkm, system_dlkm, op13_seed, op13_extra), physical (boot, init_boot,
+#      vendor_dlkm, system_dlkm, eidolon_seed, eidolon_extra), physical (boot, init_boot,
 #      vendor_boot, dtbo, then vbmeta with verity and verification off),
 #      then userdata formatted ext4 and left empty.
 # It never writes firmware, calibration, recovery, metadata, misc, the
@@ -32,19 +32,19 @@
 # --dry-run does steps 1 to 4 (it does reboot the phone into fastbootd to
 # read the layout) and writes nothing.
 #
-# Test hooks: OP13_ADB, OP13_FASTBOOT (tool paths), OP13_WAIT_SECONDS.
+# Test hooks: EIDOLON_ADB, EIDOLON_FASTBOOT (tool paths), EIDOLON_WAIT_SECONDS.
 set -Eeuo pipefail
 
-ADB="${OP13_ADB:-adb}"
-FASTBOOT="${OP13_FASTBOOT:-fastboot}"
-WAIT_SECONDS="${OP13_WAIT_SECONDS:-180}"
+ADB="${EIDOLON_ADB:-adb}"
+FASTBOOT="${EIDOLON_FASTBOOT:-fastboot}"
+WAIT_SECONDS="${EIDOLON_WAIT_SECONDS:-180}"
 
 # The fixed write list. Nothing outside it is ever written.
-LOGICAL_IMAGES=(system vendor odm vendor_dlkm system_dlkm op13_seed op13_extra)
+LOGICAL_IMAGES=(system vendor odm vendor_dlkm system_dlkm eidolon_seed eidolon_extra)
 # The project's own logical partitions: created on the first install,
-# resized to the image after that. op13_extra holds Android parts from the
+# resized to the image after that. eidolon_extra holds Android parts from the
 # LineageOS system image that the GSI container needs (the tethering APEX).
-OWN_LOGICAL=(op13_seed op13_extra)
+OWN_LOGICAL=(eidolon_seed eidolon_extra)
 PHYSICAL_IMAGES=(boot init_boot vendor_boot dtbo vbmeta)
 # Logical partitions of the active slot that the Halium system replaces.
 # On ColorOS the my_* ones exist too; they go with the OS they belong to.
@@ -131,13 +131,13 @@ phone_serial="$(ash getprop ro.serialno)"
 say "Phone: dodge, serial matches the backup"
 
 say "Firmware check (read-only)"
-"$ADB" -s "$SERIAL" push "$PKG/firmware_check.sh" /tmp/op13-firmware_check.sh >/dev/null
-"$ADB" -s "$SERIAL" push "$PKG/firmware-reference.txt" /tmp/op13-firmware-reference.txt >/dev/null
+"$ADB" -s "$SERIAL" push "$PKG/firmware_check.sh" /tmp/eidolon-firmware_check.sh >/dev/null
+"$ADB" -s "$SERIAL" push "$PKG/firmware-reference.txt" /tmp/eidolon-firmware-reference.txt >/dev/null
 fw_rc=0
-ash 'sh /tmp/op13-firmware_check.sh /tmp/op13-firmware-reference.txt --strict; echo "op13-rc=$?"' > "${TMPDIR:-/tmp}/op13-fwcheck.$$" || true
-sed '/^op13-rc=/d' "${TMPDIR:-/tmp}/op13-fwcheck.$$"
-fw_rc="$(sed -n 's/^op13-rc=//p' "${TMPDIR:-/tmp}/op13-fwcheck.$$")"
-rm -f "${TMPDIR:-/tmp}/op13-fwcheck.$$"
+ash 'sh /tmp/eidolon-firmware_check.sh /tmp/eidolon-firmware-reference.txt --strict; echo "eidolon-rc=$?"' > "${TMPDIR:-/tmp}/eidolon-fwcheck.$$" || true
+sed '/^eidolon-rc=/d' "${TMPDIR:-/tmp}/eidolon-fwcheck.$$"
+fw_rc="$(sed -n 's/^eidolon-rc=//p' "${TMPDIR:-/tmp}/eidolon-fwcheck.$$")"
+rm -f "${TMPDIR:-/tmp}/eidolon-fwcheck.$$"
 case "$fw_rc" in
     0) FW_NOTE="firmware matches the LineageOS build" ;;
     1) FW_NOTE="FIRMWARE DIFFERS from the LineageOS build (see above); it is not changed either way" ;;
@@ -238,4 +238,4 @@ fb --disable-verity --disable-verification flash "vbmeta$S" "${IMAGE[vbmeta]}"
 say "format userdata (ext4)"
 fb format:ext4 userdata
 
-say "Done. 'fastboot reboot' starts the new system; the first boot unpacks Arch from op13_seed."
+say "Done. 'fastboot reboot' starts the new system; the first boot unpacks Arch from eidolon_seed."

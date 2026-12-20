@@ -1,7 +1,7 @@
 # Haptics and LED service (UBports), built from a pinned upstream commit with
 # its libgbinder backends: on the OnePlus 13 it vibrates through the vendor's
 # AIDL android.hardware.vibrator.IVibrator/default over /dev/binder, which
-# op13-android links into the Android container. This project ships no code
+# eidolon-android links into the Android container. This project ships no code
 # of it. NOT TESTED ON A PHONE YET.
 pkgname=hfd-service
 pkgver=0.3.0

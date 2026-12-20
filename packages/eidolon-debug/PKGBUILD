@@ -1,0 +1,32 @@
+# Access for trial runs of the full OS: a USB network to the PC (the phone
+# is 172.16.42.1), sshd with the key the installer package carries
+# (make_package.sh --ssh-key), the journal streamed read-only to the USB
+# serial port, and eidolon-collect-logs. Everything is enabled by the package.
+# NOT TESTED ON A PHONE YET. Meant to be dropped once the system has its own
+# shell and settings.
+pkgname=eidolon-debug
+pkgver=0.1
+pkgrel=1
+pkgdesc="USB network, SSH, serial log console and a log collector for eidolon trial runs (untested)"
+arch=(any)
+url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
+# The project has no licence file yet; the owner picks one.
+license=(unknown)
+depends=(systemd openssh device-mapper eidolon-lp)
+source=(eidolon-usb-gadget eidolon-usb-gadget.service 80-eidolon-usb.network eidolon-log-console.service
+        eidolon-debug-key eidolon-debug-key.service eidolon-collect-logs)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+options=(!strip !debug)
+
+package() {
+    local sd="$pkgdir/usr/lib/systemd/system"
+    install -Dm755 eidolon-usb-gadget "$pkgdir/usr/lib/eidolon/eidolon-usb-gadget"
+    install -Dm755 eidolon-debug-key "$pkgdir/usr/lib/eidolon/eidolon-debug-key"
+    install -Dm755 eidolon-collect-logs "$pkgdir/usr/bin/eidolon-collect-logs"
+    install -Dm644 -t "$sd" eidolon-usb-gadget.service eidolon-log-console.service eidolon-debug-key.service
+    install -Dm644 80-eidolon-usb.network "$pkgdir/usr/lib/systemd/network/80-eidolon-usb.network"
+    install -d "$sd/multi-user.target.wants"
+    for u in eidolon-usb-gadget eidolon-log-console eidolon-debug-key sshd systemd-networkd; do
+        ln -s ../$u.service "$sd/multi-user.target.wants/$u.service"
+    done
+}

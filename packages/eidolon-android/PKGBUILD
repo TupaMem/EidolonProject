@@ -1,0 +1,27 @@
+# The Android container: the Halium GSI with LineageOS's vendor, run by LXC.
+# NOT TESTED ON A PHONE YET. Enable with: systemctl enable eidolon-android
+pkgname=eidolon-android
+pkgver=0.1
+pkgrel=3
+pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
+arch=(any)
+url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
+# The project has no licence file yet; the owner picks one.
+license=(unknown)
+depends=(lxc device-mapper util-linux libarchive eidolon-lp)
+# The live boot loads the vendor modules itself; an installed system uses this.
+optdepends=('eidolon-modules: load the vendor modules at boot (installed system)')
+source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume init.eidolon.rc config eidolon-android.service)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+options=(!strip !debug)
+
+package() {
+    install -Dm755 eidolon-android-mounts "$pkgdir/usr/lib/eidolon/eidolon-android-mounts"
+    install -Dm755 eidolon-android-binder "$pkgdir/usr/lib/eidolon/eidolon-android-binder"
+    install -Dm755 eidolon-android-mini "$pkgdir/usr/lib/eidolon/eidolon-android-mini"
+    install -Dm755 eidolon-audio-volume "$pkgdir/usr/lib/eidolon/android/eidolon-audio-volume"
+    install -Dm644 init.eidolon.rc "$pkgdir/usr/lib/eidolon/android/init.eidolon.rc"
+    install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
+    install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"
+    install -dm700 "$pkgdir/var/lib/eidolon/android/data"
+}

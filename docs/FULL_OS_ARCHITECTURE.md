@@ -17,7 +17,7 @@ UBports, Droidian and others, with Arch as the distribution.
 
 | On the phone, never written | Written from the package (LineageOS build) | Replaced | Erased |
 | --- | --- | --- | --- |
-| Low-level firmware partitions: `xbl`, `xbl_config`, `abl`, `tz`, `hyp`, `aop`, `devcfg`, `modem`, `dsp`, `bluetooth`, `keymaster`, … (every name in `firmware-reference.txt`), and the calibration data `persist`, `modemst1/2`, `fsg` | `vendor_boot`, `dtbo`, `vbmeta`, and in `super`: `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`, plus our `op13_seed` (base Arch image); `boot`/`init_boot` with the LineageOS kernel (or our rebuild of it, **Decision 3**) and our initramfs | `system`: a minimal Halium system image, run in a container | `userdata`: formatted for the Arch root (**Decision 1**), so every Android app and file is gone |
+| Low-level firmware partitions: `xbl`, `xbl_config`, `abl`, `tz`, `hyp`, `aop`, `devcfg`, `modem`, `dsp`, `bluetooth`, `keymaster`, … (every name in `firmware-reference.txt`), and the calibration data `persist`, `modemst1/2`, `fsg` | `vendor_boot`, `dtbo`, `vbmeta`, and in `super`: `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`, plus our `eidolon_seed` (base Arch image); `boot`/`init_boot` with the LineageOS kernel (or our rebuild of it, **Decision 3**) and our initramfs | `system`: a minimal Halium system image, run in a container | `userdata`: formatted for the Arch root (**Decision 1**), so every Android app and file is gone |
 
 The OS parts come from the official LineageOS ZIP, put into the package (taken out
 by `scripts/lineage/lineage_extract.py`), never from what the phone had. The
@@ -68,7 +68,7 @@ ABL → kernel (boot) + our initramfs (busybox)
    mount userdata (ext4 or f2fs)
      Arch root there → go on
      userdata empty (first boot, or after a factory reset) → restore the
-       base Arch from the op13_seed partition (see "Arch base image"), go on
+       base Arch from the eidolon_seed partition (see "Arch base image"), go on
      anything else → stop and say so; never format, never write over files
    switch_root → systemd (needs kernel options, see Decision 3)
    (vendor, odm and vendor_dlkm are mapped from super later, from Arch)
@@ -86,9 +86,9 @@ Arch (systemd)
 - `vendor_boot.img`: LineageOS's own (device tree, command line, ramdisk),
   with each first-stage module swapped for the rebuilt one of the same name;
   every other ramdisk file stays byte for byte.
-- `init_boot.img`: `ci/boot/init`, static busybox, `op13-lp` (reads the
+- `init_boot.img`: `ci/boot/init`, static busybox, `eidolon-lp` (reads the
   partition table in `super`: list, device-mapper table, or the byte range
-  of a one-piece partition such as `op13_seed`), `op13-restore.sh` and the
+  of a one-piece partition such as `eidolon_seed`), `eidolon-restore.sh` and the
   seed's checksum. It finds `userdata` and `super` by their GPT names, takes
   the slot from bootconfig, accepts ext4 or f2fs `userdata`, and stops
   without changing anything when something is off.
@@ -97,7 +97,7 @@ Arch (systemd)
   init_boot contents. `boot-images.yml` runs both; it uploads `boot.img`
   and `init_boot.img` only, never `vendor_boot.img`. First CI run
   (49188078768): all 399 first-stage modules swapped with vermagic
-  `6.6.144-4k-op13-g01ee97578159`, every other vendor_boot file unchanged;
+  `6.6.144-4k-eidolon-g01ee97578159`, every other vendor_boot file unchanged;
   boot.img 37 MB, init_boot.img 1.6 MB, vendor_boot.img 24 MB, all within
   their partitions.
 - Not covered yet: loading the second-stage modules from `vendor_dlkm`
@@ -148,7 +148,7 @@ the Arch Linux ARM repositories (libgbinder is, in `extra`), so each
 becomes a PKGBUILD in `packages/`, built in CI from a pinned upstream
 commit, once its AIDL support for these interfaces is confirmed.
 
-## Arch packages (`packages/`, built into `op13_seed`)
+## Arch packages (`packages/`, built into `eidolon_seed`)
 
 `ci/seed/build_packages.sh` builds every `packages/*/PKGBUILD` with
 makepkg inside the Arch root under construction (a throwaway build user;
@@ -159,15 +159,15 @@ and installs them; the built packages are kept in the seed artifact.
 listed module is missing from the rebuilt kernel. First run (seed run
 49197191920): 123 first-stage, 77 `system_dlkm` and 362 `vendor_dlkm`
 entries, all present in the kernel build; QEMU first and second boot
-passed, with `op13-load-modules` skipped as intended under the VM kernel.
+passed, with `eidolon-load-modules` skipped as intended under the VM kernel.
 
 | Package | What it does | State |
 | --- | --- | --- |
-| `op13-modules` | Loads `system_dlkm` and `vendor_dlkm` modules in LineageOS's order and options at boot (includes `oplus_chg_v2.ko`, the haptics drivers) | Enabled; skips itself under any other kernel |
-| `op13-lp` | Read-only reader for `super`'s partition table (same source as the early-boot init) | Built in CI |
-| `op13-android` | The Android container: maps the slot's `system` (GSI), `vendor`, `odm`, `vendor_dlkm`, `system_dlkm` and `op13_extra` read-only with dm-linear, adds `op13_extra/apex` (the tethering APEX) to `/system/apex` with a read-only overlay, runs the GSI with LXC, links `/dev/binder`, `/dev/hwbinder` and `/dev/vndbinder` into the container's own binderfs | **Not enabled**: first thing to try on the phone |
-| `op13-refreshd` | Refresh-rate daemon (below) | User service, not enabled |
-| `op13-waydroid` | Binder devices for Waydroid: its own binderfs as `/dev/anbox-*`, and the Halium container's `/dev/binder` mounted as the Waydroid container's `/dev/host_binder` (below) | **Not enabled**: Waydroid has no Android 16 images yet |
+| `eidolon-modules` | Loads `system_dlkm` and `vendor_dlkm` modules in LineageOS's order and options at boot (includes `oplus_chg_v2.ko`, the haptics drivers) | Enabled; skips itself under any other kernel |
+| `eidolon-lp` | Read-only reader for `super`'s partition table (same source as the early-boot init) | Built in CI |
+| `eidolon-android` | The Android container: maps the slot's `system` (GSI), `vendor`, `odm`, `vendor_dlkm`, `system_dlkm` and `eidolon_extra` read-only with dm-linear, adds `eidolon_extra/apex` (the tethering APEX) to `/system/apex` with a read-only overlay, runs the GSI with LXC, links `/dev/binder`, `/dev/hwbinder` and `/dev/vndbinder` into the container's own binderfs | **Not enabled**: first thing to try on the phone |
+| `eidolon-refreshd` | Refresh-rate daemon (below) | User service, not enabled |
+| `eidolon-waydroid` | Binder devices for Waydroid: its own binderfs as `/dev/anbox-*`, and the Halium container's `/dev/binder` mounted as the Waydroid container's `/dev/host_binder` (below) | **Not enabled**: Waydroid has no Android 16 images yet |
 
 GSI layout as the container sees it (GSI run 49198061618): `/init` links
 to `/system/bin/init`; `/vendor`, `/odm`, `/vendor_dlkm`, `/system_dlkm`,
@@ -176,23 +176,23 @@ and `product` are links into `/system`; the GSI's `init.rc` mounts its own
 binderfs (hence the links through `/proc/PID/root`); `init.halium.rc` is
 present.
 
-## Refresh rate (LTPO) and `op13-refreshd`
+## Refresh rate (LTPO) and `eidolon-refreshd`
 
 On Android, SurfaceFlinger drops the panel to a low-rate display mode
 after an idle timer and raises it on touch; the composer HAL and the
-panel's LTPO timing do the rest. `op13-refreshd` does the same as a
+panel's LTPO timing do the rest. `eidolon-refreshd` does the same as a
 Wayland client: `ext-idle-notify-v1` reports the user idle (an idle
 inhibitor, as video players set, keeps the rate up) and
 `wlr-output-management-v1` switches the panel to the lowest mode of the
 same size, and back to the highest on input. Apps can hold a minimum rate
-over D-Bus (`org.op13.Display1`, session bus: `Hold`, `Release`,
+over D-Bus (`org.eidolon.Display1`, session bus: `Hold`, `Release`,
 `CurrentRate`, `Rates`, `Idle`, `Enabled`). The policy has unit tests; the
 daemon was run against headless sway (one mode only, so no switch).
 
 **Open problem, measured:** the GSI's `libhwc2_compat_layer.so` exports 29
 `hwc2_compat_*` functions, among them `display_get_active_config` but no
 call that sets the active config. A compositor going through libhybris
-therefore sees one mode, and `op13-refreshd` has nothing to switch to.
+therefore sees one mode, and `eidolon-refreshd` has nothing to switch to.
 Ways forward, in order of effort: add a set-active-config call to the
 compat layer (our own GSI build, the "own system later" branch of
 Decision 2); or a compositor backend that talks to
@@ -237,19 +237,19 @@ Halium/libhybris #26. Not run on a phone yet.
 
 ### In the image (2026-12-14)
 
-Four packages take the new calls from the container to `op13-refreshd`.
+Four packages take the new calls from the container to `eidolon-refreshd`.
 None of it has run on a phone yet.
 
-- `op13-hwc2-compat`: the library from an `hwc2-lib-*` release,
+- `eidolon-hwc2-compat`: the library from an `hwc2-lib-*` release,
   refused unless its `check.txt` says it fits the GSI and its sha256 matches
   `BUILD_INFO`. It goes to
-  `/usr/lib/op13/android/overlay/system/lib64/`, and `op13-android-mounts`
+  `/usr/lib/eidolon/android/overlay/system/lib64/`, and `eidolon-android-mounts`
   bind-mounts every file under that overlay read-only over the GSI's own
   copy, after the APEX overlay and before `/data` (and unmounts them first
   on stop). The GSI image is not changed. `seed-image.yml` takes the newest
   release (`hwc2_run_id=latest`), the release or else the 14-day artifact of
   a given run id, or `none` to leave the package out.
-- `op13-android-binder` now also links `/system`, `/vendor`, `/odm`,
+- `eidolon-android-binder` now also links `/system`, `/vendor`, `/odm`,
   `/apex`, `/linkerconfig` and `/dev/__properties__` into the container's
   root (`/proc/PID/root/...`), next to the binder nodes, so that libhybris
   on the Arch side finds the Android libraries, the linker configuration
@@ -269,7 +269,7 @@ None of it has run on a phone yet.
   has the calls; libhybris's wrappers would call a null pointer otherwise.
   Built with the hwcomposer and libinput backends only.
 
-`op13-refreshd` needs no change: it already switches modes over
+`eidolon-refreshd` needs no change: it already switches modes over
 `wlr-output-management-v1`, and the compositor's commit now reaches the
 composer. Still open: which compositor and shell run on top of
 `wlroots0.17-hwc` (Phosh's Phoc and Sway 1.9 are the 0.17 ones); that is
@@ -279,14 +279,14 @@ Seed run 49273208294 built all 16 project packages with these in, the
 library from run 49255744650; the image is 795 MB and unpacks and boots
 systemd twice in QEMU.
 
-### Trial-run access (op13-debug, 2026-12-14)
+### Trial-run access (eidolon-debug, 2026-12-14)
 
 The full OS had no way in for a first test (root locked, no USB network).
-`packages/op13-debug` adds a USB gadget (CDC NCM network, phone
+`packages/eidolon-debug` adds a USB gadget (CDC NCM network, phone
 172.16.42.1, plus an ACM serial port that streams the journal), sshd with
-the key that `make_package.sh --ssh-key` puts into `op13_extra` as
+the key that `make_package.sh --ssh-key` puts into `eidolon_extra` as
 `ssh/authorized_keys` (copied to `/root/.ssh` at boot only if none exists),
-and `op13-collect-logs`. On the PC, `scripts/host/collect_logs.sh` takes
+and `eidolon-collect-logs`. On the PC, `scripts/host/collect_logs.sh` takes
 the archive over ssh, or reads pstore and the Arch journal over adb in
 recovery. `backup_partitions.sh` now also runs from recovery, where adb is
 root on EvolutionX too. Guide: [`TRIAL_RUN.md`](TRIAL_RUN.md). Untested on
@@ -381,13 +381,13 @@ Wayland compositor that imports the buffers (wlroots with `android_wlegl`).
 Waydroid image lists (survey run 49450562618, 2026-12-15): system images
 are still LineageOS 20 (Android 13), Halium vendor images stop at
 `HALIUM_13`, and `HALIUM_14` to `HALIUM_17` do not exist. The package
-`op13-waydroid` prepares the host side meanwhile. `op13-waydroid-binder
+`eidolon-waydroid` prepares the host side meanwhile. `eidolon-waydroid-binder
 link` mounts a fresh binderfs (a binder context apart from the Halium
 container's), links its nodes as `/dev/anbox-binder`, `anbox-hwbinder` and
 `anbox-vndbinder`, the names Waydroid's tools pick for a Halium vendor, and
 adds an `lxc.include` of `waydroid-host-binder.conf` to Waydroid's LXC
 config. That snippet binds the host's `/dev/binder` (the Halium
-container's, through `op13-android-binder`) as `/dev/host_binder`, which
+container's, through `eidolon-android-binder`) as `/dev/host_binder`, which
 Waydroid's tools (main, 2026-11-16) do not do yet; they already bind
 `/dev/hwbinder` as `host_hwbinder`.
 
@@ -516,7 +516,7 @@ Checked against the LineageOS device trees (`android_device_oneplus_dodge`,
 - **`super` on ColorOS.** ColorOS keeps its `my_*` partitions in `super`, so
   the free space measured on LineageOS (about 6.1 GB) is not what this phone
   has now. The installer reads the layout first (`lpdump`, read-only) and
-  plans `op13_seed` from what it sees. Writing LineageOS's partitions
+  plans `eidolon_seed` from what it sees. Writing LineageOS's partitions
   replaces ColorOS's, so the `my_*` ones have to go; that is part of
   replacing the OS and is listed for the owner before it happens.
 - **Live mode on PJZ110.** The device tree comes from ColorOS's flashed
@@ -527,7 +527,7 @@ Checked against the LineageOS device trees (`android_device_oneplus_dodge`,
 
 The installer runs on the PC: `installer/install.sh` drives LineageOS
 recovery over adb and then fastbootd. Creating and resizing logical
-partitions in `super` (`op13_seed`, the Halium system) needs fastbootd, the
+partitions in `super` (`eidolon_seed`, the Halium system) needs fastbootd, the
 userspace fastboot that LineageOS recovery starts with `adb reboot
 fastboot`; a sideload ZIP would need a static `lptools` of our own inside
 recovery. This way every write goes through the phone's own fastbootd code.
@@ -541,7 +541,7 @@ images/dtbo.img vbmeta.img vendor.img odm.img vendor_dlkm.img system_dlkm.img
 images/boot.img init_boot.img vendor_boot.img
                                   rebuilt kernel and our early-boot init
 images/system.img                 the Halium system (Decision 2)
-images/op13_seed.img              the base Arch root (see below)
+images/eidolon_seed.img              the base Arch root (see below)
 firmware-reference.txt            that LineageOS build's firmware list
 firmware_check.sh install.sh PACKAGE.txt SHA256SUMS
 ```
@@ -566,12 +566,12 @@ step checked before the next:
    `--dry-run` stops here.
 5. Active slot only: delete the partitions above; flash `system` (GSI),
    `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`; create or resize
-   `op13_seed` and flash it; flash `boot`, `init_boot`, `vendor_boot`,
+   `eidolon_seed` and flash it; flash `boot`, `init_boot`, `vendor_boot`,
    `dtbo`; flash `vbmeta` with verity and verification off (our boot images
    are not signed by LineageOS); `format:ext4 userdata`. The other slot is
    never touched.
 
-The first boot unpacks Arch from `op13_seed` into the empty `userdata`, the
+The first boot unpacks Arch from `eidolon_seed` into the empty `userdata`, the
 same path a factory reset takes. LineageOS recovery's factory reset formats
 `userdata` as f2fs, so the early-boot init has to accept an empty f2fs
 `userdata` as well as ext4.
@@ -582,13 +582,13 @@ Untested on a phone: whether fastbootd on dodge formats `userdata` from
 the PC and accepts `create-logical-partition` while the other slot's
 partitions exist.
 
-### Arch base image (`op13_seed`) and restore after a factory reset
+### Arch base image (`eidolon_seed`) and restore after a factory reset
 
 A factory reset in recovery formats `userdata`, and with it the Arch root.
 So the package keeps a compressed copy of the base Arch root where a reset
 does not reach, and early boot unpacks it whenever `userdata` is empty.
 
-**Placement: a logical partition `op13_seed` in `super`.** Measured on
+**Placement: a logical partition `eidolon_seed` in `super`.** Measured on
 `lineage-24.0-20261208` (run `49090081470`, `super-layout.txt`): the group
 `oneplus_dynamic_partitions` allows 13,325,303,808 bytes per slot, and the
 build uses 7,216,775,168 of it (odm 2.5 GB, vendor 0.36 GB, system +
@@ -600,18 +600,18 @@ checked once the image is built.
 
 | Place | Survives a reset | Fits | Cost |
 | --- | --- | --- | --- |
-| **`op13_seed` in `super` (chosen)** | yes | yes, about 6 GB free | One more logical partition; the installer already writes logical partitions, and it never touches vendor ones beyond the table above. |
+| **`eidolon_seed` in `super` (chosen)** | yes | yes, about 6 GB free | One more logical partition; the installer already writes logical partitions, and it never touches vendor ones beyond the table above. |
 | Inside the `system` image, next to Halium | yes | yes | Ties every Arch base update to a Halium image rebuild. |
 | `boot`/`init_boot` ramdisk | yes | no: `boot` is 96 MiB and the kernel takes about 40 MB | — |
 | Only in the package on the PC | no | — | After a reset you run the installer again. Stays the fallback anyway. |
 
 **How the restore works** (in our initramfs, before `switch_root`):
 
-1. Mount `userdata`. If it holds `/op13/arch` with the marker
-   `/op13/arch/etc/op13-arch`, boot it.
+1. Mount `userdata`. If it holds `/eidolon/arch` with the marker
+   `/eidolon/arch/etc/eidolon-arch`, boot it.
 2. If `userdata` holds nothing but `lost+found`, it is a fresh one: check
-   `op13_seed` against the SHA-256 kept in the initramfs, mount it
-   read-only, and copy it to `/op13/arch` with the seed's own `cp -a`
+   `eidolon_seed` against the SHA-256 kept in the initramfs, mount it
+   read-only, and copy it to `/eidolon/arch` with the seed's own `cp -a`
    (keeps owners, xattrs and file capabilities) into a temporary folder,
    renamed only when the copy finished. Then boot it. Takes a minute or two.
 3. Anything else (files but no marker, an unreadable or encrypted
@@ -622,7 +622,7 @@ checked once the image is built.
 What it brings back is the clean base from the last install: user files in
 `/home` and anything installed later are gone after a reset, and `pacman
 -Syu` brings the system up to date. Installing a newer package refreshes
-`op13_seed`. Rejected alternative: running Arch as an overlay on top of the
+`eidolon_seed`. Rejected alternative: running Arch as an overlay on top of the
 read-only seed, which avoids the copy but makes every package update
 shadow files in the seed and leaves two layers to keep in step.
 
@@ -630,7 +630,7 @@ shadow files in the seed and leaves two layers to keep in step.
 
 1. Flash the official LineageOS ZIP for dodge from recovery, or restore the
    OS partitions from the backup (`fastboot flash boot_X …`). Delete
-   `op13_seed` from `super` (`fastboot delete-logical-partition op13_seed`
+   `eidolon_seed` from `super` (`fastboot delete-logical-partition eidolon_seed`
    in fastbootd) to free its space. The
    LineageOS ZIP also writes its own firmware images; that is its normal
    install, and your choice.

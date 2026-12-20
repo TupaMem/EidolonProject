@@ -1,7 +1,7 @@
 # wlroots 0.17 with the hwcomposer backend (FuriLabs/Droidian), for a
 # compositor that draws through the Android container's composer. Our patch
 # (0001-hwcomposer-display-modes.patch) lists the composer's display configs
-# as output modes and switches them, so op13-refreshd can change the refresh
+# as output modes and switches them, so eidolon-refreshd can change the refresh
 # rate over wlr-output-management. Built from a pinned upstream commit; this
 # project ships no code of it besides that patch.
 # NOT TESTED ON A PHONE YET. Which compositor and shell use it is still open.
@@ -20,7 +20,7 @@ conflicts=(wlroots0.17)
 source=("git+https://github.com/FuriLabs/wlroots.git#commit=$_commit"
         0001-hwcomposer-display-modes.patch)
 sha256sums=(SKIP
-            c53e8290a1039558e4cf35aaca9456f6e29fe74e87ac3c9752c0ec3ce43620a3)
+            87c9ab3679caba4906495d9cd4dcdd6c560a4c9b6cd6f36ff356b3afea523dd9)
 options=(!debug)
 
 prepare() {

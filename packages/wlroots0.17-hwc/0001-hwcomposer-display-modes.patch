@@ -1,11 +1,11 @@
-From: op13 project
+From: eidolon project
 Subject: hwcomposer: list the composer's display configs as modes and switch them
 
 The hwcomposer backend showed one custom mode (the active config), so
-wlr-output-management clients such as op13-refreshd could not change the
+wlr-output-management clients such as eidolon-refreshd could not change the
 refresh rate. With a compat layer that has hwc2_compat_display_get_configs
 and hwc2_compat_display_set_active_config (Halium/libhybris#26, shipped by
-op13-hwc2-compat), configs of the output's size become modes and a mode
+eidolon-hwc2-compat), configs of the output's size become modes and a mode
 commit switches the active config. Without those calls nothing changes.
 
 Also: set the window's buffer count through ANativeWindow::perform, as
@@ -305,7 +305,7 @@ index a4c8a00..07a4b1a 100644
  	output->frame_delay = 1000000 / refresh;
  
 +	// The composer's configs of this size become the output's modes, so
-+	// that wlr-output-management clients (op13-refreshd) can switch the
++	// that wlr-output-management clients (eidolon-refreshd) can switch the
 +	// refresh rate. Like the DRM backend, fill the list after
 +	// wlr_output_init().
 +	struct wl_list modes;

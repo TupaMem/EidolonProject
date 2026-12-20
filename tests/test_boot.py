@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "ci/boot/op13-lp.c"
+SRC = ROOT / "ci/boot/eidolon-lp.c"
 
 MAX_META = 65536
 
@@ -53,11 +53,11 @@ class LpToolTests(unittest.TestCase):
         if not cc:
             raise unittest.SkipTest("no C compiler")
         cls.tmp = Path(tempfile.mkdtemp())
-        cls.tool = cls.tmp / "op13-lp"
+        cls.tool = cls.tmp / "eidolon-lp"
         subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror", "-o", str(cls.tool), str(SRC)], check=True)
         slot_a = lp_metadata([
             ("system_a", [(2048, 0, 4096, 0)]),
-            ("op13_seed_a", [(1000, 0, 8192, 0)]),
+            ("eidolon_seed_a", [(1000, 0, 8192, 0)]),
             ("vendor_a", [(100, 0, 10000, 0), (50, 1, 0, 0), (20, 0, 12000, 0)]),
         ])
         slot_b = lp_metadata([("system_b", [(10, 0, 20000, 0)])], minor=0)
@@ -71,12 +71,12 @@ class LpToolTests(unittest.TestCase):
         r = self.run_tool("list", str(self.super), "0")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(),
-                         ["system_a 1048576 1", "op13_seed_a 512000 1", "vendor_a 87040 3"])
+                         ["system_a 1048576 1", "eidolon_seed_a 512000 1", "vendor_a 87040 3"])
         r = self.run_tool("list", str(self.super), "1")
         self.assertEqual(r.stdout.splitlines(), ["system_b 5120 1"])
 
     def test_range_single_extent(self):
-        r = self.run_tool("range", str(self.super), "0", "op13_seed_a")
+        r = self.run_tool("range", str(self.super), "0", "eidolon_seed_a")
         self.assertEqual(r.stdout.strip(), f"{8192 * 512} {1000 * 512}")
 
     def test_range_refuses_several_extents(self):

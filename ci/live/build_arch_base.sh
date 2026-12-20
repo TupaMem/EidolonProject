@@ -6,10 +6,10 @@
 # up to date with pacman -Syu and with NetworkManager, wpa_supplicant and iw
 # added, so the phone can join Wi-Fi from its own screen with no PC.
 #
-# Output (ARTIFACT_DIR): op13-arch-base.tar.gz (gzip, numeric owners, the
-# format make_live_rootfs.sh unpacks) and op13-arch-base.txt (the tarball's
+# Output (ARTIFACT_DIR): eidolon-arch-base.tar.gz (gzip, numeric owners, the
+# format make_live_rootfs.sh unpacks) and eidolon-arch-base.txt (the tarball's
 # checksum and the package list). The pacman keyring made here is removed:
-# every phone makes its own (op13-pacman-init).
+# every phone makes its own (eidolon-pacman-init).
 set -Eeuo pipefail
 OUT="${ARTIFACT_DIR:?Set ARTIFACT_DIR}"
 WS="${BASE_WORKSPACE:?Set BASE_WORKSPACE to an empty folder}"
@@ -59,7 +59,7 @@ mount -t proc proc "$R/proc"
 mount -t sysfs sys "$R/sys"
 mount --bind /dev "$R/dev"
 mount --bind /dev/pts "$R/dev/pts"
-mv "$R/etc/resolv.conf" "$R/etc/resolv.conf.op13" 2>/dev/null || true
+mv "$R/etc/resolv.conf" "$R/etc/resolv.conf.eidolon" 2>/dev/null || true
 cp -L /etc/resolv.conf "$R/etc/resolv.conf"
 
 in_root() { chroot "$R" /usr/bin/env -i PATH=/usr/bin:/usr/sbin LANG=C.UTF-8 "$@"; }
@@ -86,12 +86,12 @@ echo "[*] cleaning up"
 rm -rf "$R"/var/cache/pacman/pkg/* "$R"/var/lib/pacman/sync/* "$R/etc/pacman.d/gnupg" \
     "$R"/boot/* "$R"/var/log/pacman.log "$R"/root/.bash_history "$R"/tmp/* "$R"/var/tmp/*
 rm -f "$R/etc/resolv.conf"
-mv "$R/etc/resolv.conf.op13" "$R/etc/resolv.conf" 2>/dev/null || true
+mv "$R/etc/resolv.conf.eidolon" "$R/etc/resolv.conf" 2>/dev/null || true
 cleanup
 trap - EXIT
 
 echo "[*] packing"
-tar -C "$R" --numeric-owner -cpf - . | gzip -6 > "$OUT/op13-arch-base.tar.gz"
+tar -C "$R" --numeric-owner -cpf - . | gzip -6 > "$OUT/eidolon-arch-base.tar.gz"
 {
     echo "alarm_url=$ALARM_URL"
     echo "alarm_sha256=$ALARM_SHA"
@@ -102,7 +102,7 @@ tar -C "$R" --numeric-owner -cpf - . | gzip -6 > "$OUT/op13-arch-base.tar.gz"
     echo "size_mib=$(du -sm "$R" | cut -f1)"
     echo
     cat "$OUT/packages.txt"
-} > "$OUT/op13-arch-base.txt"
+} > "$OUT/eidolon-arch-base.txt"
 rm -f "$OUT/packages.txt"
 rm -rf "$R"
 ls -l "$OUT"

@@ -24,7 +24,7 @@ From the build's payload.bin it writes OUT in the layout the live mode uses:
 images) into firmware/vendor_firmware_mnt_image and the bluetooth
 partition's into firmware/vendor_bt_firmware, for the live system in RAM
 only. Needs mtools. It works the same on an official OxygenOS or ColorOS
-full OTA for the OnePlus 13 (op13-live-arch.sh: OP13_FIRMWARE_ZIP).
+full OTA for the OnePlus 13 (eidolon-live-arch.sh: EIDOLON_FIRMWARE_ZIP).
 
 The LineageOS ZIP is the user's download; its parts are not redistributed by
 this repository.
@@ -46,7 +46,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "live"))
-import op13_live_patch as livepatch  # noqa: E402
+import eidolon_live_patch as livepatch  # noqa: E402
 
 # Partitions that belong to the OS image. Everything else in the payload is
 # low-level firmware and is only listed, never extracted for writing.

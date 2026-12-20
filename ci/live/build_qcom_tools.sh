@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds linux-msm's qrtr (libqrtr, qrtr-lookup), pd-mapper, rmtfs and
 # tqftpserv for the live Arch root, natively on an arm64 runner, from the
-# commits in ci/live/qcom-tools.env. Output: op13-qcom-tools.tar.gz with
+# commits in ci/live/qcom-tools.env. Output: eidolon-qcom-tools.tar.gz with
 # usr/local/{bin,lib} and each project's licence; make_live_rootfs.sh unpacks
 # it into the root. The binaries find libqrtr in /usr/local/lib by RUNPATH and
 # need only libraries every Arch Linux ARM root has (glibc, libudev, liblzma,
-# libzstd). No service starts by itself: op13-coproc and op13-modem-start
+# libzstd). No service starts by itself: eidolon-coproc and eidolon-modem-start
 # start them.
 set -Eeuo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,6 +75,6 @@ done
     echo "rmtfs=$RMTFS_COMMIT"
     echo "tqftpserv=$TQFTPSERV_COMMIT"
     echo "built_on=$(. /etc/os-release && echo "$PRETTY_NAME") $(ldd --version | head -n 1)"
-} > "$STAGE$P/share/licenses/op13-qcom-tools.txt"
-tar -C "$STAGE" --owner=0 --group=0 --numeric-owner -czf "$OUT/op13-qcom-tools.tar.gz" usr
-tar -tzvf "$OUT/op13-qcom-tools.tar.gz"
+} > "$STAGE$P/share/licenses/eidolon-qcom-tools.txt"
+tar -C "$STAGE" --owner=0 --group=0 --numeric-owner -czf "$OUT/eidolon-qcom-tools.tar.gz" usr
+tar -tzvf "$OUT/eidolon-qcom-tools.tar.gz"

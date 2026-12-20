@@ -1,7 +1,7 @@
 #!/bin/busybox sh
 # QEMU stand-in for the phone's initramfs: find userdata and the seed, unpack
 # the seed into an empty userdata, then hand over to systemd in the Arch root.
-# The decisions are made by installer/op13-restore.sh, the same script the
+# The decisions are made by installer/eidolon-restore.sh, the same script the
 # phone's initramfs uses.
 /bin/busybox --install -s /bin
 export PATH=/bin
@@ -10,8 +10,8 @@ mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
 
 hold() {
-    echo "op13-init: $*"
-    echo "op13-init: holding (nothing was changed)"
+    echo "eidolon-init: $*"
+    echo "eidolon-init: holding (nothing was changed)"
     sleep 5
     poweroff -f
 }
@@ -23,28 +23,28 @@ for i in $(seq 1 50); do
     sleep 0.2
 done
 [ -b "$USERDATA" ] && [ -b "$SEED" ] || hold "block devices did not appear"
-read -r hash size < /op13/seed.sha256
+read -r hash size < /eidolon/seed.sha256
 
 mkdir -p /mnt/data /mnt/seed /newroot
 mount -t ext4 "$USERDATA" /mnt/data || hold "cannot mount userdata"
-state="$(sh /op13/op13-restore.sh state /mnt/data)" || hold "cannot read userdata"
-echo "op13-init: userdata state: $state"
+state="$(sh /eidolon/eidolon-restore.sh state /mnt/data)" || hold "cannot read userdata"
+echo "eidolon-init: userdata state: $state"
 case "$state" in
     arch)
-        echo "op13-init: Arch root present"
+        echo "eidolon-init: Arch root present"
         ;;
     empty)
-        sh /op13/op13-restore.sh verify "$SEED" "$hash" "$size" || hold "seed check failed"
+        sh /eidolon/eidolon-restore.sh verify "$SEED" "$hash" "$size" || hold "seed check failed"
         mount -t erofs -o ro "$SEED" /mnt/seed || hold "cannot mount the seed"
-        sh /op13/op13-restore.sh unpack /mnt/data /mnt/seed || hold "unpack failed"
+        sh /eidolon/eidolon-restore.sh unpack /mnt/data /mnt/seed || hold "unpack failed"
         umount /mnt/seed
         ;;
     *)
         hold "userdata holds other files"
         ;;
 esac
-mount --bind /mnt/data/op13/arch /newroot || hold "cannot bind the Arch root"
+mount --bind /mnt/data/eidolon/arch /newroot || hold "cannot bind the Arch root"
 umount /proc /sys
 mount --move /dev /newroot/dev
-echo "op13-init: switching to systemd"
+echo "eidolon-init: switching to systemd"
 exec switch_root /newroot /usr/lib/systemd/systemd

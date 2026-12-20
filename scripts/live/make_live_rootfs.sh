@@ -3,14 +3,14 @@
 #
 #   ARCH_TARBALL=ArchLinuxARM-aarch64-latest.tar.gz \
 #   ARCH_TARBALL_SHA256=<checksum you verified> \
-#   STOCK_DIR=./op13-lineage          # from scripts/lineage/lineage_extract.py
+#   STOCK_DIR=./eidolon-lineage          # from scripts/lineage/lineage_extract.py
 #   SSH_PUBKEY=~/.ssh/id_ed25519.pub \
-#   OUT=op13-live-root.erofs \
+#   OUT=eidolon-live-root.erofs \
 #   bash scripts/live/make_live_rootfs.sh
 #
 # Optional: TURNIP_ZIP and TURNIP_SHA256 (an A8xx Linux Turnip build, for
 # example The412Banner's Banners-Turnip "A8xx-Linux" release), unpacked to
-# /opt/op13-turnip with VK_ICD_FILENAMES set for login shells.
+# /opt/eidolon-turnip with VK_ICD_FILENAMES set for login shells.
 #
 # The image is read-only (erofs). The phone downloads it into RAM and puts a
 # RAM overlay on top, so nothing you do in the live system is kept. It runs
@@ -33,46 +33,46 @@ TURNIP_ZIP="${TURNIP_ZIP:-}"
 # OxygenOS or ColorOS full OTA; its firmware fills what LineageOS lacks.
 FIRMWARE_DIR="${FIRMWARE_DIR:-}"
 TURNIP_SHA256="${TURNIP_SHA256:-}"
-# QCOM_TOOLS: optional, op13-qcom-tools.tar.gz from a live-lineage run
+# QCOM_TOOLS: optional, eidolon-qcom-tools.tar.gz from a live-lineage run
 # (qrtr, pd-mapper, rmtfs, tqftpserv built from pinned linux-msm commits),
-# unpacked to /usr/local. op13-coproc and op13-modem-start use them.
+# unpacked to /usr/local. eidolon-coproc and eidolon-modem-start use them.
 QCOM_TOOLS="${QCOM_TOOLS:-}"
-# OP13_UI_BIN: optional, an op13-ui built on this PC (op13-live-arch.sh does
-# it when aarch64-linux-gnu-gcc is there). It goes to /usr/lib/op13/op13-ui,
+# EIDOLON_UI_BIN: optional, an eidolon-ui built on this PC (eidolon-live-arch.sh does
+# it when aarch64-linux-gnu-gcc is there). It goes to /usr/lib/eidolon/eidolon-ui,
 # which screen-run prefers to the copy in the boot image's ramdisk, so the
 # screen changes with a root rebuild and no CI run.
-OP13_UI_BIN="${OP13_UI_BIN:-}"
-# OP13_LOCAL_PKGS: optional, a folder of packages built on the phone
-# (*.pkg.tar.*; op13-phone-makepkg.sh keeps them on the PC).
-OP13_LOCAL_PKGS="${OP13_LOCAL_PKGS:-}"
-if [ -n "$OP13_LOCAL_PKGS" ]; then
-    ls "$OP13_LOCAL_PKGS"/*.pkg.tar.* >/dev/null 2>&1 || OP13_LOCAL_PKGS=""
-    [ -z "$OP13_LOCAL_PKGS" ] || OP13_LOCAL_PKGS="$(cd "$OP13_LOCAL_PKGS" && pwd)"
+EIDOLON_UI_BIN="${EIDOLON_UI_BIN:-}"
+# EIDOLON_LOCAL_PKGS: optional, a folder of packages built on the phone
+# (*.pkg.tar.*; eidolon-phone-makepkg.sh keeps them on the PC).
+EIDOLON_LOCAL_PKGS="${EIDOLON_LOCAL_PKGS:-}"
+if [ -n "$EIDOLON_LOCAL_PKGS" ]; then
+    ls "$EIDOLON_LOCAL_PKGS"/*.pkg.tar.* >/dev/null 2>&1 || EIDOLON_LOCAL_PKGS=""
+    [ -z "$EIDOLON_LOCAL_PKGS" ] || EIDOLON_LOCAL_PKGS="$(cd "$EIDOLON_LOCAL_PKGS" && pwd)"
 fi
-if [ -n "$OP13_UI_BIN" ]; then
-    [ -f "$OP13_UI_BIN" ] || die "OP13_UI_BIN not found: $OP13_UI_BIN"
-    case "$(file -b "$OP13_UI_BIN")" in
+if [ -n "$EIDOLON_UI_BIN" ]; then
+    [ -f "$EIDOLON_UI_BIN" ] || die "EIDOLON_UI_BIN not found: $EIDOLON_UI_BIN"
+    case "$(file -b "$EIDOLON_UI_BIN")" in
         *"ARM aarch64"*"statically linked"*) ;;
-        *) die "OP13_UI_BIN is not a static aarch64 binary: $OP13_UI_BIN" ;;
+        *) die "EIDOLON_UI_BIN is not a static aarch64 binary: $EIDOLON_UI_BIN" ;;
     esac
-    OP13_UI_BIN="$(cd "$(dirname "$OP13_UI_BIN")" && pwd)/$(basename "$OP13_UI_BIN")"
+    EIDOLON_UI_BIN="$(cd "$(dirname "$EIDOLON_UI_BIN")" && pwd)/$(basename "$EIDOLON_UI_BIN")"
 fi
-# OP13_ROOT_TRIM=1 (default): leave out what this kernel never uses: Arch's
+# EIDOLON_ROOT_TRIM=1 (default): leave out what this kernel never uses: Arch's
 # own kernel (linux-aarch64, /boot, its modules) and linux-firmware (the
 # phone's firmware comes from LineageOS), man pages, docs and other
 # languages' messages, also for later pacman installs (NoExtract). 0 keeps
 # the tarball whole.
-OP13_ROOT_TRIM="${OP13_ROOT_TRIM:-1}"
-case "$OP13_ROOT_TRIM" in 0|1) ;; *) die "OP13_ROOT_TRIM must be 0 or 1." ;; esac
+EIDOLON_ROOT_TRIM="${EIDOLON_ROOT_TRIM:-1}"
+case "$EIDOLON_ROOT_TRIM" in 0|1) ;; *) die "EIDOLON_ROOT_TRIM must be 0 or 1." ;; esac
 # erofs options. The LineageOS kernel's erofs reads lz4 and lz4hc only (no
 # lzma, no deflate, no squashfs; its /proc/config.gz, 2026-12-18), so the
 # gain comes from big clusters, tail packing, fragments and dedupe, which
 # 6.6 reads.
-EROFS_OPTS="${OP13_EROFS_OPTS:--zlz4hc,12 -C65536 -Eztailpacking}"
-# Packages op13-firstboot adds at its first pacman -Syu on the phone (the
+EROFS_OPTS="${EIDOLON_EROFS_OPTS:--zlz4hc,12 -C65536 -Eztailpacking}"
+# Packages eidolon-firstboot adds at its first pacman -Syu on the phone (the
 # root is built from the tarball without network, so nothing is added here).
-FIRSTBOOT_PKGS="${OP13_FIRSTBOOT_PKGS:-networkmanager wpa_supplicant iw}"
-case "$FIRSTBOOT_PKGS" in *[!a-z0-9@._+\ -]*) die "OP13_FIRSTBOOT_PKGS: package names only." ;; esac
+FIRSTBOOT_PKGS="${EIDOLON_FIRSTBOOT_PKGS:-networkmanager wpa_supplicant iw}"
+case "$FIRSTBOOT_PKGS" in *[!a-z0-9@._+\ -]*) die "EIDOLON_FIRSTBOOT_PKGS: package names only." ;; esac
 
 hex64() { case "$1" in *[!0-9a-fA-F]*|'') return 1 ;; esac; [ "${#1}" -eq 64 ]; }
 hex64 "$ARCH_TARBALL_SHA256" || die "ARCH_TARBALL_SHA256 must be 64 hex characters."
@@ -111,7 +111,7 @@ if [ -n "$FIRMWARE_DIR" ]; then
 fi
 
 out_dir="$(cd "$(dirname "$OUT")" && pwd)"
-STAGING="$(mktemp -d "$out_dir/op13-live-staging.XXXXXX")"
+STAGING="$(mktemp -d "$out_dir/eidolon-live-staging.XXXXXX")"
 trap 'rm -rf -- "$STAGING"' EXIT
 STOCK_DIR="$(cd "$STOCK_DIR" && pwd)"
 # MODULES_DIR: the same layout as STOCK_DIR/modules (system_dlkm,
@@ -119,23 +119,23 @@ STOCK_DIR="$(cd "$STOCK_DIR" && pwd)"
 MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
 MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
-OP13_SETUP="$ARCH_SCRIPTS/op13-setup.sh"
-for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh op13-xfer.sh op13-pacman-init.sh \
-         op13-firstboot.sh op13-logs.sh op13-klog.sh op13-doctor.sh op13-netd.sh op13-wifi.sh \
-         op13-diag.sh op13-app.sh; do
+EIDOLON_SETUP="$ARCH_SCRIPTS/eidolon-setup.sh"
+for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-xfer.sh eidolon-pacman-init.sh \
+         eidolon-firstboot.sh eidolon-logs.sh eidolon-klog.sh eidolon-doctor.sh eidolon-netd.sh eidolon-wifi.sh \
+         eidolon-diag.sh eidolon-app.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
-# Where this root came from, for /etc/op13-release (stage 2 adds the boot's
+# Where this root came from, for /etc/eidolon-release (stage 2 adds the boot's
 # own lines).
 REPO_DIR="$(cd "$ARCH_SCRIPTS/../.." && pwd)"
-RELEASE_BUILD="OP13_ROOT_COMMIT=$(git -C "$REPO_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)$(git -C "$REPO_DIR" diff --quiet HEAD 2>/dev/null || echo -dirty)
-OP13_ROOT_BRANCH=$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
-OP13_ROOT_BUILT=$(date -u +%FT%TZ)
-OP13_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
-OP13_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
-OP13_ROOT_TRIMMED=$OP13_ROOT_TRIM"
-export RELEASE_BUILD OP13_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS
-export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR OP13_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS OP13_UI_BIN OP13_LOCAL_PKGS
+RELEASE_BUILD="EIDOLON_ROOT_COMMIT=$(git -C "$REPO_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)$(git -C "$REPO_DIR" diff --quiet HEAD 2>/dev/null || echo -dirty)
+EIDOLON_ROOT_BRANCH=$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
+EIDOLON_ROOT_BUILT=$(date -u +%FT%TZ)
+EIDOLON_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
+EIDOLON_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
+EIDOLON_ROOT_TRIMMED=$EIDOLON_ROOT_TRIM"
+export RELEASE_BUILD EIDOLON_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS
+export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR EIDOLON_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS EIDOLON_UI_BIN EIDOLON_LOCAL_PKGS
 
 fakeroot -- bash -Eeuo pipefail -c '
     root="$STAGING/root"
@@ -143,8 +143,8 @@ fakeroot -- bash -Eeuo pipefail -c '
     tar -xpzf "$ARCH_TARBALL" -C "$root" --numeric-owner
     [ -x "$root/usr/bin/sshd" ] || { echo "[!] no sshd in the tarball" >&2; exit 1; }
 
-    # Trim (OP13_ROOT_TRIM=1), before the phone modules and firmware go in.
-    if [ "$OP13_ROOT_TRIM" = 1 ]; then
+    # Trim (EIDOLON_ROOT_TRIM=1), before the phone modules and firmware go in.
+    if [ "$EIDOLON_ROOT_TRIM" = 1 ]; then
         before="$(du -sm "$root" | cut -f1)"
         rm -rf "$root"/boot/* "$root"/usr/lib/modules/* "$root"/usr/lib/firmware/* \
             "$root"/usr/share/man/* "$root"/usr/share/info/* "$root"/usr/share/doc/* \
@@ -170,7 +170,7 @@ fakeroot -- bash -Eeuo pipefail -c '
     for part in system_dlkm vendor_dlkm; do
         src="$MODULES_DIR/$part"
         [ -f "$src/modules.load" ] || continue
-        dst="$root/usr/lib/op13-live/modules/$part"
+        dst="$root/usr/lib/eidolon-live/modules/$part"
         mkdir -p "$dst"
         find "$src" -name "*.ko" -exec cp -- {} "$dst/" \;
         sed "s|.*/||" "$src/modules.load" > "$dst/modules.load"
@@ -219,14 +219,14 @@ fakeroot -- bash -Eeuo pipefail -c '
     done
 
     if [ -n "$TURNIP_ZIP" ]; then
-        mkdir -p "$root/opt/op13-turnip"
-        unzip -q "$TURNIP_ZIP" -d "$root/opt/op13-turnip"
-        icd="$(cd "$root" && find opt/op13-turnip -name "*icd*.json" | head -n 2)"
+        mkdir -p "$root/opt/eidolon-turnip"
+        unzip -q "$TURNIP_ZIP" -d "$root/opt/eidolon-turnip"
+        icd="$(cd "$root" && find opt/eidolon-turnip -name "*icd*.json" | head -n 2)"
         if [ "$(printf "%s\n" "$icd" | grep -c .)" = 1 ]; then
-            echo "export VK_ICD_FILENAMES=/$icd" > "$root/etc/profile.d/op13-turnip.sh"
+            echo "export VK_ICD_FILENAMES=/$icd" > "$root/etc/profile.d/eidolon-turnip.sh"
             echo "[+] Turnip ICD: /$icd"
         else
-            echo "[!] Turnip zip unpacked to /opt/op13-turnip; set VK_ICD_FILENAMES by hand" >&2
+            echo "[!] Turnip zip unpacked to /opt/eidolon-turnip; set VK_ICD_FILENAMES by hand" >&2
         fi
     fi
 
@@ -235,27 +235,27 @@ fakeroot -- bash -Eeuo pipefail -c '
     cp -- "$SSH_PUBKEY" "$root/root/.ssh/authorized_keys"
     chmod 0600 "$root/root/.ssh/authorized_keys"
     # Password login on in sshd_config itself; accounts stay locked with "*"
-    # until a password is set on the screen (or by op13-installer password).
+    # until a password is set on the screen (or by eidolon-installer password).
     sed -i "s/^#*PasswordAuthentication .*/PasswordAuthentication yes/" "$root/etc/ssh/sshd_config"
     grep -q "^PasswordAuthentication yes" "$root/etc/ssh/sshd_config" ||
         echo "PasswordAuthentication yes" >> "$root/etc/ssh/sshd_config"
-    cat > "$root/usr/lib/op13-live/sshd-run" <<RUN
+    cat > "$root/usr/lib/eidolon-live/sshd-run" <<RUN
 #!/bin/sh
 # Started by the live boot (busybox init, PID 1) inside this root.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
 mkdir -p /run/sshd
 ssh-keygen -A >/dev/null 2>&1
 # Over USB and Wi-Fi alike: root, and your own account once it was made on
-# the screen (op13-installer user). Key login always; password login
+# the screen (eidolon-installer user). Key login always; password login
 # (PasswordAuthentication yes in sshd_config) once an account has a password;
-# root by password only after op13-installer password.
+# root by password only after eidolon-installer password.
 users=root
-[ -s /etc/op13/user ] && users="root \$(head -n 1 /etc/op13/user)"
+[ -s /etc/eidolon/user ] && users="root \$(head -n 1 /etc/eidolon/user)"
 rl=prohibit-password
-[ -e /etc/op13/root-password ] && rl=yes
+[ -e /etc/eidolon/root-password ] && rl=yes
 exec /usr/bin/sshd -D -e -o "AllowUsers \$users" -o PermitRootLogin=\$rl
 RUN
-    chmod 0755 "$root/usr/lib/op13-live/sshd-run"
+    chmod 0755 "$root/usr/lib/eidolon-live/sshd-run"
     # No password works until one is set on the screen: the tarball ships
     # root/root and alarm/alarm, and SSH now listens on Wi-Fi too. "*" and not
     # "!": sshd refuses even key logins for an account locked with "!".
@@ -263,106 +263,106 @@ RUN
     # The screen (busybox init respawns this): the installer UI, which turns
     # the panel on; without it, or if it cannot start, the black frame that
     # keeps touch alive.
-    cat > "$root/usr/lib/op13-live/screen-run" <<RUN
+    cat > "$root/usr/lib/eidolon-live/screen-run" <<RUN
 #!/bin/sh
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
-if [ ! -e /run/op13-display.done ]; then
-    [ -x /usr/local/bin/op13-display-on ] && /usr/local/bin/op13-display-on
-    : > /run/op13-display.done
+if [ ! -e /run/eidolon-display.done ]; then
+    [ -x /usr/local/bin/eidolon-display-on ] && /usr/local/bin/eidolon-display-on
+    : > /run/eidolon-display.done
 fi
 # The UI: the copy in this root (built on the PC, or copied in over SSH)
 # before the one from the boot image. Five tries per binary (busybox init starts this again
 # each time it ends), so a new one put in place gets its own five:
-#   scp op13-ui root@PHONE:/usr/lib/op13/op13-ui && ssh root@PHONE pkill -x op13-ui
+#   scp eidolon-ui root@PHONE:/usr/lib/eidolon/eidolon-ui && ssh root@PHONE pkill -x eidolon-ui
 ui=""
-for u in /usr/lib/op13/op13-ui /usr/local/bin/op13-ui; do
+for u in /usr/lib/eidolon/eidolon-ui /usr/local/bin/eidolon-ui; do
     [ -x "\$u" ] && { ui=\$u; break; }
 done
 if [ -n "\$ui" ]; then
     id="\$ui \$(stat -c %s.%Y "\$ui")"
     n=0
-    [ "\$(head -n 1 /run/op13-ui.tries 2>/dev/null)" = "\$id" ] && n=\$(sed -n 2p /run/op13-ui.tries)
+    [ "\$(head -n 1 /run/eidolon-ui.tries 2>/dev/null)" = "\$id" ] && n=\$(sed -n 2p /run/eidolon-ui.tries)
     if [ "\${n:-0}" -lt 5 ]; then
-        printf "%s\\n%s\\n" "\$id" \$((\${n:-0} + 1)) > /run/op13-ui.tries
-        echo "screen-run: \$id, try \$((\${n:-0} + 1))" >> /var/log/op13/ui.log
-        exec "\$ui" >> /var/log/op13/ui.log 2>&1
+        printf "%s\\n%s\\n" "\$id" \$((\${n:-0} + 1)) > /run/eidolon-ui.tries
+        echo "screen-run: \$id, try \$((\${n:-0} + 1))" >> /var/log/eidolon/ui.log
+        exec "\$ui" >> /var/log/eidolon/ui.log 2>&1
     fi
 fi
-exec /usr/local/bin/op13-drm-test hold
+exec /usr/local/bin/eidolon-drm-test hold
 RUN
-    chmod 0755 "$root/usr/lib/op13-live/screen-run"
-    cat > "$root/etc/op13-live" <<MARK
+    chmod 0755 "$root/usr/lib/eidolon-live/screen-run"
+    cat > "$root/etc/eidolon-live" <<MARK
 OnePlus 13 live (RAM-only) root. Changes are lost on reboot.
 stock_kernel=$(cat "$STOCK_DIR/kernel-release")
 MARK
-    echo op13-live > "$root/etc/hostname"
+    echo eidolon-live > "$root/etc/hostname"
     # pacman 7 drops to the alpm user under Landlock to download; neither
     # kernel has Landlock, so the download fails. Live root only.
     # (No single quotes in this block: it runs inside fakeroot bash -c.)
     grep -q "^DisableSandbox" "$root/etc/pacman.conf" 2>/dev/null ||
         sed -i "/^\\[options\\]/a DisableSandbox" "$root/etc/pacman.conf"
-    # op13-xfer drops a slow mirror and demotes it after repeated curl 28
+    # eidolon-xfer drops a slow mirror and demotes it after repeated curl 28
     # stalls so pacman moves to the next mirror at once.
     grep -q "^XferCommand" "$root/etc/pacman.conf" 2>/dev/null ||
-        sed -i "/^\\[options\\]/a XferCommand = /usr/local/bin/op13-xfer %o %u" "$root/etc/pacman.conf"
+        sed -i "/^\\[options\\]/a XferCommand = /usr/local/bin/eidolon-xfer %o %u" "$root/etc/pacman.conf"
     # pacman 7.1 runs XferCommand as DownloadUser (alpm), which cannot write
     # the root-owned sync and cache dirs; run curl as root.
     sed -i "s/^DownloadUser/#&/" "$root/etc/pacman.conf"
-    # op13-setup on the phone: keyring, cage + foot, the screen session.
-    install -D -m 0755 "$OP13_SETUP" "$root/usr/local/bin/op13-setup"
+    # eidolon-setup on the phone: keyring, cage + foot, the screen session.
+    install -D -m 0755 "$EIDOLON_SETUP" "$root/usr/local/bin/eidolon-setup"
     # DSPs early at boot (stage 2 starts it), and the modem only by hand.
-    install -D -m 0755 "$ARCH_SCRIPTS/op13-coproc.sh" "$root/usr/local/bin/op13-coproc"
-    install -D -m 0755 "$ARCH_SCRIPTS/op13-modem-start.sh" "$root/usr/local/bin/op13-modem-start"
-    install -D -m 0755 "$ARCH_SCRIPTS/op13-xfer.sh" "$root/usr/local/bin/op13-xfer"
-    install -D -m 0755 "$ARCH_SCRIPTS/op13-pacman-init.sh" "$root/usr/local/bin/op13-pacman-init"
+    install -D -m 0755 "$ARCH_SCRIPTS/eidolon-coproc.sh" "$root/usr/local/bin/eidolon-coproc"
+    install -D -m 0755 "$ARCH_SCRIPTS/eidolon-modem-start.sh" "$root/usr/local/bin/eidolon-modem-start"
+    install -D -m 0755 "$ARCH_SCRIPTS/eidolon-xfer.sh" "$root/usr/local/bin/eidolon-xfer"
+    install -D -m 0755 "$ARCH_SCRIPTS/eidolon-pacman-init.sh" "$root/usr/local/bin/eidolon-pacman-init"
     # First setup, logs and the health check, the same under both inits.
-    for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi op13-installer op13-modem-auto op13-desktop op13-diag op13-app; do
+    for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
-    mkdir -p "$root/var/log/op13" "$root/var/lib/op13" "$root/usr/lib/op13"
-    printf "%s\n" "$RELEASE_BUILD" > "$root/usr/lib/op13/release.build"
+    mkdir -p "$root/var/log/eidolon" "$root/var/lib/eidolon" "$root/usr/lib/eidolon"
+    printf "%s\n" "$RELEASE_BUILD" > "$root/usr/lib/eidolon/release.build"
     # busybox init (stock LineageOS kernel): stage 2 reads this list and runs
     # each line inside this root ("once" or "respawn", then the command).
     printf "%s\n" "# kind command (stage 2 runs these in this root under busybox init)" \
-        "respawn /usr/local/bin/op13-klog" "respawn /usr/local/bin/op13-netd udev" \
-        "respawn /usr/local/bin/op13-netd dbus" "respawn /usr/local/bin/op13-netd wpa" \
-        "respawn /usr/local/bin/op13-netd nm" \
-        "once /usr/local/bin/op13-firstboot" "once /usr/local/bin/op13-modem-auto" \
-        > "$root/usr/lib/op13/inittab"
+        "respawn /usr/local/bin/eidolon-klog" "respawn /usr/local/bin/eidolon-netd udev" \
+        "respawn /usr/local/bin/eidolon-netd dbus" "respawn /usr/local/bin/eidolon-netd wpa" \
+        "respawn /usr/local/bin/eidolon-netd nm" \
+        "once /usr/local/bin/eidolon-firstboot" "once /usr/local/bin/eidolon-modem-auto" \
+        > "$root/usr/lib/eidolon/inittab"
     # The on-screen installer: package sets (ID, ticked or not, title,
-    # packages), and the marker that makes op13-firstboot wait for it.
-    install -D -m 0644 "$ARCH_SCRIPTS/install.profiles" "$root/usr/lib/op13/install.profiles"
-    : > "$root/usr/lib/op13/installer.on"
+    # packages), and the marker that makes eidolon-firstboot wait for it.
+    install -D -m 0644 "$ARCH_SCRIPTS/install.profiles" "$root/usr/lib/eidolon/install.profiles"
+    : > "$root/usr/lib/eidolon/installer.on"
     # The desktop set: touch quirk, connector and GPU heap rules, its unit
-    # (enabled only by op13-desktop setup after an install that chose it).
-    bash "$ARCH_SCRIPTS/op13-desktop.sh" files "$root"
-    # Packages built on the phone (op13-phone-makepkg.sh keeps a copy on the
+    # (enabled only by eidolon-desktop setup after an install that chose it).
+    bash "$ARCH_SCRIPTS/eidolon-desktop.sh" files "$root"
+    # Packages built on the phone (eidolon-phone-makepkg.sh keeps a copy on the
     # PC): the installer offers them as a local repository.
-    if [ -n "$OP13_LOCAL_PKGS" ]; then
-        mkdir -p "$root/usr/lib/op13/pkgs"
-        cp -- "$OP13_LOCAL_PKGS"/*.pkg.tar.* "$root/usr/lib/op13/pkgs/"
-        echo "[+] local packages: $(ls "$root/usr/lib/op13/pkgs" | tr "\n" " ")"
+    if [ -n "$EIDOLON_LOCAL_PKGS" ]; then
+        mkdir -p "$root/usr/lib/eidolon/pkgs"
+        cp -- "$EIDOLON_LOCAL_PKGS"/*.pkg.tar.* "$root/usr/lib/eidolon/pkgs/"
+        echo "[+] local packages: $(ls "$root/usr/lib/eidolon/pkgs" | tr "\n" " ")"
     fi
-    # The screen itself, when it was built on the PC (see OP13_UI_BIN).
-    if [ -n "$OP13_UI_BIN" ]; then
-        install -D -m 0755 "$OP13_UI_BIN" "$root/usr/lib/op13/op13-ui"
-        [ -f "$OP13_UI_BIN.licenses" ] &&
-            install -D -m 0644 "$OP13_UI_BIN.licenses" "$root/usr/share/licenses/op13-ui/LICENSES"
+    # The screen itself, when it was built on the PC (see EIDOLON_UI_BIN).
+    if [ -n "$EIDOLON_UI_BIN" ]; then
+        install -D -m 0755 "$EIDOLON_UI_BIN" "$root/usr/lib/eidolon/eidolon-ui"
+        [ -f "$EIDOLON_UI_BIN.licenses" ] &&
+            install -D -m 0644 "$EIDOLON_UI_BIN.licenses" "$root/usr/share/licenses/eidolon-ui/LICENSES"
     fi
-    # The first upgrade (op13-firstboot) adds these: the standard network
+    # The first upgrade (eidolon-firstboot) adds these: the standard network
     # stack, so nmcli, nmtui and a desktop network menu all work.
-    printf "%s\n" "# packages op13-firstboot adds at its pacman -Syu" $FIRSTBOOT_PKGS \
-        > "$root/usr/lib/op13/firstboot.pkgs"
+    printf "%s\n" "# packages eidolon-firstboot adds at its pacman -Syu" $FIRSTBOOT_PKGS \
+        > "$root/usr/lib/eidolon/firstboot.pkgs"
     # NetworkManager leaves the USB link alone (SSH runs over it) and the
     # modem data links to ModemManager later. DNS stays the public servers
-    # of op13-pacman-init, which work over USB and Wi-Fi alike. Wi-Fi power
+    # of eidolon-pacman-init, which work over USB and Wi-Fi alike. Wi-Fi power
     # save is off: on this phone it holds TCP cwnd near 10 on long paths
     # (~0.4 MB/s on, 3-5 MB/s off, 2026-12-19).
     mkdir -p "$root/etc/NetworkManager/conf.d"
     printf "[main]\ndns=none\n\n[connection]\nwifi.powersave = 2\n\n[keyfile]\nunmanaged-devices=interface-name:usb*;interface-name:ncm*;interface-name:rndis*;interface-name:eth0;interface-name:rmnet*;interface-name:dummy*\n" \
-        > "$root/etc/NetworkManager/conf.d/op13.conf"
+        > "$root/etc/NetworkManager/conf.d/eidolon.conf"
     # No saved Wi-Fi profiles in the image: the password is typed on the phone
-    # (or op13-installer join) and lives only in RAM, never in the root image.
+    # (or eidolon-installer join) and lives only in RAM, never in the root image.
     rm -rf "$root/etc/NetworkManager/system-connections"
     # Stage 2 loads the modules, not udev, and interfaces keep the kernel
     # names (wlan0, usb0) that the scripts and the gadget use.
@@ -372,27 +372,27 @@ MARK
     # systemd (rebuilt kernel): the same two as units, and the journal in RAM.
     u="$root/etc/systemd/system"
     mkdir -p "$u/multi-user.target.wants" "$root/etc/systemd/journald.conf.d"
-    printf "[Unit]\nDescription=op13 first setup (pacman keyring, mirror, package lists)\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=/usr/local/bin/op13-firstboot\n\n[Install]\nWantedBy=multi-user.target\n" \
-        > "$u/op13-firstboot.service"
-    printf "[Unit]\nDescription=op13 kernel log to /var/log/op13/kernel.log\n\n[Service]\nExecStart=/usr/local/bin/op13-klog\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n" \
-        > "$u/op13-klog.service"
-    ln -sf ../op13-firstboot.service "$u/multi-user.target.wants/op13-firstboot.service"
-    ln -sf ../op13-klog.service "$u/multi-user.target.wants/op13-klog.service"
-    printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n" > "$root/etc/systemd/journald.conf.d/op13.conf"
+    printf "[Unit]\nDescription=eidolon first setup (pacman keyring, mirror, package lists)\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=/usr/local/bin/eidolon-firstboot\n\n[Install]\nWantedBy=multi-user.target\n" \
+        > "$u/eidolon-firstboot.service"
+    printf "[Unit]\nDescription=eidolon kernel log to /var/log/eidolon/kernel.log\n\n[Service]\nExecStart=/usr/local/bin/eidolon-klog\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n" \
+        > "$u/eidolon-klog.service"
+    ln -sf ../eidolon-firstboot.service "$u/multi-user.target.wants/eidolon-firstboot.service"
+    ln -sf ../eidolon-klog.service "$u/multi-user.target.wants/eidolon-klog.service"
+    printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n" > "$root/etc/systemd/journald.conf.d/eidolon.conf"
     # Android-like resource control with upstream systemd: the user manager
     # gets MemoryHigh/MemoryMax; oomd watches its memory pressure and kills
     # the leaf cgroup (needs cgroup PSI; the stock kernel disables it via
     # cgroup_disable=pressure); app/session slices get CPUWeight 200 vs 30
-    # background. Freezer and uclamp are per process (op13-app, op13-diag).
+    # background. Freezer and uclamp are per process (eidolon-app, eidolon-diag).
     mkdir -p "$root/etc/systemd/system/multi-user.target.wants" \
         "$root/etc/systemd/system/sockets.target.wants" \
         "$root/etc/systemd/system/user@.service.d" \
         "$root/etc/systemd/user/app.slice.d" \
         "$root/etc/systemd/user/app-graphical.slice.d"
     printf "[Service]\nManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=40%%\nManagedOOMMemoryPressureDurationSec=10s\nMemoryHigh=75%%\nMemoryMax=90%%\n" \
-        > "$root/etc/systemd/system/user@.service.d/50-op13-resources.conf"
-    printf "[Slice]\nCPUWeight=200\n" > "$root/etc/systemd/user/app.slice.d/50-op13.conf"
-    printf "[Slice]\nCPUWeight=200\n" > "$root/etc/systemd/user/app-graphical.slice.d/50-op13.conf"
+        > "$root/etc/systemd/system/user@.service.d/50-eidolon-resources.conf"
+    printf "[Slice]\nCPUWeight=200\n" > "$root/etc/systemd/user/app.slice.d/50-eidolon.conf"
+    printf "[Slice]\nCPUWeight=200\n" > "$root/etc/systemd/user/app-graphical.slice.d/50-eidolon.conf"
     ln -sf /usr/lib/systemd/system/systemd-oomd.service "$root/etc/systemd/system/multi-user.target.wants/systemd-oomd.service"
     ln -sf /usr/lib/systemd/system/systemd-oomd.socket "$root/etc/systemd/system/sockets.target.wants/systemd-oomd.socket"
     ln -sf /usr/lib/systemd/system/systemd-oomd.service "$root/etc/systemd/system/dbus-org.freedesktop.oom1.service"
@@ -406,34 +406,34 @@ MARK
     # (2026-12-16). Ignored until the key blanks and wakes the screen.
     mkdir -p "$root/etc/systemd/logind.conf.d"
     printf "[Login]\nHandlePowerKey=ignore\nHandlePowerKeyLongPress=ignore\n" \
-        > "$root/etc/systemd/logind.conf.d/op13-power-key.conf"
+        > "$root/etc/systemd/logind.conf.d/eidolon-power-key.conf"
     cat > "$root/etc/motd" <<MOTD
 OnePlus 13 live system: Arch Linux ARM on the LineageOS kernel, all in RAM.
 Nothing here is written to the phone. Reboot returns to Android.
 On the stock LineageOS kernel busybox runs this root (no FHANDLE or DEVTMPFS
 for systemd; reboot and poweroff are live-mode wrappers). On the rebuilt
 kernel systemd does. The display comes on by itself once SSH is up
-(op13-display-on) and stays on with a black frame so touch works
-(op13-screen; evtest /dev/input/event7). For colour bars: systemctl stop
-op13-screen, then op13-drm-test. Terminal on the screen: op13-setup (needs
+(eidolon-display-on) and stays on with a black frame so touch works
+(eidolon-screen; evtest /dev/input/event7). For colour bars: systemctl stop
+eidolon-screen, then eidolon-drm-test. Terminal on the screen: eidolon-setup (needs
 internet from the PC). pacman is set up by itself once the PC shares its
-internet (op13-pacman-init; run it again by hand if needed). At boot op13-coproc loads vendor_dlkm (Wi-Fi,
+internet (eidolon-pacman-init; run it again by hand if needed). At boot eidolon-coproc loads vendor_dlkm (Wi-Fi,
 sound, GPU), the PD mapper, ADSP, CDSP and SoCCP (battery) and the GPU
-driver; its lines are in dmesg. The modem only by hand: op13-modem-start
-(EFS read-only in RAM; with OP13_EFS=1 from this phone, or from a folder).
-op13-dmesg: dmesg -w without the lines that repeat for ever.
-op13-doctor: what came up (USB, net, DSPs, battery, screen, touch, GPU, Wi-Fi).
-op13-logs: every log of this boot in one archive (the PC script pulls it).
-op13-diag [-w S] [-c S] -- CMD: run a diagnostic with wall/CPU limits and low uclamp.
-op13-app [--background] -- CMD: run an app in its own user scope (freeze/thaw, oomd).
+driver; its lines are in dmesg. The modem only by hand: eidolon-modem-start
+(EFS read-only in RAM; with EIDOLON_EFS=1 from this phone, or from a folder).
+eidolon-dmesg: dmesg -w without the lines that repeat for ever.
+eidolon-doctor: what came up (USB, net, DSPs, battery, screen, touch, GPU, Wi-Fi).
+eidolon-logs: every log of this boot in one archive (the PC script pulls it).
+eidolon-diag [-w S] [-c S] -- CMD: run a diagnostic with wall/CPU limits and low uclamp.
+eidolon-app [--background] -- CMD: run an app in its own user scope (freeze/thaw, oomd).
 pacman sets itself up once there is internet: a full pacman -Syu plus
-NetworkManager (op13-firstboot --status). Wi-Fi: op13-wifi, op13-wifi NAME.
-Kernel log: /var/log/op13/kernel.log. Release: /etc/op13-release.
-With OP13_SMMU=hold: op13-camera-on.
+NetworkManager (eidolon-firstboot --status). Wi-Fi: eidolon-wifi, eidolon-wifi NAME.
+Kernel log: /var/log/eidolon/kernel.log. Release: /etc/eidolon-release.
+With EIDOLON_SMMU=hold: eidolon-camera-on.
 MOTD
     echo "[*] packing the root: mkfs.erofs $EROFS_OPTS ($(du -sm "$root" | cut -f1) MiB, a few minutes)"
     # shellcheck disable=SC2086
     mkfs.erofs --quiet $EROFS_OPTS "$OUT" "$root"
 '
 echo "[+] Wrote $OUT ($(stat -c %s "$OUT") bytes)."
-echo "    sha256: $(sha256sum "$OUT" | cut -d' ' -f1)  (pass it to op13_live_patch.py --root-sha256)"
+echo "    sha256: $(sha256sum "$OUT" | cut -d' ' -f1)  (pass it to eidolon_live_patch.py --root-sha256)"

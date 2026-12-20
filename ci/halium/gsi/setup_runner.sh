@@ -5,13 +5,13 @@
 #   1. checks the machine against what the build needs (and stops if short),
 #   2. installs the Android build dependencies from the distribution,
 #   3. creates an unprivileged user "op13runner" whose home holds the runner
-#      and the Android tree (TREE_PARENT, default /srv/op13),
+#      and the Android tree (TREE_PARENT, default /srv/eidolon),
 # and prints the steps to register the runner (they need a one-time token
 # from the repository's settings page, so this script cannot do them).
 #
-#   TREE_PARENT=/mnt/big/op13 sudo -E ./setup_runner.sh
+#   TREE_PARENT=/mnt/big/eidolon sudo -E ./setup_runner.sh
 set -euo pipefail
-TREE_PARENT="${TREE_PARENT:-/srv/op13}"
+TREE_PARENT="${TREE_PARENT:-/srv/eidolon}"
 die() { echo "[!] $*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "run with sudo"
@@ -45,8 +45,8 @@ apt-get install -y --no-install-recommends \
 id op13runner >/dev/null 2>&1 || useradd -m -d "$TREE_PARENT/home" -s /bin/bash op13runner
 install -d -o op13runner -g op13runner "$TREE_PARENT/aosp" "$TREE_PARENT/gsi" "$TREE_PARENT/home/actions-runner"
 cat > "$TREE_PARENT/home/actions-runner/.env" <<ENV
-OP13_AOSP_TREE=$TREE_PARENT/aosp
-OP13_GSI_OUT=$TREE_PARENT/gsi
+EIDOLON_AOSP_TREE=$TREE_PARENT/aosp
+EIDOLON_GSI_OUT=$TREE_PARENT/gsi
 ENV
 chown op13runner: "$TREE_PARENT/home/actions-runner/.env"
 

@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: op13-live-boot-template-${{ github.ref }}
+  group: eidolon-live-boot-template-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -35,20 +35,20 @@ jobs:
       - name: Build the live template
         run: bash ci/live/build_live_template.sh
         env:
-          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
-          ARTIFACT_DIR: ${{ runner.temp }}/op13-live-artifacts
+          KERNEL_WORKSPACE: ${{ runner.temp }}/eidolon-live
+          ARTIFACT_DIR: ${{ runner.temp }}/eidolon-live-artifacts
 
       - name: QEMU chain test (stage 1, kexec, stage 2, root in RAM)
         run: bash ci/live/qemu_smoke.sh
         env:
-          KERNEL_WORKSPACE: ${{ runner.temp }}/op13-live
-          ARTIFACT_DIR: ${{ runner.temp }}/op13-live-artifacts
+          KERNEL_WORKSPACE: ${{ runner.temp }}/eidolon-live
+          ARTIFACT_DIR: ${{ runner.temp }}/eidolon-live-artifacts
 
       - name: Upload the template (patch it on your PC; fastboot boot only, never flash)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: op13-live-template-${{ github.run_number }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/op13-live-artifacts/
+          name: eidolon-live-template-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/eidolon-live-artifacts/
           if-no-files-found: error
           retention-days: 14

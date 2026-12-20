@@ -2,7 +2,7 @@ libhybris: hwc2 compat calls to list display configs and switch the active one.
 Base: https://github.com/Halium/libhybris branch halium-13.0 commit
 7598b31fa22ac0896efe9b0f41290c01283d3d82 (the LuneOS GSI's libhybris); also
 applies to libhybris/libhybris 7079712a. Sent upstream as Halium/libhybris#26.
-Needed by op13-refreshd (LTPO): the GSI's compat layer can read the active
+Needed by eidolon-refreshd (LTPO): the GSI's compat layer can read the active
 config but cannot change it. Built by halium-hwc2-lib.yml (compat side) and
 packages/libhybris (Arch side).
 

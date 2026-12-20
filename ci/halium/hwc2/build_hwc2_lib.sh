@@ -5,19 +5,19 @@
 # no own GSI is needed. Made to fit a free GitHub runner: shallow sync, the
 # projects in trim.txt left out, one build target.
 #
-#   OP13_AOSP_TREE   where the Android tree goes (required)
-#   OP13_LIB_OUT     where the library and BUILD_INFO go (required)
-#   OUT_DIR          Android build output (default: OP13_AOSP_TREE/out)
-#   OP13_TRIM_KEEP   space-separated path prefixes to keep despite trim.txt
-#   OP13_DROP_GIT=1  delete the git objects after patching (about 20 GB)
+#   EIDOLON_AOSP_TREE   where the Android tree goes (required)
+#   EIDOLON_LIB_OUT     where the library and BUILD_INFO go (required)
+#   OUT_DIR          Android build output (default: EIDOLON_AOSP_TREE/out)
+#   EIDOLON_TRIM_KEEP   space-separated path prefixes to keep despite trim.txt
+#   EIDOLON_DROP_GIT=1  delete the git objects after patching (about 20 GB)
 #   JOBS             parallel jobs (default: nproc)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$PROJECT/ci/halium/gsi/pins.env"
-TREE="${OP13_AOSP_TREE:?set OP13_AOSP_TREE}"
-LIBOUT="${OP13_LIB_OUT:?set OP13_LIB_OUT}"
+TREE="${EIDOLON_AOSP_TREE:?set EIDOLON_AOSP_TREE}"
+LIBOUT="${EIDOLON_LIB_OUT:?set EIDOLON_LIB_OUT}"
 JOBS="${JOBS:-$(nproc)}"
 die() { echo "[!] $*" >&2; exit 1; }
 log() { echo "[*] $(date -u +%H:%M:%S) $*"; }
@@ -31,19 +31,19 @@ mkdir -p "$TREE" "$LIBOUT"
 cd "$TREE"
 [ -d .repo ] && die "$TREE already holds a tree; this script starts from an empty directory"
 
-export GIT_AUTHOR_NAME=op13-build GIT_AUTHOR_EMAIL=op13-build@localhost
-export GIT_COMMITTER_NAME=op13-build GIT_COMMITTER_EMAIL=op13-build@localhost
+export GIT_AUTHOR_NAME=eidolon-build GIT_AUTHOR_EMAIL=eidolon-build@localhost
+export GIT_COMMITTER_NAME=eidolon-build GIT_COMMITTER_EMAIL=eidolon-build@localhost
 
 log "repo init (shallow)"
 repo init -q -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --depth=1 -g default,-darwin,-mips --git-lfs
 git -C .repo/manifests fetch -q origin "$MANIFEST_BRANCH"
 git -C .repo/manifests checkout -q "$MANIFEST_COMMIT"
 mkdir -p .repo/local_manifests
-cat > .repo/local_manifests/op13.xml <<XML
+cat > .repo/local_manifests/eidolon.xml <<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <manifest>
-  <remote name="op13-github" fetch="https://github.com" />
-  <project path="device/halium/halium_arm64" name="$DEVICE_REPO" remote="op13-github"
+  <remote name="eidolon-github" fetch="https://github.com" />
+  <project path="device/halium/halium_arm64" name="$DEVICE_REPO" remote="eidolon-github"
            revision="$DEVICE_COMMIT" upstream="$DEVICE_BRANCH" clone-depth="50" />
 </manifest>
 XML
@@ -55,7 +55,7 @@ patched="$(cd "$hp" && find . -name '*.patch' -printf '%h\n' | sed 's|^\./||' | 
 rm -rf "$hp"
 repo manifest > "$TREE/.repo/merged.xml"
 python3 "$HERE/trim_manifest.py" "$TREE/.repo/merged.xml" "$HERE/trim.txt" \
-    --keep "${OP13_TRIM_KEEP:-}" --patched "$patched" > .repo/local_manifests/op13-trim.xml
+    --keep "${EIDOLON_TRIM_KEEP:-}" --patched "$patched" > .repo/local_manifests/eidolon-trim.xml
 
 log "repo sync"
 repo sync -q -c -j"$JOBS" --force-sync --no-clone-bundle --no-tags --optimized-fetch --no-manifest-update
@@ -82,10 +82,10 @@ done
     for p in "$PROJECT"/ci/halium/patches/libhybris-*.patch; do
         echo "patch=$(basename "$p") $(sha256sum "$p" | cut -d' ' -f1)"
     done
-    echo "trim_keep=${OP13_TRIM_KEEP:-}"
+    echo "trim_keep=${EIDOLON_TRIM_KEEP:-}"
 } > "$LIBOUT/BUILD_INFO"
 
-if [ "${OP13_DROP_GIT:-0}" = 1 ]; then
+if [ "${EIDOLON_DROP_GIT:-0}" = 1 ]; then
     # Projects synced back on a failed build get fresh objects of their own.
     log "dropping git objects of the synced projects"
     rm -rf .repo/project-objects .repo/projects
@@ -104,24 +104,24 @@ export ALLOW_MISSING_DEPENDENCIES=true
 # projects added this way are listed in BUILD_INFO for trim.txt.
 buildlog="$LIBOUT/build-attempt.log"
 added=""
-for attempt in $(seq 1 "${OP13_RETRIES:-25}"); do
+for attempt in $(seq 1 "${EIDOLON_RETRIES:-25}"); do
     if m -j"$JOBS" libhwc2_compat_layer 2>&1 | tee "$buildlog"; then
         break
     fi
     want="$(python3 "$HERE/missing_projects.py" "$buildlog" .repo/merged.xml \
-        .repo/local_manifests/op13-trim.xml --top "$TREE")"
+        .repo/local_manifests/eidolon-trim.xml --top "$TREE")"
     [ -n "$want" ] || { set -u; die "build failed and asked for no left-out project (attempt $attempt)"; }
     for name in $want; do
         log "attempt $attempt asks for $name: syncing it"
-        grep -vF "name=\"$name\"" .repo/local_manifests/op13-trim.xml > .repo/op13-trim.new
-        mv .repo/op13-trim.new .repo/local_manifests/op13-trim.xml
+        grep -vF "name=\"$name\"" .repo/local_manifests/eidolon-trim.xml > .repo/eidolon-trim.new
+        mv .repo/eidolon-trim.new .repo/local_manifests/eidolon-trim.xml
         added="$added $name"
     done
     # shellcheck disable=SC2086
     repo sync -q -c -j"$JOBS" --force-sync --no-clone-bundle --no-tags --no-manifest-update $want
     echo "kept_on_retry=$want" >> "$LIBOUT/BUILD_INFO"
     space
-    [ "$attempt" -lt "${OP13_RETRIES:-25}" ] || { set -u; die "still failing after $attempt attempts"; }
+    [ "$attempt" -lt "${EIDOLON_RETRIES:-25}" ] || { set -u; die "still failing after $attempt attempts"; }
 done
 set -u
 rm -f "$buildlog"

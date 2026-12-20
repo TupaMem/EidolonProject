@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Put LineageOS's module load lists into the Arch root for op13-load-modules:
-#   ROOT/usr/lib/op13/modules/<set>.load|.blocklist|.options
-#   ROOT/usr/lib/modprobe.d/op13-<set>.conf  (options, and blocklist as
+# Put LineageOS's module load lists into the Arch root for eidolon-load-modules:
+#   ROOT/usr/lib/eidolon/modules/<set>.load|.blocklist|.options
+#   ROOT/usr/lib/modprobe.d/eidolon-<set>.conf  (options, and blocklist as
 #                                             "blacklist" so udev skips them)
 # LISTS is lineage_extract.py's OUT/modules (vendor_boot, system_dlkm,
 # vendor_dlkm). Only file names and options are copied, never a module.
@@ -17,7 +17,7 @@ LISTS="${LISTS:?Set LISTS}"
 KERNEL_RELEASE="${KERNEL_RELEASE:-}"
 die() { echo "[!] $*" >&2; exit 1; }
 
-dest="$ROOT/usr/lib/op13/modules"
+dest="$ROOT/usr/lib/eidolon/modules"
 conf="$ROOT/usr/lib/modprobe.d"
 install -d "$dest" "$conf"
 have=""
@@ -35,15 +35,15 @@ for set in vendor_boot system_dlkm vendor_dlkm; do
     sed -e 's/[[:space:]]*$//' -e '/^$/d' -e 's#.*/##' "$src/modules.load" > "$dest/$set.load"
     n="$(grep -c . "$dest/$set.load" || true)"
     total=$((total + n))
-    : > "$conf/op13-$set.conf"
+    : > "$conf/eidolon-$set.conf"
     if [ -f "$src/modules.blocklist" ]; then
         cp "$src/modules.blocklist" "$dest/$set.blocklist"
         sed -nE 's/^[[:space:]]*(blocklist|blacklist)[[:space:]]+([^[:space:]]+).*/blacklist \2/p' \
-            "$src/modules.blocklist" >> "$conf/op13-$set.conf"
+            "$src/modules.blocklist" >> "$conf/eidolon-$set.conf"
     fi
     if [ -f "$src/modules.options" ]; then
         cp "$src/modules.options" "$dest/$set.options"
-        grep -E '^[[:space:]]*options[[:space:]]' "$src/modules.options" >> "$conf/op13-$set.conf" || true
+        grep -E '^[[:space:]]*options[[:space:]]' "$src/modules.options" >> "$conf/eidolon-$set.conf" || true
     fi
     if [ -n "$KERNEL_RELEASE" ]; then
         while read -r ko; do

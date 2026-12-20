@@ -3,16 +3,16 @@
 #
 # The template is a header-v4 boot.img for `fastboot boot` whose kernel is a
 # tiny mainline kernel (stage1.config) with a built-in initramfs: stage1/init,
-# static busybox, kexec and op13-bootconfig, the stage 2 init for the phone's
+# static busybox, kexec and eidolon-bootconfig, the stage 2 init for the phone's
 # Android-side kernel, and an empty payload slot (SLOT_MIB, 32 MiB by default).
-# scripts/live/op13_live_patch.py then writes the LineageOS kernel Image, its
+# scripts/live/eidolon_live_patch.py then writes the LineageOS kernel Image, its
 # first-stage modules and the root image checksum into that slot.
 #
 # This bootloader ignores the ramdisk of an uploaded boot.img and uses the
 # flashed vendor_boot/init_boot ramdisks, so the stock kernel cannot be given
 # our init directly; stage 1 hands over with kexec instead.
 #
-# Output (ARTIFACT_DIR): op13-live-template.img, stage1-kernel.config,
+# Output (ARTIFACT_DIR): eidolon-live-template.img, stage1-kernel.config,
 # BUILD_INFO.txt, SHA256SUMS. Not boot-tested, not flashable.
 set -Eeuo pipefail
 
@@ -93,28 +93,28 @@ echo "[*] Static aarch64 tools"
     make -s -j"$JOBS"
     "${CROSS_COMPILE}strip" build/sbin/kexec
 )
-"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/op13-bootconfig" "$HERE/tools/op13-bootconfig.c"
-"${CROSS_COMPILE}strip" "$TOOLS/op13-bootconfig"
-cc -O2 -Wall -Wextra -o "$TOOLS/op13-bootconfig-host" "$HERE/tools/op13-bootconfig.c"
-"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/op13-reboot" "$HERE/tools/op13-reboot.c"
-"${CROSS_COMPILE}strip" "$TOOLS/op13-reboot"
-"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/op13-drm-test" "$HERE/tools/op13-drm-test.c"
-"${CROSS_COMPILE}strip" "$TOOLS/op13-drm-test"
+"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/eidolon-bootconfig" "$HERE/tools/eidolon-bootconfig.c"
+"${CROSS_COMPILE}strip" "$TOOLS/eidolon-bootconfig"
+cc -O2 -Wall -Wextra -o "$TOOLS/eidolon-bootconfig-host" "$HERE/tools/eidolon-bootconfig.c"
+"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/eidolon-reboot" "$HERE/tools/eidolon-reboot.c"
+"${CROSS_COMPILE}strip" "$TOOLS/eidolon-reboot"
+"${CROSS_COMPILE}gcc" -static -Os -Wall -Wextra -o "$TOOLS/eidolon-drm-test" "$HERE/tools/eidolon-drm-test.c"
+"${CROSS_COMPILE}strip" "$TOOLS/eidolon-drm-test"
 # The on-screen installer (LVGL, Roboto, Material Icons, pinned in its build.sh).
-CROSS_COMPILE="$CROSS_COMPILE" bash "$HERE/tools/op13-ui/build.sh" "$TOOLS/op13-ui" "$TOOLS/op13-ui-work"
-"${CROSS_COMPILE}strip" "$TOOLS/op13-ui"
-cp "$TOOLS/op13-ui.licenses" "$ARTIFACT_DIR/op13-ui.licenses"
-for bin in "$TOOLS/busybox/busybox" "$TOOLS/kexec-tools/build/sbin/kexec" "$TOOLS/op13-bootconfig" "$TOOLS/op13-reboot" "$TOOLS/op13-drm-test" "$TOOLS/op13-ui"; do
+CROSS_COMPILE="$CROSS_COMPILE" bash "$HERE/tools/eidolon-ui/build.sh" "$TOOLS/eidolon-ui" "$TOOLS/eidolon-ui-work"
+"${CROSS_COMPILE}strip" "$TOOLS/eidolon-ui"
+cp "$TOOLS/eidolon-ui.licenses" "$ARTIFACT_DIR/eidolon-ui.licenses"
+for bin in "$TOOLS/busybox/busybox" "$TOOLS/kexec-tools/build/sbin/kexec" "$TOOLS/eidolon-bootconfig" "$TOOLS/eidolon-reboot" "$TOOLS/eidolon-drm-test" "$TOOLS/eidolon-ui"; do
     case "$(file -b "$bin")" in
         *"ARM aarch64"*"statically linked"*) ;;
         *) echo "[!] not a static aarch64 binary: $bin" >&2; exit 1 ;;
     esac
 done
 
-echo "[*] op13-bootconfig self-check"
+echo "[*] eidolon-bootconfig self-check"
 printf 'TRAILER' > "$WORKSPACE/bc-test.bin"
 printf 'androidboot.test = "1"\n' > "$WORKSPACE/bc-test.txt"
-"$TOOLS/op13-bootconfig-host" "$WORKSPACE/bc-test.bin" "$WORKSPACE/bc-test.txt"
+"$TOOLS/eidolon-bootconfig-host" "$WORKSPACE/bc-test.bin" "$WORKSPACE/bc-test.txt"
 [ "$(tail -c 12 "$WORKSPACE/bc-test.bin")" = "#BOOTCONFIG" ] || { echo "[!] bootconfig footer missing" >&2; exit 1; }
 [ $(( $(stat -c %s "$WORKSPACE/bc-test.bin") % 4 )) -eq 0 ] || { echo "[!] bootconfig not aligned" >&2; exit 1; }
 
@@ -139,25 +139,25 @@ nod /dev/console 0600 0 0 c 5 1
 dir /proc 0755 0 0
 dir /sys 0755 0 0
 dir /tmp 0700 0 0
-dir /op13 0755 0 0
-file /op13/init $HERE/stage1/init 0755 0 0
-file /op13/busybox $TOOLS/busybox/busybox 0755 0 0
-file /op13/kexec $TOOLS/kexec-tools/build/sbin/kexec 0755 0 0
-file /op13/op13-bootconfig $TOOLS/op13-bootconfig 0755 0 0
-file /op13/op13-reboot $TOOLS/op13-reboot 0755 0 0
-file /op13/payload $STAGE1/payload 0600 0 0
-dir /op13/stage2 0755 0 0
-dir /op13/stage2/bin 0755 0 0
-dir /op13/stage2/op13 0755 0 0
-file /op13/stage2/init $HERE/stage2/init 0755 0 0
-file /op13/stage2/bin/busybox $TOOLS/busybox/busybox 0755 0 0
-file /op13/stage2/bin/op13-reboot $TOOLS/op13-reboot 0755 0 0
-file /op13/stage2/bin/op13-drm-test $TOOLS/op13-drm-test 0755 0 0
-file /op13/stage2/bin/op13-ui $TOOLS/op13-ui 0755 0 0
-file /op13/stage2/bin/op13-ui.licenses $TOOLS/op13-ui.licenses 0644 0 0
-file /op13/stage2/bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755 0 0
-file /op13/stage2/op13/modules.block $STAGE1/modules.block 0644 0 0
-file /op13/stage2/op13/build.id $STAGE1/build.id 0644 0 0
+dir /eidolon 0755 0 0
+file /eidolon/init $HERE/stage1/init 0755 0 0
+file /eidolon/busybox $TOOLS/busybox/busybox 0755 0 0
+file /eidolon/kexec $TOOLS/kexec-tools/build/sbin/kexec 0755 0 0
+file /eidolon/eidolon-bootconfig $TOOLS/eidolon-bootconfig 0755 0 0
+file /eidolon/eidolon-reboot $TOOLS/eidolon-reboot 0755 0 0
+file /eidolon/payload $STAGE1/payload 0600 0 0
+dir /eidolon/stage2 0755 0 0
+dir /eidolon/stage2/bin 0755 0 0
+dir /eidolon/stage2/eidolon 0755 0 0
+file /eidolon/stage2/init $HERE/stage2/init 0755 0 0
+file /eidolon/stage2/bin/busybox $TOOLS/busybox/busybox 0755 0 0
+file /eidolon/stage2/bin/eidolon-reboot $TOOLS/eidolon-reboot 0755 0 0
+file /eidolon/stage2/bin/eidolon-drm-test $TOOLS/eidolon-drm-test 0755 0 0
+file /eidolon/stage2/bin/eidolon-ui $TOOLS/eidolon-ui 0755 0 0
+file /eidolon/stage2/bin/eidolon-ui.licenses $TOOLS/eidolon-ui.licenses 0644 0 0
+file /eidolon/stage2/bin/eidolon-load-dlkm $HERE/stage2/eidolon-load-dlkm 0755 0 0
+file /eidolon/stage2/eidolon/modules.block $STAGE1/modules.block 0644 0 0
+file /eidolon/stage2/eidolon/build.id $STAGE1/build.id 0644 0 0
 LIST
 
 echo "[*] Stage 1 kernel"
@@ -178,7 +178,7 @@ done
 "${KMAKE[@]}" -j"$JOBS" Image
 cp -- "$OUT/.config" "$ARTIFACT_DIR/stage1-kernel.config"
 
-# The ramdisk of a direct boot (no stage 1, scripts/live/op13_live_patch.py
+# The ramdisk of a direct boot (no stage 1, scripts/live/eidolon_live_patch.py
 # direct): the same stage 2 tree as stage 1 hands to kexec, init at /init
 # (switch_root needs it there). Uncompressed newc; the patch tool adds the
 # modules and meta.env.
@@ -190,32 +190,32 @@ dir /sys 0755 0 0
 dir /tmp 0755 0 0
 dir /run 0755 0 0
 dir /bin 0755 0 0
-dir /op13 0755 0 0
+dir /eidolon 0755 0 0
 file /init $HERE/stage2/init 0755 0 0
 file /bin/busybox $TOOLS/busybox/busybox 0755 0 0
-file /bin/op13-reboot $TOOLS/op13-reboot 0755 0 0
-file /bin/op13-drm-test $TOOLS/op13-drm-test 0755 0 0
-file /bin/op13-ui $TOOLS/op13-ui 0755 0 0
-file /bin/op13-ui.licenses $TOOLS/op13-ui.licenses 0644 0 0
-file /bin/op13-load-dlkm $HERE/stage2/op13-load-dlkm 0755 0 0
-file /op13/modules.block $STAGE1/modules.block 0644 0 0
-file /op13/build.id $STAGE1/build.id 0644 0 0
+file /bin/eidolon-reboot $TOOLS/eidolon-reboot 0755 0 0
+file /bin/eidolon-drm-test $TOOLS/eidolon-drm-test 0755 0 0
+file /bin/eidolon-ui $TOOLS/eidolon-ui 0755 0 0
+file /bin/eidolon-ui.licenses $TOOLS/eidolon-ui.licenses 0644 0 0
+file /bin/eidolon-load-dlkm $HERE/stage2/eidolon-load-dlkm 0755 0 0
+file /eidolon/modules.block $STAGE1/modules.block 0644 0 0
+file /eidolon/build.id $STAGE1/build.id 0644 0 0
 LIST
-"$OUT/usr/gen_init_cpio" "$STAGE1/direct-base.list" > "$ARTIFACT_DIR/op13-direct-base.cpio"
-[ "$(head -c 6 "$ARTIFACT_DIR/op13-direct-base.cpio")" = 070701 ] || { echo "[!] op13-direct-base.cpio is not a newc cpio" >&2; exit 1; }
+"$OUT/usr/gen_init_cpio" "$STAGE1/direct-base.list" > "$ARTIFACT_DIR/eidolon-direct-base.cpio"
+[ "$(head -c 6 "$ARTIFACT_DIR/eidolon-direct-base.cpio")" = 070701 ] || { echo "[!] eidolon-direct-base.cpio is not a newc cpio" >&2; exit 1; }
 
 echo "[*] boot.img (header v4, kernel only)"
 python3 "$TOOLS/mkbootimg/mkbootimg.py" --header_version 4 \
-    --kernel "$OUT/arch/arm64/boot/Image" -o "$ARTIFACT_DIR/op13-live-template.img"
-python3 "$PROJECT_ROOT/scripts/live/op13_live_patch.py" check-template "$ARTIFACT_DIR/op13-live-template.img"
-BOOT_IMG_BYTES="$(stat -c %s "$ARTIFACT_DIR/op13-live-template.img")"
+    --kernel "$OUT/arch/arm64/boot/Image" -o "$ARTIFACT_DIR/eidolon-live-template.img"
+python3 "$PROJECT_ROOT/scripts/live/eidolon_live_patch.py" check-template "$ARTIFACT_DIR/eidolon-live-template.img"
+BOOT_IMG_BYTES="$(stat -c %s "$ARTIFACT_DIR/eidolon-live-template.img")"
 if [ "$BOOT_IMG_BYTES" -gt "$MAX_BOOT_IMG_BYTES" ]; then
-    echo "[!] op13-live-template.img is $BOOT_IMG_BYTES bytes, over $MAX_BOOT_IMG_BYTES" >&2
+    echo "[!] eidolon-live-template.img is $BOOT_IMG_BYTES bytes, over $MAX_BOOT_IMG_BYTES" >&2
     exit 1
 fi
 
 cat > "$ARTIFACT_DIR/BUILD_INFO.txt" <<INFO
-artifact_type=live boot template (fastboot boot only), needs op13_live_patch.py
+artifact_type=live boot template (fastboot boot only), needs eidolon_live_patch.py
 stage1_kernel_source=$MAINLINE_KERNEL_URL
 stage1_kernel_commit=$MAINLINE_KERNEL_COMMIT
 stage1_kernel_release=$(cat "$OUT/include/config/kernel.release")
@@ -229,5 +229,5 @@ storage_drivers=none
 device_tested=no
 flashable=no
 INFO
-(cd "$ARTIFACT_DIR" && sha256sum op13-live-template.img op13-direct-base.cpio stage1-kernel.config BUILD_INFO.txt > SHA256SUMS)
-echo "[+] Built op13-live-template.img ($BOOT_IMG_BYTES bytes)."
+(cd "$ARTIFACT_DIR" && sha256sum eidolon-live-template.img eidolon-direct-base.cpio stage1-kernel.config BUILD_INFO.txt > SHA256SUMS)
+echo "[+] Built eidolon-live-template.img ($BOOT_IMG_BYTES bytes)."

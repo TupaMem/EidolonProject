@@ -236,8 +236,8 @@ class FirmwareCheckTests(unittest.TestCase):
                   more_props: str = "") -> subprocess.CompletedProcess:
         props = self.tmp / "build.prop"
         props.write_text(f"ro.build.version.release={android}\nro.build.display.full_id=TEST_16.0.1\n{more_props}")
-        env = dict(os.environ, OP13_BLOCK_DIR=str(self.blocks), OP13_SLOT="_a",
-                   OP13_PRJNAME=prjname, OP13_OS_PROPS=str(props))
+        env = dict(os.environ, EIDOLON_BLOCK_DIR=str(self.blocks), EIDOLON_SLOT="_a",
+                   EIDOLON_PRJNAME=prjname, EIDOLON_OS_PROPS=str(props))
         return subprocess.run(["sh", str(self.SCRIPT), str(self.ref), *extra], env=env,
                               capture_output=True, text=True)
 

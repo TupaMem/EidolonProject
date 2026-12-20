@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RESTORE = ROOT / "installer/op13-restore.sh"
+RESTORE = ROOT / "installer/eidolon-restore.sh"
 SEED = ROOT / "ci/seed"
 
 
@@ -19,7 +19,7 @@ def restore(*args: str) -> subprocess.CompletedProcess[str]:
 def make_seed(base: Path) -> Path:
     seed = base / "seed"
     (seed / "etc").mkdir(parents=True)
-    (seed / "etc/op13-arch").write_text("marker\n")
+    (seed / "etc/eidolon-arch").write_text("marker\n")
     (seed / "usr/bin").mkdir(parents=True)
     (seed / "usr/bin/tool").write_text("#!/bin/sh\n")
     os.symlink("usr/bin", seed / "bin")
@@ -36,16 +36,16 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(restore("state", str(data)).stdout.strip(), "empty")
             result = restore("unpack", str(data), str(seed))
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue((data / "op13/arch/etc/op13-arch").is_file())
-            self.assertTrue((data / "op13/arch/bin").is_symlink())
-            self.assertFalse((data / "op13/arch.partial").exists())
+            self.assertTrue((data / "eidolon/arch/etc/eidolon-arch").is_file())
+            self.assertTrue((data / "eidolon/arch/bin").is_symlink())
+            self.assertFalse((data / "eidolon/arch.partial").exists())
             self.assertEqual(restore("state", str(data)).stdout.strip(), "arch")
             again = restore("unpack", str(data), str(seed))
             self.assertNotEqual(again.returncode, 0)
             self.assertIn("not empty", again.stderr)
 
     def test_foreign_userdata_is_left_alone(self) -> None:
-        for name in ("media", ".hidden", "op13"):
+        for name in ("media", ".hidden", "eidolon"):
             with tempfile.TemporaryDirectory() as temp:
                 base = Path(temp)
                 data = base / "data"
@@ -61,8 +61,8 @@ class RestoreTests(unittest.TestCase):
     def test_half_done_unpack_is_not_taken_for_arch(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp) / "data"
-            (data / "op13/arch.partial/etc").mkdir(parents=True)
-            (data / "op13/arch.partial/etc/op13-arch").write_text("marker\n")
+            (data / "eidolon/arch.partial/etc").mkdir(parents=True)
+            (data / "eidolon/arch.partial/etc/eidolon-arch").write_text("marker\n")
             self.assertEqual(restore("state", str(data)).stdout.strip(), "foreign")
 
     def test_seed_without_marker_is_refused(self) -> None:
@@ -104,8 +104,8 @@ class SeedBuildTests(unittest.TestCase):
 
     def test_qemu_init_uses_the_shared_restore_script(self) -> None:
         init = (SEED / "qemu/init").read_text(encoding="utf-8")
-        self.assertIn("/op13/op13-restore.sh state", init)
-        self.assertIn("/op13/op13-restore.sh verify", init)
+        self.assertIn("/eidolon/eidolon-restore.sh state", init)
+        self.assertIn("/eidolon/eidolon-restore.sh verify", init)
         self.assertNotRegex(init, r"mkfs|rm -rf|dd ")
 
     def test_workflow_is_manual_and_actions_are_pinned(self) -> None:

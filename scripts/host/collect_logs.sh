@@ -5,25 +5,25 @@
 #
 # Read-only on the phone. It takes the first way that answers:
 #   1. ssh root@172.16.42.1 (full OS or live mode over the USB cable):
-#      the full OS runs op13-collect-logs (package op13-debug) and the archive
-#      is copied back; live mode has no op13-collect-logs, so dmesg and the
-#      /run/op13* logs are read directly.
+#      the full OS runs eidolon-collect-logs (package eidolon-debug) and the archive
+#      is copied back; live mode has no eidolon-collect-logs, so dmesg and the
+#      /run/eidolon* logs are read directly.
 #   2. adb in recovery: the kernel log of the failed boot (pstore), and the
-#      Arch journal from userdata (op13/arch/var/log/journal) if /data mounts.
+#      Arch journal from userdata (eidolon/arch/var/log/journal) if /data mounts.
 #   3. adb in Android: pstore (needs root adb), getprop, the last kernel log.
 # It prints the path of the archive to send back.
 #
-# Test hooks: OP13_SSH, OP13_SCP, OP13_ADB (tool paths), OP13_HOST (address).
+# Test hooks: EIDOLON_SSH, EIDOLON_SCP, EIDOLON_ADB (tool paths), EIDOLON_HOST (address).
 set -Eeuo pipefail
 
 OUT="${1:-.}"
-SSH="${OP13_SSH:-ssh}"
-SCP="${OP13_SCP:-scp}"
-ADB="${OP13_ADB:-adb}"
-HOST="${OP13_HOST:-172.16.42.1}"
+SSH="${EIDOLON_SSH:-ssh}"
+SCP="${EIDOLON_SCP:-scp}"
+ADB="${EIDOLON_ADB:-adb}"
+HOST="${EIDOLON_HOST:-172.16.42.1}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 W="$(mktemp -d)"
-D="$W/op13-pc-logs-$STAMP"
+D="$W/eidolon-pc-logs-$STAMP"
 mkdir -p "$D" "$OUT"
 trap 'rm -rf "$W"' EXIT
 SSHOPT=(-o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
@@ -31,25 +31,25 @@ SSHOPT=(-o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=no -o User
 say() { echo "[*] $*" >&2; }
 
 finish() {
-    tar -C "$W" -czf "$OUT/op13-pc-logs-$STAMP.tar.gz" "op13-pc-logs-$STAMP"
-    echo "$OUT/op13-pc-logs-$STAMP.tar.gz"
+    tar -C "$W" -czf "$OUT/eidolon-pc-logs-$STAMP.tar.gz" "eidolon-pc-logs-$STAMP"
+    echo "$OUT/eidolon-pc-logs-$STAMP.tar.gz"
     exit 0
 }
 
 # 1. ssh
 if "$SSH" "${SSHOPT[@]}" "root@$HOST" true 2>/dev/null; then
-    if "$SSH" "${SSHOPT[@]}" "root@$HOST" 'command -v op13-collect-logs' >/dev/null 2>&1; then
-        say "full OS over ssh: running op13-collect-logs"
-        remote="$("$SSH" "${SSHOPT[@]}" "root@$HOST" 'op13-collect-logs /tmp' | tail -n 1)"
-        case "$remote" in /tmp/op13-logs-*.tar.gz) ;; *) echo "[!] unexpected answer: $remote" >&2; exit 1 ;; esac
+    if "$SSH" "${SSHOPT[@]}" "root@$HOST" 'command -v eidolon-collect-logs' >/dev/null 2>&1; then
+        say "full OS over ssh: running eidolon-collect-logs"
+        remote="$("$SSH" "${SSHOPT[@]}" "root@$HOST" 'eidolon-collect-logs /tmp' | tail -n 1)"
+        case "$remote" in /tmp/eidolon-logs-*.tar.gz) ;; *) echo "[!] unexpected answer: $remote" >&2; exit 1 ;; esac
         "$SCP" "${SSHOPT[@]}" "root@$HOST:$remote" "$OUT/"
         echo "$OUT/$(basename "$remote")"
         exit 0
     fi
     say "live mode over ssh"
     "$SSH" "${SSHOPT[@]}" "root@$HOST" 'dmesg' > "$D/dmesg.txt" 2>&1 || true
-    "$SSH" "${SSHOPT[@]}" "root@$HOST" 'for f in /run/op13*; do [ -f "$f" ] && { echo "== $f"; cat "$f"; }; done; uname -a; cat /proc/cmdline' \
-        > "$D/run-op13.txt" 2>&1 || true
+    "$SSH" "${SSHOPT[@]}" "root@$HOST" 'for f in /run/eidolon*; do [ -f "$f" ] && { echo "== $f"; cat "$f"; }; done; uname -a; cat /proc/cmdline' \
+        > "$D/run-eidolon.txt" 2>&1 || true
     finish
 fi
 
@@ -82,9 +82,9 @@ rsh 'ls -l /sys/fs/pstore/; for f in /sys/fs/pstore/*; do [ -f "$f" ] && { echo 
 rsh 'dmesg' > "$D/dmesg-now.txt"
 rsh 'cat /proc/last_kmsg 2>/dev/null; ls -l /sys/fs/pstore /proc/last_kmsg 2>&1; mount | grep -i pstore' > "$D/last-kmsg.txt"
 if [ "$state" = recovery ]; then
-    ash 'mount /data 2>/dev/null; ls -la /data/op13 /data/op13/arch/var/log/journal 2>&1' > "$D/userdata.txt"
-    if ash 'test -d /data/op13/arch/var/log/journal && echo yes' | grep -qx yes; then
-        "$ADB" pull /data/op13/arch/var/log/journal "$D/journal" >/dev/null 2>&1 ||
+    ash 'mount /data 2>/dev/null; ls -la /data/eidolon /data/eidolon/arch/var/log/journal 2>&1' > "$D/userdata.txt"
+    if ash 'test -d /data/eidolon/arch/var/log/journal && echo yes' | grep -qx yes; then
+        "$ADB" pull /data/eidolon/arch/var/log/journal "$D/journal" >/dev/null 2>&1 ||
             echo "journal pull failed" >> "$D/userdata.txt"
     fi
     ash 'cat /tmp/recovery.log' > "$D/recovery.log"

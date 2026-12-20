@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build op13_seed: the base Arch root (systemd) as a read-only erofs image.
+# Build eidolon_seed: the base Arch root (systemd) as a read-only erofs image.
 #
 # Runs as root on an x86_64 or aarch64 Linux host. On x86_64 it needs
 # qemu-user-static with binfmt (the Ubuntu package registers it). Nothing
 # here touches a phone. Output, in ARTIFACT_DIR:
-#   op13-seed.erofs      the image the installer writes to the op13_seed partition
-#   op13-seed.sha256     "<sha256> <size>" for the installer and the initramfs
+#   eidolon-seed.erofs      the image the installer writes to the eidolon_seed partition
+#   eidolon-seed.sha256     "<sha256> <size>" for the installer and the initramfs
 #   packages.txt         every installed package and version
 #   packages/            the project's own packages (packages/*), as built
 #   BUILD_INFO.txt
@@ -75,21 +75,21 @@ arch-chroot "$ROOT" /bin/bash -euc '
     for p in linux-aarch64 linux-firmware mkinitcpio; do
         if pacman -Q "$p" >/dev/null 2>&1; then pacman -Rns --noconfirm "$p" || true; fi
     done
-    pacman -Q > /var/tmp/op13-packages.txt
-' op13 "${PACKAGES[@]}"
-mv "$ROOT/var/tmp/op13-packages.txt" "$ARTIFACT_DIR/packages.txt"
+    pacman -Q > /var/tmp/eidolon-packages.txt
+' eidolon "${PACKAGES[@]}"
+mv "$ROOT/var/tmp/eidolon-packages.txt" "$ARTIFACT_DIR/packages.txt"
 
 echo "[*] Configuration"
-echo op13 > "$ROOT/etc/hostname"
+echo eidolon > "$ROOT/etc/hostname"
 : > "$ROOT/etc/machine-id"
 # The generic image ships root/root and alarm/alarm; neither may stay.
 arch-chroot "$ROOT" /bin/bash -euc '
     passwd -l root
     if id alarm >/dev/null 2>&1; then userdel -r alarm; fi
 '
-install -D -m 0755 "$HERE/apply-caps" "$ROOT/usr/lib/op13/apply-caps"
-install -D -m 0644 "$HERE/op13-seed-caps.service" "$ROOT/usr/lib/systemd/system/op13-seed-caps.service"
-arch-chroot "$ROOT" systemctl enable op13-seed-caps.service
+install -D -m 0755 "$HERE/apply-caps" "$ROOT/usr/lib/eidolon/apply-caps"
+install -D -m 0644 "$HERE/eidolon-seed-caps.service" "$ROOT/usr/lib/systemd/system/eidolon-seed-caps.service"
+arch-chroot "$ROOT" systemctl enable eidolon-seed-caps.service
 
 if [ -n "${SEED_ONLY_PACKAGES:-}" ]; then
     echo "[*] Only these project packages: $SEED_ONLY_PACKAGES"
@@ -124,12 +124,12 @@ arch-chroot "$ROOT" pacman -Q > "$ARTIFACT_DIR/packages.txt"
 arch-chroot "$ROOT" pacman -Scc --noconfirm >/dev/null
 rm -rf "$ROOT/var/lib/pacman/sync" "$ROOT/var/cache/pacman/pkg"/* "$ROOT/var/log"/*.log
 # Capabilities are lost by the busybox copy in the initramfs; record them.
-(getcap -r "$ROOT" 2>/dev/null || true) | sed -e "s#^$ROOT##" | awk 'NF==2' > "$ROOT/etc/op13-arch.caps"
-echo "[+] $(wc -l < "$ROOT/etc/op13-arch.caps") files with capabilities recorded"
+(getcap -r "$ROOT" 2>/dev/null || true) | sed -e "s#^$ROOT##" | awk 'NF==2' > "$ROOT/etc/eidolon-arch.caps"
+echo "[+] $(wc -l < "$ROOT/etc/eidolon-arch.caps") files with capabilities recorded"
 
-cat > "$ROOT/etc/op13-arch" <<INFO
-# Base Arch root for the OnePlus 13 project (op13_seed). The initramfs boots
-# userdata/op13/arch only when this file is present.
+cat > "$ROOT/etc/eidolon-arch" <<INFO
+# Base Arch root for the OnePlus 13 project (eidolon_seed). The initramfs boots
+# userdata/eidolon/arch only when this file is present.
 tarball_sha256=$TARBALL_SHA256
 kernel_release=$KERNEL_RELEASE
 module_lists=$([ -n "$MODULE_LISTS" ] && echo lineageos || echo none)
@@ -137,13 +137,13 @@ project_packages=$(cd "$ARTIFACT_DIR/packages" && ls | tr '\n' ' ')
 INFO
 
 echo "[*] erofs image"
-mkfs.erofs -zlz4hc,12 "$ARTIFACT_DIR/op13-seed.erofs" "$ROOT" >/dev/null
-SIZE="$(stat -c %s "$ARTIFACT_DIR/op13-seed.erofs")"
-SHA="$(sha256sum "$ARTIFACT_DIR/op13-seed.erofs" | cut -d' ' -f1)"
-echo "$SHA $SIZE" > "$ARTIFACT_DIR/op13-seed.sha256"
+mkfs.erofs -zlz4hc,12 "$ARTIFACT_DIR/eidolon-seed.erofs" "$ROOT" >/dev/null
+SIZE="$(stat -c %s "$ARTIFACT_DIR/eidolon-seed.erofs")"
+SHA="$(sha256sum "$ARTIFACT_DIR/eidolon-seed.erofs" | cut -d' ' -f1)"
+echo "$SHA $SIZE" > "$ARTIFACT_DIR/eidolon-seed.sha256"
 ROOT_BYTES="$(du -sb "$ROOT" | cut -f1)"
 cat > "$ARTIFACT_DIR/BUILD_INFO.txt" <<INFO
-artifact_type=op13_seed base Arch root (systemd), erofs lz4hc
+artifact_type=eidolon_seed base Arch root (systemd), erofs lz4hc
 alarm_tarball=$ALARM_TARBALL_URL
 alarm_tarball_sha256=$TARBALL_SHA256
 alarm_signing_key=$ALARM_KEY_FPR
@@ -157,5 +157,5 @@ root_password=locked
 default_user=removed
 device_tested=no
 INFO
-echo "[+] op13-seed.erofs: $SIZE bytes (tree $ROOT_BYTES bytes), sha256 $SHA"
+echo "[+] eidolon-seed.erofs: $SIZE bytes (tree $ROOT_BYTES bytes), sha256 $SHA"
 [ "$SIZE" -le "$SEED_MAX_BYTES" ] || die "The image is larger than the $SEED_MAX_BYTES-byte budget."

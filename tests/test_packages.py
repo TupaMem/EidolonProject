@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LOADER = ROOT / "packages/op13-modules/op13-load-modules"
+LOADER = ROOT / "packages/eidolon-modules/eidolon-load-modules"
 
 
 class ModuleLoaderTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class ModuleLoaderTests(unittest.TestCase):
             fake.write_text("#!/bin/sh\necho \"$2\" >> %s\ncase \" %s \" in *\" $2 \"*) exit 1 ;; esac\nexit 0\n"
                             % (log, " ".join(sorted(fail))))
             fake.chmod(0o755)
-            env = dict(os.environ, OP13_MODLIST_DIR=str(t), OP13_MODPROBE=str(fake))
+            env = dict(os.environ, EIDOLON_MODLIST_DIR=str(t), EIDOLON_MODPROBE=str(fake))
             r = subprocess.run(["sh", str(LOADER)], env=env, capture_output=True, text=True)
             calls = log.read_text().split() if log.exists() else []
             return r, calls
@@ -49,7 +49,7 @@ class ModuleLoaderTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_service_does_not_fail_the_boot_on_one_module(self):
-        unit = (ROOT / "packages/op13-modules/op13-load-modules.service").read_text()
+        unit = (ROOT / "packages/eidolon-modules/eidolon-load-modules.service").read_text()
         self.assertIn("SuccessExitStatus=1", unit)
 
 
@@ -83,10 +83,10 @@ class ModuleListTests(unittest.TestCase):
             t = Path(temp)
             r = self.run_script(t, self.make(t, ["a.ko", "b.ko.zst", "c-d.ko"]))
             self.assertEqual(r.returncode, 0, r.stderr)
-            dest = t / "root/usr/lib/op13/modules"
+            dest = t / "root/usr/lib/eidolon/modules"
             self.assertEqual((dest / "vendor_boot.load").read_text(), "a.ko\n")
             self.assertEqual((dest / "system_dlkm.load").read_text(), "b.ko\n")
-            conf = (t / "root/usr/lib/modprobe.d/op13-vendor_dlkm.conf").read_text()
+            conf = (t / "root/usr/lib/modprobe.d/eidolon-vendor_dlkm.conf").read_text()
             self.assertEqual(conf, "blacklist c_d\noptions c_d x=1\n")
 
     def test_missing_module_stops_build(self):
@@ -98,7 +98,7 @@ class ModuleListTests(unittest.TestCase):
 
 
 class AndroidMountTests(unittest.TestCase):
-    SCRIPT = ROOT / "packages/op13-android/op13-android-mounts"
+    SCRIPT = ROOT / "packages/eidolon-android/eidolon-android-mounts"
 
     def setUp(self):
         self.t = Path(tempfile.mkdtemp())
@@ -114,7 +114,7 @@ class AndroidMountTests(unittest.TestCase):
             (d / "size").write_text("131072\n")
         self.log = t / "log"
         self.base = t / "run"
-        self.fake("op13-lp", 'echo "lp $*" >> {log}\n[ "$4" = "missing_b" ] && exit 2\n'
+        self.fake("eidolon-lp", 'echo "lp $*" >> {log}\n[ "$4" = "missing_b" ] && exit 2\n'
                   'echo "0 8 linear $2 2048"')
         self.fake("dmsetup", 'echo "dmsetup $* <$(cat)>" >> {log}')
         # The fake mount makes the directories a GSI root has.
@@ -122,7 +122,7 @@ class AndroidMountTests(unittest.TestCase):
                   'case "$last" in */rootfs) mkdir -p "$last/vendor/dsp" "$last/odm" "$last/vendor_dlkm" '
                   '"$last/system_dlkm" "$last/system/apex" "$last/system/lib64" "$last/data"; '
                   'touch "$last/system/lib64/libhwc2_compat_layer.so" ;; '
-                  '*/op13_extra) mkdir -p "$last/apex"; touch "$last/apex/x.capex" ;; esac')
+                  '*/eidolon_extra) mkdir -p "$last/apex"; touch "$last/apex/x.capex" ;; esac')
 
     def fake(self, name, body):
         p = self.t / name
@@ -130,11 +130,11 @@ class AndroidMountTests(unittest.TestCase):
         p.chmod(0o755)
 
     def run_mounts(self, *args):
-        env = dict(os.environ, OP13_ANDROID_BASE=str(self.base), OP13_ANDROID_DATA=str(self.t / "data"),
-                   OP13_LP=str(self.t / "op13-lp"), OP13_DMSETUP=str(self.t / "dmsetup"),
-                   OP13_MOUNT=str(self.t / "mount"), OP13_UMOUNT=str(self.t / "mount"),
-                   OP13_SYSFS=str(self.t / "sys"), OP13_PROC=str(self.t / "proc"), OP13_DEV="/dev",
-                   OP13_ANDROID_OVERLAY=str(self.t / "overlay"))
+        env = dict(os.environ, EIDOLON_ANDROID_BASE=str(self.base), EIDOLON_ANDROID_DATA=str(self.t / "data"),
+                   EIDOLON_LP=str(self.t / "eidolon-lp"), EIDOLON_DMSETUP=str(self.t / "dmsetup"),
+                   EIDOLON_MOUNT=str(self.t / "mount"), EIDOLON_UMOUNT=str(self.t / "mount"),
+                   EIDOLON_SYSFS=str(self.t / "sys"), EIDOLON_PROC=str(self.t / "proc"), EIDOLON_DEV="/dev",
+                   EIDOLON_ANDROID_OVERLAY=str(self.t / "overlay"))
         r = subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
         return r, (self.log.read_text().splitlines() if self.log.exists() else [])
 
@@ -144,15 +144,15 @@ class AndroidMountTests(unittest.TestCase):
         maps = [l for l in log if l.startswith("dmsetup")]
         self.assertEqual(len(maps), 7)
         for m in maps:
-            self.assertIn("create --readonly op13-", m)
+            self.assertIn("create --readonly eidolon-", m)
         self.assertEqual(sum("linear /dev/sda7 2048" in m for m in maps), 6)
-        self.assertIn("dmsetup create --readonly op13-dsp <0 131072 linear /dev/sda9 0>", log)
+        self.assertIn("dmsetup create --readonly eidolon-dsp <0 131072 linear /dev/sda9 0>", log)
         self.assertIn(f"mount --bind -o ro {self.base / 'dsp'} {self.base / 'rootfs/vendor/dsp'}", log)
         self.assertIn("lp table /dev/sda7 1 system_b", log)
         for l in log:
             if l.startswith("mount ") and f"--bind {self.t / 'data'}" not in l:
                 self.assertRegex(l, r" -o ro[ ,]")
-        self.assertTrue(any("overlay" in l and "op13_extra/apex:" in l for l in log))
+        self.assertTrue(any("overlay" in l and "eidolon_extra/apex:" in l for l in log))
         self.assertIn(f"mount --bind {self.t / 'data'} {self.base / 'rootfs/data'}", log)
 
     def test_overlay_replaces_gsi_file_read_only(self):
@@ -183,17 +183,17 @@ class AndroidMountTests(unittest.TestCase):
 
     def test_missing_partition_stops(self):
         (self.t / "proc/bootconfig").write_text('androidboot.slot_suffix = "_a"\n')
-        self.fake("op13-lp", 'echo "lp $*" >> {log}\n[ "$4" = "odm_a" ] && exit 2\necho "0 8 linear $2 0"')
+        self.fake("eidolon-lp", 'echo "lp $*" >> {log}\n[ "$4" = "odm_a" ] && exit 2\necho "0 8 linear $2 0"')
         r, log = self.run_mounts("start")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("odm_a", r.stderr)
 
-    def test_without_op13_extra(self):
-        # A phone still on LineageOS: no op13_extra in super, its own system.
-        self.fake("op13-lp", 'echo "lp $*" >> {log}\n[ "$4" = "op13_extra_b" ] && exit 2\necho "0 8 linear $2 2048"')
+    def test_without_eidolon_extra(self):
+        # A phone still on LineageOS: no eidolon_extra in super, its own system.
+        self.fake("eidolon-lp", 'echo "lp $*" >> {log}\n[ "$4" = "eidolon_extra_b" ] && exit 2\necho "0 8 linear $2 2048"')
         r, log = self.run_mounts("start")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(any("op13-op13_extra" in l for l in log))
+        self.assertFalse(any("eidolon-eidolon_extra" in l for l in log))
         self.assertFalse(any("overlay" in l for l in log))
 
     def test_never_writes_super(self):
@@ -205,11 +205,11 @@ class AndroidMountTests(unittest.TestCase):
 
 
 class AndroidBinderLinkTests(unittest.TestCase):
-    SCRIPT = ROOT / "packages/op13-android/op13-android-binder"
+    SCRIPT = ROOT / "packages/eidolon-android/eidolon-android-binder"
 
     def run_script(self, t, *args):
-        env = dict(os.environ, OP13_DEV=str(t / "dev"), OP13_HOST_ROOT=str(t / "host"),
-                   OP13_PROC=str(t / "proc"), OP13_LXC_INFO=str(t / "lxc-info"), OP13_BINDER_WAIT="1")
+        env = dict(os.environ, EIDOLON_DEV=str(t / "dev"), EIDOLON_HOST_ROOT=str(t / "host"),
+                   EIDOLON_PROC=str(t / "proc"), EIDOLON_LXC_INFO=str(t / "lxc-info"), EIDOLON_BINDER_WAIT="1")
         return subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
 
     def setup_tree(self, t):
@@ -248,15 +248,15 @@ class AndroidBinderLinkTests(unittest.TestCase):
 
 
 class WaydroidBinderTests(unittest.TestCase):
-    """op13-waydroid: its own binderfs plus the host_binder mount (fakes only)."""
-    SCRIPT = ROOT / "packages/op13-waydroid/op13-waydroid-binder"
+    """eidolon-waydroid: its own binderfs plus the host_binder mount (fakes only)."""
+    SCRIPT = ROOT / "packages/eidolon-waydroid/eidolon-waydroid-binder"
 
     def run_script(self, t, *args):
-        env = dict(os.environ, OP13_DEV=str(t / "dev"), OP13_WAYDROID_BINDERFS=str(t / "wfs"),
-                   OP13_WAYDROID_LXC_CONFIG=str(t / "lxc/config"),
-                   OP13_WAYDROID_SNIPPET="/usr/lib/op13/waydroid-host-binder.conf",
-                   OP13_MOUNTPOINT=str(t / "bin/mountpoint"), OP13_MOUNT=str(t / "bin/mount"),
-                   OP13_UMOUNT=str(t / "bin/umount"))
+        env = dict(os.environ, EIDOLON_DEV=str(t / "dev"), EIDOLON_WAYDROID_BINDERFS=str(t / "wfs"),
+                   EIDOLON_WAYDROID_LXC_CONFIG=str(t / "lxc/config"),
+                   EIDOLON_WAYDROID_SNIPPET="/usr/lib/eidolon/waydroid-host-binder.conf",
+                   EIDOLON_MOUNTPOINT=str(t / "bin/mountpoint"), EIDOLON_MOUNT=str(t / "bin/mount"),
+                   EIDOLON_UMOUNT=str(t / "bin/umount"))
         return subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
 
     def setup_tree(self, t, nodes=("binder", "hwbinder", "vndbinder")):
@@ -287,7 +287,7 @@ class WaydroidBinderTests(unittest.TestCase):
             for n in ("binder", "hwbinder", "vndbinder"):
                 self.assertEqual(os.readlink(t / f"dev/anbox-{n}"), str(t / "wfs" / n))
             cfg = (t / "lxc/config").read_text().splitlines()
-            self.assertEqual(cfg.count("lxc.include = /usr/lib/op13/waydroid-host-binder.conf"), 1)
+            self.assertEqual(cfg.count("lxc.include = /usr/lib/eidolon/waydroid-host-binder.conf"), 1)
             r = self.run_script(t, "unlink")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(os.listdir(t / "dev"), ["binder"])
@@ -301,7 +301,7 @@ class WaydroidBinderTests(unittest.TestCase):
             (t / "dev/binder").unlink()
             r = self.run_script(t, "link")
             self.assertNotEqual(r.returncode, 0)
-            self.assertIn("start op13-android first", r.stderr)
+            self.assertIn("start eidolon-android first", r.stderr)
 
     def test_missing_node_and_foreign_link_stop(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -330,7 +330,7 @@ class WaydroidBinderTests(unittest.TestCase):
             self.assertFalse((t / "lxc/config").exists())
 
     def test_snippet_mounts_the_host_binder(self):
-        text = (ROOT / "packages/op13-waydroid/waydroid-host-binder.conf").read_text()
+        text = (ROOT / "packages/eidolon-waydroid/waydroid-host-binder.conf").read_text()
         self.assertIn("lxc.mount.entry = /dev/binder dev/host_binder none bind,create=file,optional 0 0", text)
 
 
@@ -340,7 +340,7 @@ class RefreshPolicyTests(unittest.TestCase):
         cc = shutil.which("cc") or shutil.which("gcc")
         if not cc:
             self.skipTest("no C compiler")
-        src = ROOT / "packages/op13-refreshd"
+        src = ROOT / "packages/eidolon-refreshd"
         with tempfile.TemporaryDirectory() as temp:
             exe = Path(temp) / "test_policy"
             subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-o", str(exe),
@@ -349,9 +349,9 @@ class RefreshPolicyTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_pkgbuild_ships_every_source(self):
-        src = ROOT / "packages/op13-refreshd"
+        src = ROOT / "packages/eidolon-refreshd"
         text = (src / "PKGBUILD").read_text()
-        for f in ("meson.build", "meson_options.txt", "op13-refreshd.service", "daemon", "tests"):
+        for f in ("meson.build", "meson_options.txt", "eidolon-refreshd.service", "daemon", "tests"):
             self.assertIn(f'"$startdir"/{f}', text)
             self.assertTrue((src / f).exists(), f)
 
@@ -388,7 +388,7 @@ class BuildOrderTests(unittest.TestCase):
             for n, body in scripts.items():
                 (fb / n).write_text("#!/bin/bash\n" + body + "\n")
                 (fb / n).chmod(0o755)
-            env = dict(os.environ, PATH=f"{fb}:{os.environ['PATH']}", OP13_BUILD_DIR=str(b))
+            env = dict(os.environ, PATH=f"{fb}:{os.environ['PATH']}", EIDOLON_BUILD_DIR=str(b))
             r = subprocess.run(["bash", str(self.SCRIPT), "hfd", "solo", "deviceinfo"],
                                env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -407,31 +407,31 @@ class BuildOrderTests(unittest.TestCase):
 
 
 class TurnipKgslTests(unittest.TestCase):
-    """op13-turnip-kgsl: Turnip on KGSL beside Arch's mesa (2026-12-19)."""
-    PKG = ROOT / "packages/op13-turnip-kgsl/PKGBUILD"
+    """eidolon-turnip-kgsl: Turnip on KGSL beside Arch's mesa (2026-12-19)."""
+    PKG = ROOT / "packages/eidolon-turnip-kgsl/PKGBUILD"
 
     def test_kgsl_only_and_own_prefix(self):
         t = self.PKG.read_text()
         self.assertIn("-D vulkan-drivers=freedreno -D freedreno-kmds=kgsl", t)
-        self.assertIn("_prefix=/opt/op13-turnip-kgsl", t)
+        self.assertIn("_prefix=/opt/eidolon-turnip-kgsl", t)
         self.assertIn('--prefix="$_prefix"', t)
-        self.assertIn('"$pkgdir/usr/share/vulkan/icd.d/op13_turnip_kgsl.${CARCH}.json"', t)
+        self.assertIn('"$pkgdir/usr/share/vulkan/icd.d/eidolon_turnip_kgsl.${CARCH}.json"', t)
         self.assertRegex(t, r"sha256sums=\('[0-9a-f]{64}'")
         import hashlib, re
         sums = re.findall(r"'([0-9a-f]{64})'", t[t.index("sha256sums="):])
-        for f, h in zip(("op13-vk-smoke.c", "70-op13-kgsl.rules", "op13-vk-drm-node.c", "50-op13-msm-drm-zink.conf"), sums[1:]):
+        for f, h in zip(("eidolon-vk-smoke.c", "70-eidolon-kgsl.rules", "eidolon-vk-drm-node.c", "50-eidolon-msm-drm-zink.conf"), sums[1:]):
             self.assertEqual(hashlib.sha256((self.PKG.parent / f).read_bytes()).hexdigest(), h, f)
-        self.assertIn("install=op13-turnip-kgsl.install", t)
-        inst = (self.PKG.parent / "op13-turnip-kgsl.install").read_text()
+        self.assertIn("install=eidolon-turnip-kgsl.install", t)
+        inst = (self.PKG.parent / "eidolon-turnip-kgsl.install").read_text()
         self.assertIn("udevadm control --reload-rules", inst)
         self.assertIn("udevadm trigger --action=add --sysname-match=kgsl-3d0", inst)
         self.assertEqual(len(sums), 5)
         self.assertNotIn("SKIP", t)
-        self.assertIn('"disable_environment": { "OP13_NO_DRM_NODE_LAYER": "1" }', t)
+        self.assertIn('"disable_environment": { "EIDOLON_NO_DRM_NODE_LAYER": "1" }', t)
 
     def test_drm_node_layer_compiles(self):
         # Checked against lavapipe on a PC on 2026-12-19 (vendor "any").
-        src = (self.PKG.parent / "op13-vk-drm-node.c").read_text()
+        src = (self.PKG.parent / "eidolon-vk-drm-node.c").read_text()
         self.assertIn("vkNegotiateLoaderLayerInterfaceVersion", src)
         self.assertIn("if (d->hasPrimary || d->hasRender) return;", src)
         self.assertIn("0x5143", src)
@@ -442,38 +442,38 @@ class TurnipKgslTests(unittest.TestCase):
         self.assertIn("is_kgsl(pdevice->instance)", t)
         self.assertLess(t.index("prepare() {"), t.index("build() {"))
         self.assertIn("props->drmHasPrimary = true;", t)
-        self.assertIn(".EXT_physical_device_drm = true, /* op13: KGSL too */", t)
+        self.assertIn(".EXT_physical_device_drm = true, /* eidolon: KGSL too */", t)
         self.assertIn("info->image_type == WSI_IMAGE_TYPE_CPU", t)
 
     def test_kgsl_build_has_libdrm(self):
         # Without HAVE_LIBDRM the WSI has no DRM image path (fd -1 to the
         # compositor), so the build must turn it on and check it.
         t = self.PKG.read_text()
-        self.assertIn("dep_libdrm = dependency(\\x27libdrm\\x27) # op13", t)
+        self.assertIn("dep_libdrm = dependency(\\x27libdrm\\x27) # eidolon", t)
         self.assertIn("grep -q -- '-DHAVE_LIBDRM' build/compile_commands.json", t)
         self.assertLess(t.index("-DHAVE_LIBDRM' build/compile_commands.json"), t.index("meson compile -C build"))
-        self.assertIn("major(op13_st.st_rdev) != 226", t)
+        self.assertIn("major(eidolon_st.st_rdev) != 226", t)
 
     def test_zink_takes_the_display_node(self):
-        conf = (self.PKG.parent / "50-op13-msm-drm-zink.conf").read_text()
+        conf = (self.PKG.parent / "50-eidolon-msm-drm-zink.conf").read_text()
         self.assertIn('<device driver="msm_drm">', conf)
         self.assertIn('<option name="dri_driver" value="zink" />', conf)
-        self.assertIn('"$pkgdir/usr/share/drirc.d/50-op13-msm-drm-zink.conf"', self.PKG.read_text())
+        self.assertIn('"$pkgdir/usr/share/drirc.d/50-eidolon-msm-drm-zink.conf"', self.PKG.read_text())
 
     def test_pkgbuild_sources_in_bash(self):
         r = subprocess.run(["bash", "-c", f"source {self.PKG}; echo \"$pkgname $pkgver ${{#source[@]}}\""],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.split()[0], "op13-turnip-kgsl")
+        self.assertEqual(r.stdout.split()[0], "eidolon-turnip-kgsl")
 
     def test_phone_makepkg_never_builds_as_root(self):
-        s = (ROOT / "scripts/live/op13-phone-makepkg.sh").read_text()
-        self.assertIn("runuser -u op13build -- env SRCDEST=\"$B/sources\" makepkg", s)
+        s = (ROOT / "scripts/live/eidolon-phone-makepkg.sh").read_text()
+        self.assertIn("runuser -u eidolonbuild -- env SRCDEST=\"$B/sources\" makepkg", s)
         self.assertNotIn("makepkg -s", s)
-        r = subprocess.run(["bash", "-n", str(ROOT / "scripts/live/op13-phone-makepkg.sh")],
+        r = subprocess.run(["bash", "-n", str(ROOT / "scripts/live/eidolon-phone-makepkg.sh")],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        r = subprocess.run(["bash", str(ROOT / "scripts/live/op13-phone-makepkg.sh"), "../etc"],
+        r = subprocess.run(["bash", str(ROOT / "scripts/live/eidolon-phone-makepkg.sh"), "../etc"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
 
@@ -487,8 +487,8 @@ class PackageLayoutTests(unittest.TestCase):
 
 
 class DebugAccessTests(unittest.TestCase):
-    """op13-debug: USB gadget and the SSH key from op13_extra (fakes only)."""
-    PKG = ROOT / "packages/op13-debug"
+    """eidolon-debug: USB gadget and the SSH key from eidolon_extra (fakes only)."""
+    PKG = ROOT / "packages/eidolon-debug"
 
     def setUp(self):
         self.t = Path(tempfile.mkdtemp())
@@ -503,12 +503,12 @@ class DebugAccessTests(unittest.TestCase):
         t = self.t
         (t / "cfg/usb_gadget").mkdir(parents=True)
         (t / "udc/a600000.usb").mkdir(parents=True)
-        env = dict(os.environ, OP13_CONFIGFS=str(t / "cfg"), OP13_UDC_DIR=str(t / "udc"), OP13_UDC_WAIT="0")
-        run = lambda a: subprocess.run(["sh", str(self.PKG / "op13-usb-gadget"), a], env=env,
+        env = dict(os.environ, EIDOLON_CONFIGFS=str(t / "cfg"), EIDOLON_UDC_DIR=str(t / "udc"), EIDOLON_UDC_WAIT="0")
+        run = lambda a: subprocess.run(["sh", str(self.PKG / "eidolon-usb-gadget"), a], env=env,
                                        capture_output=True, text=True)
         r = run("start")
         self.assertEqual(r.returncode, 0, r.stderr)
-        g = t / "cfg/usb_gadget/op13"
+        g = t / "cfg/usb_gadget/eidolon"
         self.assertEqual((g / "UDC").read_text().strip(), "a600000.usb")
         self.assertEqual((g / "idProduct").read_text().strip(), "0x0104")
         self.assertTrue((g / "configs/c.1/ncm.usb0").is_symlink())
@@ -520,9 +520,9 @@ class DebugAccessTests(unittest.TestCase):
     def test_gadget_without_controller_fails(self):
         (self.t / "cfg/usb_gadget").mkdir(parents=True)
         (self.t / "udc").mkdir()
-        env = dict(os.environ, OP13_CONFIGFS=str(self.t / "cfg"), OP13_UDC_DIR=str(self.t / "udc"),
-                   OP13_UDC_WAIT="0")
-        r = subprocess.run(["sh", str(self.PKG / "op13-usb-gadget"), "start"], env=env,
+        env = dict(os.environ, EIDOLON_CONFIGFS=str(self.t / "cfg"), EIDOLON_UDC_DIR=str(self.t / "udc"),
+                   EIDOLON_UDC_WAIT="0")
+        r = subprocess.run(["sh", str(self.PKG / "eidolon-usb-gadget"), "start"], env=env,
                            capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no USB device controller", r.stderr)
@@ -535,42 +535,42 @@ class DebugAccessTests(unittest.TestCase):
         d = t / "sys/class/block/sda7"
         d.mkdir(parents=True)
         (d / "uevent").write_text("DEVNAME=sda7\nPARTNAME=super\n")
-        self.fake("op13-lp", 'echo "lp $*" >> {log}\necho "0 8 linear $2 2048"')
+        self.fake("eidolon-lp", 'echo "lp $*" >> {log}\necho "0 8 linear $2 2048"')
         self.fake("dmsetup", 'echo "dmsetup $*" >> {log}\n[ "$1" = create ] && cat > /dev/null; exit 0')
         key = "mkdir -p \"$last/ssh\"; echo 'ssh-ed25519 AAAA test' > \"$last/ssh/authorized_keys\"" \
             if with_key else ":"
         self.fake("mount", 'echo "mount $*" >> {log}\nfor a; do last="$a"; done\n' + key.replace("{", "{{").replace("}", "}}"))
         self.fake("umount", 'echo "umount $*" >> {log}')
-        return dict(os.environ, OP13_LP=str(t / "op13-lp"), OP13_DMSETUP=str(t / "dmsetup"),
-                    OP13_MOUNT=str(t / "mount"), OP13_UMOUNT=str(t / "umount"), OP13_SYSFS=str(t / "sys"),
-                    OP13_PROC=str(t / "proc"), OP13_DEV="/dev", OP13_ROOT_HOME=str(t / "root"),
-                    OP13_DEBUG_MNT=str(t / "mnt"))
+        return dict(os.environ, EIDOLON_LP=str(t / "eidolon-lp"), EIDOLON_DMSETUP=str(t / "dmsetup"),
+                    EIDOLON_MOUNT=str(t / "mount"), EIDOLON_UMOUNT=str(t / "umount"), EIDOLON_SYSFS=str(t / "sys"),
+                    EIDOLON_PROC=str(t / "proc"), EIDOLON_DEV="/dev", EIDOLON_ROOT_HOME=str(t / "root"),
+                    EIDOLON_DEBUG_MNT=str(t / "mnt"))
 
     def test_debug_key_installed_read_only_and_released(self):
         env = self._key_env()
-        r = subprocess.run(["sh", str(self.PKG / "op13-debug-key")], env=env, capture_output=True, text=True)
+        r = subprocess.run(["sh", str(self.PKG / "eidolon-debug-key")], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         keys = self.t / "root/.ssh/authorized_keys"
         self.assertIn("ssh-ed25519", keys.read_text())
         self.assertEqual(keys.stat().st_mode & 0o777, 0o600)
         log = self.log.read_text()
-        self.assertIn("lp table /dev/sda7 0 op13_extra_a", log)
-        self.assertIn("dmsetup create --readonly op13-debug-extra", log)
+        self.assertIn("lp table /dev/sda7 0 eidolon_extra_a", log)
+        self.assertIn("dmsetup create --readonly eidolon-debug-extra", log)
         self.assertIn("mount -o ro,nodev,nosuid,noexec", log)
-        self.assertIn("dmsetup remove op13-debug-extra", log)
+        self.assertIn("dmsetup remove eidolon-debug-extra", log)
 
     def test_debug_key_keeps_existing_keys(self):
         env = self._key_env()
         (self.t / "root/.ssh").mkdir(parents=True)
         (self.t / "root/.ssh/authorized_keys").write_text("mine\n")
-        r = subprocess.run(["sh", str(self.PKG / "op13-debug-key")], env=env, capture_output=True, text=True)
+        r = subprocess.run(["sh", str(self.PKG / "eidolon-debug-key")], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.t / "root/.ssh/authorized_keys").read_text(), "mine\n")
         self.assertFalse(self.log.exists())
 
     def test_debug_key_absent_in_package(self):
         env = self._key_env(with_key=False)
-        r = subprocess.run(["sh", str(self.PKG / "op13-debug-key")], env=env, capture_output=True, text=True)
+        r = subprocess.run(["sh", str(self.PKG / "eidolon-debug-key")], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("carries no SSH key", r.stdout)
         self.assertFalse((self.t / "root/.ssh/authorized_keys").exists())
@@ -578,18 +578,18 @@ class DebugAccessTests(unittest.TestCase):
 
 class AndroidMiniTests(unittest.TestCase):
     """The small Android (init second stage with our init.rc), statically."""
-    PKG = ROOT / "packages/op13-android"
+    PKG = ROOT / "packages/eidolon-android"
 
     def test_script(self):
-        s = (self.PKG / "op13-android-mini").read_text()
-        subprocess.run(["sh", "-n", str(self.PKG / "op13-android-mini")], check=True)
-        self.assertTrue(os.access(self.PKG / "op13-android-mini", os.X_OK))
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        subprocess.run(["sh", "-n", str(self.PKG / "eidolon-android-mini")], check=True)
+        self.assertTrue(os.access(self.PKG / "eidolon-android-mini", os.X_OK))
         # Second stage only: first stage would mount the phone's partitions
         # and load an SELinux policy into the shared kernel.
         self.assertIn("/system/bin/init second_stage", s)
         self.assertNotIn("selinux_setup", s)
         self.assertIn("unshare -m -p -f", s)
-        self.assertIn('androidboot.init_rc = \\"/mnt/op13/init.rc\\"'.replace('\\"', '"'), s)
+        self.assertIn('androidboot.init_rc = \\"/mnt/eidolon/init.rc\\"'.replace('\\"', '"'), s)
         # init starts with no selinuxfs (its property checks would fail).
         self.assertIn('mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"', s)
         # Android 15+ init binds /bootstrap-apex over /apex; the read-only
@@ -610,18 +610,18 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertNotRegex(s, r"mkfs|\bdd\b|-o rw")
 
     def test_init_rc(self):
-        rc = (self.PKG / "init.op13.rc").read_text()
+        rc = (self.PKG / "init.eidolon.rc").read_text()
         for imp in ("servicemanager.rc", "android.system.suspend-service.rc", "audiohalservice_qti.rc", "audioserver.rc",
                     "vendor.qti.audio-adsprpc-service.rc"):
             self.assertIn(imp, rc)
         self.assertIn("setprop ro.cold_boot_done true", rc)
         self.assertIn("setprop sys.use_memfd true", rc)
-        self.assertIn("op13-binder-stub activity=android.app.IActivityManager sensor_privacy="
+        self.assertIn("eidolon-binder-stub activity=android.app.IActivityManager sensor_privacy="
                       "android.hardware.ISensorPrivacyManager", rc)
         self.assertIn("symlink /odm/lib/rfsa/adsp /data/vendor/audio_dsp/adsp", rc)
-        self.assertIn("service op13_audio_volume /data/local/tmp/op13-audio-volume", rc)
-        self.assertIn("start op13_audio_volume", rc)
-        av = self.PKG / "op13-audio-volume"
+        self.assertIn("service eidolon_audio_volume /data/local/tmp/eidolon-audio-volume", rc)
+        self.assertIn("start eidolon_audio_volume", rc)
+        av = self.PKG / "eidolon-audio-volume"
         subprocess.run(["sh", "-n", str(av)], check=True)
         self.assertTrue(os.access(av, os.X_OK))
         self.assertIn("service call media.audio_policy 19 i32 3 i32 0 i32 15", av.read_text())
@@ -637,9 +637,9 @@ class AndroidMiniTests(unittest.TestCase):
         # any service's.
         self.assertIn("enter_default_mount_ns", rc)
         self.assertNotIn("perform_apex_config", rc)
-        self.assertTrue(rc.index("import /mnt/op13/apex.rc") < rc.index("import /system/etc/init/logd.rc"))
+        self.assertTrue(rc.index("import /mnt/eidolon/apex.rc") < rc.index("import /system/etc/init/logd.rc"))
         for never in ("zygote", "ueventd", "class_start"):
             self.assertNotIn(never, rc)
         p = (self.PKG / "PKGBUILD").read_text()
-        self.assertIn('install -Dm644 init.op13.rc "$pkgdir/usr/lib/op13/android/init.op13.rc"', p)
-        self.assertIn('install -Dm755 op13-audio-volume "$pkgdir/usr/lib/op13/android/op13-audio-volume"', p)
+        self.assertIn('install -Dm644 init.eidolon.rc "$pkgdir/usr/lib/eidolon/android/init.eidolon.rc"', p)
+        self.assertIn('install -Dm755 eidolon-audio-volume "$pkgdir/usr/lib/eidolon/android/eidolon-audio-volume"', p)

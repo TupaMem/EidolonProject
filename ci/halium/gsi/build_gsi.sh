@@ -2,19 +2,19 @@
 # Build the Halium 16 GSI (halium_arm64) with this project's libhybris
 # patches (ci/halium/patches/libhybris-*.patch). Meant for a self-hosted
 # runner (setup_runner.sh): it needs a few hundred GB and hours on the first
-# run. The source tree stays in OP13_AOSP_TREE between runs, so later builds
+# run. The source tree stays in EIDOLON_AOSP_TREE between runs, so later builds
 # only sync and rebuild what changed. The image stays on this machine.
 #
-#   OP13_AOSP_TREE  where the Android tree lives (required)
-#   OP13_GSI_OUT    where the packaged GSI goes (default: OP13_AOSP_TREE/../op13-gsi)
+#   EIDOLON_AOSP_TREE  where the Android tree lives (required)
+#   EIDOLON_GSI_OUT    where the packaged GSI goes (default: EIDOLON_AOSP_TREE/../eidolon-gsi)
 #   JOBS            parallel jobs (default: nproc)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$HERE/pins.env"
-TREE="${OP13_AOSP_TREE:?set OP13_AOSP_TREE to the Android tree directory}"
-OUT="${OP13_GSI_OUT:-$(dirname "$TREE")/op13-gsi}"
+TREE="${EIDOLON_AOSP_TREE:?set EIDOLON_AOSP_TREE to the Android tree directory}"
+OUT="${EIDOLON_GSI_OUT:-$(dirname "$TREE")/eidolon-gsi}"
 JOBS="${JOBS:-$(nproc)}"
 die() { echo "[!] $*" >&2; exit 1; }
 log() { echo "[*] $*"; }
@@ -32,8 +32,8 @@ free=$(( $(df -Pk . | awk 'NR==2 {print $4}') / 1024 / 1024 ))
 [ "$free" -ge "$need" ] || die "$free GiB free in $TREE, need $need GiB"
 log "tree $TREE ($free GiB free), $JOBS jobs"
 
-export GIT_AUTHOR_NAME=op13-build GIT_AUTHOR_EMAIL=op13-build@localhost
-export GIT_COMMITTER_NAME=op13-build GIT_COMMITTER_EMAIL=op13-build@localhost
+export GIT_AUTHOR_NAME=eidolon-build GIT_AUTHOR_EMAIL=eidolon-build@localhost
+export GIT_COMMITTER_NAME=eidolon-build GIT_COMMITTER_EMAIL=eidolon-build@localhost
 
 if [ "$first" = 1 ]; then
     repo init -q -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --git-lfs
@@ -44,11 +44,11 @@ fi
 git -C .repo/manifests fetch -q origin "$MANIFEST_BRANCH"
 git -C .repo/manifests checkout -q "$MANIFEST_COMMIT"
 mkdir -p .repo/local_manifests
-cat > .repo/local_manifests/op13.xml <<XML
+cat > .repo/local_manifests/eidolon.xml <<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <manifest>
-  <remote name="op13-github" fetch="https://github.com" />
-  <project path="device/halium/halium_arm64" name="$DEVICE_REPO" remote="op13-github"
+  <remote name="eidolon-github" fetch="https://github.com" />
+  <project path="device/halium/halium_arm64" name="$DEVICE_REPO" remote="eidolon-github"
            revision="$DEVICE_COMMIT" upstream="$DEVICE_BRANCH" />
 </manifest>
 XML
@@ -83,7 +83,7 @@ done
 log "libhwc2_compat_layer.so has get_configs and set_active_config"
 
 stamp="$(date -u +%Y%m%d)"
-name="op13-halium-16.0-$stamp-halium_arm64"
+name="eidolon-halium-16.0-$stamp-halium_arm64"
 {
     echo "manifest=$MANIFEST_URL@$MANIFEST_COMMIT"
     echo "device=$DEVICE_REPO@$DEVICE_COMMIT"

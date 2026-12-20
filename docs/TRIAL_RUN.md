@@ -9,20 +9,20 @@
 (platform-tools), `gh` (GitHub CLI, вход в свой аккаунт), `picocom`,
 `ssh`, `python3`. Команды ниже запускаются из корня этого репозитория.
 
-## Общий скрипт: scripts/host/op13-test.sh
+## Общий скрипт: scripts/host/eidolon-test.sh
 
-Один скрипт на ПК для всех шагов ниже. Логи пишутся в `./op13-test-logs/`.
+Один скрипт на ПК для всех шагов ниже. Логи пишутся в `./eidolon-test-logs/`.
 
 ```bash
-S=scripts/host/op13-test.sh
-bash $S fetch 49447586029 ~/op13-live-8   # скачать артефакты сборки в новую папку и проверить суммы
+S=scripts/host/eidolon-test.sh
+bash $S fetch 49447586029 ~/eidolon-live-8   # скачать артефакты сборки в новую папку и проверить суммы
 bash $S state                             # что телефон сейчас на USB: fastboot, android, recovery-adb, live-usb
 bash $S watch                             # следить за USB и читать /dev/ttyACM* в лог, до Ctrl-C
 bash $S boot ОБРАЗ.img                    # fastboot boot (не flash) и 3 минуты наблюдения
-bash $S probes ~/op13-live-8              # пробные образы по очереди, затем обычный, всё в один лог
+bash $S probes ~/eidolon-live-8              # пробные образы по очереди, затем обычный, всё в один лог
 bash $S logs                              # собрать логи с телефона (collect_logs.sh)
 bash $S backup ~/op13-backup              # резервная копия разделов
-bash $S install ./op13-pkg ~/op13-backup/MANIFEST.txt --dry-run   # установщик, вывод сохраняется
+bash $S install ./eidolon-pkg ~/op13-backup/MANIFEST.txt --dry-run   # установщик, вывод сохраняется
 ```
 
 В логе видно время каждого перехода: когда телефон ушёл из fastboot, что
@@ -36,10 +36,10 @@ bash $S install ./op13-pkg ~/op13-backup/MANIFEST.txt --dry-run   # устано
 Контейнера Android и полной системы тут нет.
 
 ```bash
-gh run download 49092647734 -R TupaMem/oneplus13-headless-linux-sm8750 -n op13-live-lineage-6-1 -D live
+gh run download 49092647734 -R TupaMem/oneplus13-headless-linux-sm8750 -n eidolon-live-lineage-6-1 -D live
 cd live && sha256sum -c SHA256SUMS && cd ..
 adb reboot bootloader
-fastboot boot live/op13-live-lineage-shell.img      # boot, не flash
+fastboot boot live/eidolon-live-lineage-shell.img      # boot, не flash
 ```
 
 Артефакт хранится до 27 декабря; позже запустите workflow
@@ -48,7 +48,7 @@ fastboot boot live/op13-live-lineage-shell.img      # boot, не flash
 
 ```bash
 picocom /dev/ttyACM0                 # консоль на телефоне
-cat /run/op13-live.log /run/op13-modules.err; dmesg | tail -n 50
+cat /run/eidolon-live.log /run/eidolon-modules.err; dmesg | tail -n 50
 ```
 
 Логи: `bash scripts/host/collect_logs.sh ./logs` (если поднялась сеть и ssh),
@@ -68,9 +68,9 @@ cat /run/op13-live.log /run/op13-modules.err; dmesg | tail -n 50
 Ничего не пишется. Запускайте по очереди, после каждого ждите до 2 минут:
 
 ```bash
-fastboot boot live/op13-live-probe-stage1.img    # 1: первая стадия работает
-fastboot boot live/op13-live-probe-kexec.img     # 2: ядро LineageOS запустилось
-fastboot boot live/op13-live-probe-modules.img   # 3: модули загружены
+fastboot boot live/eidolon-live-probe-stage1.img    # 1: первая стадия работает
+fastboot boot live/eidolon-live-probe-kexec.img     # 2: ядро LineageOS запустилось
+fastboot boot live/eidolon-live-probe-modules.img   # 3: модули загружены
 ```
 
 - Первый должен перезагрузить телефон в обычный Android секунд через 10.
@@ -80,9 +80,9 @@ fastboot boot live/op13-live-probe-modules.img   # 3: модули загруж�
 - Если образ не перезагрузился за 2 минуты: Питание + Громкость вверх ~10 с.
   Дальше пробовать следующий нет смысла, проблема на этом шаге.
 
-Если USB-контроллер не появился, обычный образ `op13-live-lineage-shell.img`
+Если USB-контроллер не появился, обычный образ `eidolon-live-lineage-shell.img`
 сообщает о состоянии USB временем: перезагружает телефон через
-180 + 30 × код с после старта второй ступени. Скрипт `op13-test.sh boot` пишет, через сколько секунд вернулся
+180 + 30 × код с после старта второй ступени. Скрипт `eidolon-test.sh boot` пишет, через сколько секунд вернулся
 Android (`+N s usb: android`); по таблице в [LIVE_MODE.md](LIVE_MODE.md)
 это число переводится в код. Выключение не работает, пока подключён кабель:
 телефон сразу включается снова.
@@ -96,7 +96,7 @@ Android (`+N s usb: android`); по таблице в [LIVE_MODE.md](LIVE_MODE.m
 свои файлы обычным способом: `backup_partitions.sh` их **не** сохраняет.
 
 **Что пишется (только активный слот):** `system` (Halium GSI), `vendor`,
-`odm`, `vendor_dlkm`, `system_dlkm`, новые `op13_seed` и `op13_extra`,
+`odm`, `vendor_dlkm`, `system_dlkm`, новые `eidolon_seed` и `eidolon_extra`,
 `boot`, `init_boot`, `vendor_boot`, `dtbo`, `vbmeta` (verity выключена),
 удаляются `system_ext` и `product`, форматируется `userdata`. Никогда не
 пишутся прошивка модема и калибровки (`persist`, `modemst*`, `fsg` и др.),
@@ -119,13 +119,13 @@ bash scripts/host/backup_partitions.sh ~/op13-backup
 работает внутри него).
 
 ```bash
-REPO="$PWD"; mkdir -p ~/op13-work && cd ~/op13-work
+REPO="$PWD"; mkdir -p ~/eidolon-work && cd ~/eidolon-work
 [ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -t ed25519     # ключ для ssh по кабелю
 
 # LineageOS той же сборки, что закреплена в репозитории
 python3 "$REPO/scripts/lineage/fetch_lineage.py" ./lineage-zip --file lineage-24.0-20261208-nightly-dodge-signed.zip
 python3 "$REPO/scripts/lineage/lineage_extract.py" --os-images --system-apex com.android.tethering \
-    ./lineage-zip/lineage-24.0-20261208-nightly-dodge-signed.zip ./op13-lineage
+    ./lineage-zip/lineage-24.0-20261208-nightly-dodge-signed.zip ./eidolon-lineage
 
 # GSI LuneOS Halium 16 (контрольная сумма из ci/halium/pins.env)
 gh release download halium-luneos-20261116 -R webOS-ports/halium-images \
@@ -134,29 +134,29 @@ echo "65763124ec691ebb110f505a83f87d6f258b818c3b4087c4f392dfdebbcad9c2  gsi/hali
 tar -C gsi -xjf gsi/halium-luneos-16.0-20261116-1-halium_arm64.tar.bz2
 GSI="$(find gsi -name 'system*.img' | head -n 1)"
 
-# Ядро и op13_seed из CI (артефакты хранятся 14 дней)
-gh run download 49102984576 -R TupaMem/oneplus13-headless-linux-sm8750 -n op13-linux-kernel-3-1 -D kernel
+# Ядро и eidolon_seed из CI (артефакты хранятся 14 дней)
+gh run download 49102984576 -R TupaMem/oneplus13-headless-linux-sm8750 -n eidolon-linux-kernel-3-1 -D kernel
 gh run download <SEED_RUN_ID> -R TupaMem/oneplus13-headless-linux-sm8750 -D seed
-SEED_IMG="$(find seed -name op13-seed.erofs)"; SEED_SUM="$(find seed -name op13-seed.sha256)"
+SEED_IMG="$(find seed -name eidolon-seed.erofs)"; SEED_SUM="$(find seed -name eidolon-seed.sha256)"
 
 # boot, init_boot и vendor_boot собираются на ПК
-LINEAGE_DIR=./op13-lineage KERNEL_DIR=./kernel SEED_SHA256="$SEED_SUM" \
+LINEAGE_DIR=./eidolon-lineage KERNEL_DIR=./kernel SEED_SHA256="$SEED_SUM" \
     OUT=./boot WORKSPACE=./boot-work bash "$REPO/ci/boot/build_boot.sh"
 
-bash "$REPO/installer/make_package.sh" --lineage ./op13-lineage --gsi "$GSI" \
-    --seed "$SEED_IMG" --boot ./boot --out ./op13-pkg --ssh-key ~/.ssh/id_ed25519.pub
+bash "$REPO/installer/make_package.sh" --lineage ./eidolon-lineage --gsi "$GSI" \
+    --seed "$SEED_IMG" --boot ./boot --out ./eidolon-pkg --ssh-key ~/.ssh/id_ed25519.pub
 ```
 
 `<SEED_RUN_ID>` — последний успешный запуск `seed-image.yml` (в нём есть
-пакет `op13-debug`). Пакет содержит файлы vendor и GSI: держите его у
+пакет `eidolon-debug`). Пакет содержит файлы vendor и GSI: держите его у
 себя, не публикуйте.
 
 ### 2.3 Установка
 
 ```bash
 adb reboot recovery          # ADB включён в recovery
-bash "$REPO/installer/install.sh" ./op13-pkg --backup ~/op13-backup/MANIFEST.txt --dry-run 2>&1 | tee install-dry.log
-bash "$REPO/installer/install.sh" ./op13-pkg --backup ~/op13-backup/MANIFEST.txt 2>&1 | tee install.log
+bash "$REPO/installer/install.sh" ./eidolon-pkg --backup ~/op13-backup/MANIFEST.txt --dry-run 2>&1 | tee install-dry.log
+bash "$REPO/installer/install.sh" ./eidolon-pkg --backup ~/op13-backup/MANIFEST.txt 2>&1 | tee install.log
 ```
 
 `--dry-run` ничего не пишет (только перезагружает в fastbootd и читает
@@ -167,7 +167,7 @@ EvolutionX (adb и `adb reboot fastboot`), не проверено — если 
 
 ## Шаг 3. Первая загрузка и логи
 
-Первая загрузка распаковывает Arch из `op13_seed` в userdata, это
+Первая загрузка распаковывает Arch из `eidolon_seed` в userdata, это
 несколько минут. Экрана пока нет: смотрите по кабелю.
 
 ```bash
@@ -177,10 +177,10 @@ bash scripts/host/collect_logs.sh ./logs      # один архив со все�
 ```
 
 `collect_logs.sh` сам выбирает путь: ssh в установленную систему
-(`op13-collect-logs`: журнал этой и прошлой загрузки, dmesg, сбойные
+(`eidolon-collect-logs`: журнал этой и прошлой загрузки, dmesg, сбойные
 службы, модули, контейнер Android и его logcat, pstore), иначе adb в
 recovery (pstore прошлой загрузки и журнал Arch из
-`/data/op13/arch/var/log/journal`), иначе adb в Android. В конце он печатает
+`/data/eidolon/arch/var/log/journal`), иначе adb в Android. В конце он печатает
 путь к архиву `.tar.gz` — его и присылайте вместе с `install.log`.
 Журнал с ПК читается так: `journalctl -D logs/.../journal`.
 
@@ -197,8 +197,8 @@ pstore после принудительной перезагрузки.
    `adb sideload` в recovery или прошивку EvolutionX её способом. Либо
    верните разделы из `~/op13-backup` по `~/op13-backup/RESTORE.txt`.
 3. Уберите раздел проекта: в fastbootd (`fastboot reboot fastboot`)
-   `fastboot delete-logical-partition op13_seed_a` (или `_b`, по слоту),
-   так же `op13_extra_a`.
+   `fastboot delete-logical-partition eidolon_seed_a` (или `_b`, по слоту),
+   так же `eidolon_extra_a`.
 4. Сбросьте данные (Format data в recovery), иначе Android не запустится
    на отформатированном под Arch userdata.
 
@@ -206,7 +206,7 @@ pstore после принудительной перезагрузки.
 
 - Ни один шаг не выполнялся на телефоне.
 - Recovery EvolutionX вместо LineageOS для копии и установки.
-- Поднимется ли USB-сеть и ssh в установленной системе (`op13-debug`).
+- Поднимется ли USB-сеть и ssh в установленной системе (`eidolon-debug`).
 - Запуск контейнера Android (он ещё не включён по умолчанию:
-  `systemctl start op13-android` вручную по ssh).
+  `systemctl start eidolon-android` вручную по ssh).
 - Графика: композитор с `wlroots0.17-hwc` собран, но не запускался.
