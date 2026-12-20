@@ -397,8 +397,12 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn('*..*|/*|*[!A-Za-z0-9_/+-]*', tz)
         self.assertIn('ln -sfn "../usr/share/zoneinfo/$z" /etc/localtime', tz)
         with tempfile.TemporaryDirectory() as t:
-            r = subprocess.run(["bash", str(INSTALLER), "timezone", "../../etc/passwd"],
-                               capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+            # The function alone (EIDOLON_INSTALLER_LIB=1), so the check runs
+            # without root, as in CI.
+            r = subprocess.run(["bash", "-c", 'source "$1"; timezone "$2"', "-",
+                                str(INSTALLER), "../../etc/passwd"],
+                               capture_output=True, text=True,
+                               env={"PATH": os.environ["PATH"], "EIDOLON_INSTALLER_LIB": "1"})
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("a zone like", r.stderr)
 

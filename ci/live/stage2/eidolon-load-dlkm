@@ -16,7 +16,9 @@ mkdir -p "$RUN" "$KMOD/$kver"
 ln -sfn "$M" "$KMOD/$kver/eidolon"
 depmod -a "$kver" 2>>"$ERR" || { echo "eidolon-load-dlkm: depmod failed, see $ERR"; exit 1; }
 
-say() { echo "eidolon-load-dlkm: $*"; echo "eidolon-load-dlkm: $*" > /dev/kmsg 2>/dev/null; }
+# The kernel log copy is best effort: a failed open of /dev/kmsg (not root,
+# as in the host tests) must not become the script's exit status.
+say() { echo "eidolon-load-dlkm: $*"; { echo "eidolon-load-dlkm: $*" > /dev/kmsg; } 2>/dev/null || :; }
 blocked() {
     case "$1" in *ufs*|*rpmb*|*sdhci*|*mmc*) return 0 ;; esac
     [ -r "$BLOCK" ] && grep -qx "$1" "$BLOCK"
