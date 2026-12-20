@@ -386,6 +386,10 @@ class MicroSystemTests(unittest.TestCase):
             r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
             self.assertIn("mirror: de3.mirror.archlinuxarm.org sg.mirror.archlinuxarm.org "
                           "de.mirror.archlinuxarm.org", r.stdout)
+            # Speeds and time of the pick are in the log too.
+            self.assertIn("mirror 128 KiB probe (KiB/s): de3.mirror.archlinuxarm.org=88", r.stdout)
+            self.assertIn("mirror 4 MiB probe (KiB/s): de3.mirror.archlinuxarm.org=88", r.stdout)
+            self.assertIn("mirror selection:", r.stdout)
             text = ml.read_text()
             servers = [l for l in text.splitlines() if l.startswith("Server = ")]
             self.assertEqual(servers, [
@@ -426,10 +430,12 @@ class MicroSystemTests(unittest.TestCase):
         # sat at 87 KB/s for whole packages. pacman only gives up below
         # 1 B/s, so curl fails over after 10 s below 128 KiB/s.
         s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
-        cmd = ("/usr/bin/curl -L -C - -f --connect-timeout 10 "
-               "--speed-limit 131072 --speed-time 10 -o %o %u")
+        cmd = ("/usr/bin/curl -sS -L -C - -f --connect-timeout 10 "
+               "--speed-limit 131072 --speed-time 10 -o %o %u "
+               "-w 'op13-xfer: %{url_effective} %{size_download}B %{time_total}s %{speed_download}B/s\\\\n'")
         self.assertIn(f'xcmd="{cmd}"', s)
         self.assertIn('XferCommand = $xcmd', s)
+        self.assertIn("xcmd_sed=", s)
         self.assertLess(s.index("XferCommand"), s.index("# 2. Mirrors."))
         sec = s[s.index("# 4. Pacman settings."):s.index('[ "$OFFLINE" = 0 ]')]
         with tempfile.TemporaryDirectory() as t:
@@ -452,6 +458,10 @@ class MicroSystemTests(unittest.TestCase):
             lines = conf.read_text().splitlines()
             self.assertEqual(sum(l.startswith("XferCommand = ") for l in lines), 1)
             self.assertIn("--speed-limit 131072 --speed-time 10", conf.read_text())
+            # The quoted -w format reaches curl with a literal \n, and the
+            # same file is left alone on the next run.
+            self.assertIn(f"XferCommand = {cmd.replace('\\\\n', '\\n')}", lines)
+            self.assertIn("op13-xfer:", conf.read_text())
             # 2026-12-19: curl ran as alpm via DownloadUser and could not
             # write /var/lib/pacman/sync or the cache; every sync failed.
             self.assertFalse(any(l.startswith("DownloadUser") for l in lines))

@@ -260,6 +260,27 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn("'Нет в репозиториях' 'Not in the repositories'):$missing", s)
         self.assertIn('pkgs="${pkgs:+$pkgs }${own[*]}"', s)
 
+    def test_install_logs_speed_and_stage_time(self) -> None:
+        s = INSTALLER.read_text()
+        for want in ('logv() { printf', 'logv "install: start',
+                     'logv "stage local-repo:', 'logv "stage pacman-init:',
+                     'logv "stage pacman:', 'logv "stage setup:',
+                     'logv "progress:', ' B/s now, ',
+                     'logv "install: done in'):
+            self.assertIn(want, s)
+        fb = (ROOT / "scripts/arch/op13-firstboot.sh").read_text()
+        self.assertIn('say "stage op13-pacman-init:', fb)
+        self.assertIn('say "stage pacman -Syu:', fb)
+        self.assertIn('say "stage online:', fb)
+        pi = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
+        self.assertIn("mirror 128 KiB probe (KiB/s):", pi)
+        self.assertIn("op13-xfer:", pi)
+        with tempfile.TemporaryDirectory() as t:
+            r = lib(f'LOG="{t}/log"; logv "stage test: 1s"')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertRegex((Path(t) / "log").read_text(),
+                             r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ stage test: 1s\n$")
+
     def test_user_refuses_bad_names_and_short_passwords(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             # Nothing may run if a check fails: these fakes record any call.

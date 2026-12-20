@@ -53,18 +53,23 @@ have_route() { ip -4 route show default 2>/dev/null | grep -q .; }
 
 online() {
     if [ -e "$DONE" ] && [ -z "${OP13_EXTRA_PKGS:-}" ]; then say "already done ($(cat "$DONE"))"; return 0; fi
+    t_online="$(date +%s)"
     if [ "${OP13_SKIP_INIT:-0}" != 1 ]; then
         say "online part: op13-pacman-init"
+        t_stage="$(date +%s)"
         if ! op13-pacman-init 2>&1 | tee -a "$LOG"; then
             say "op13-pacman-init failed; see $LOG"
+            say "stage op13-pacman-init: $(( $(date +%s) - t_stage ))s"
             return 1
         fi
+        say "stage op13-pacman-init: $(( $(date +%s) - t_stage ))s"
     fi
     pkgs="$(grep -v '^#' "$PKGS" 2>/dev/null | tr -s ' \n' ' ')"
     extra="${OP13_EXTRA_PKGS:-}"
     case "$extra" in *[!a-z0-9@._+\ -]*) say "bad package names in OP13_EXTRA_PKGS"; return 1 ;; esac
     pkgs="$pkgs $extra"
     say "pacman -Syu ${pkgs:+with $pkgs}"
+    t_stage="$(date +%s)"
     attempt=1
     while :; do
         # shellcheck disable=SC2086
@@ -73,14 +78,17 @@ online() {
         fi
         if [ "$attempt" -ge "$PACMAN_TRIES" ]; then
             say "pacman -Syu failed after $attempt try(s); see $LOG"
+            say "stage pacman -Syu: $(( $(date +%s) - t_stage ))s"
             return 1
         fi
         say "pacman -Syu failed (try $attempt of $PACMAN_TRIES); trying again"
         attempt=$((attempt + 1))
         sleep 5
     done
+    say "stage pacman -Syu: $(( $(date +%s) - t_stage ))s"
     # The live root lives in RAM: the downloaded packages only take room.
     [ -e /etc/op13-live ] && rm -f /var/cache/pacman/pkg/*.pkg.tar.*
+    say "stage online: $(( $(date +%s) - t_online ))s"
     start_nm
     date -u +%FT%TZ > "$DONE"
     say "done: system up to date, pacman ready"

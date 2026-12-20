@@ -87,6 +87,7 @@ clock_floor() {
     fi
 }
 clock_floor
+t_start="$(date +%s)"
 
 # 3. Keyring. A marker says it was populated: a run that failed half way
 # (2026-12-18: the clock in 1970, no /dev/fd) leaves a keyring with only the
@@ -94,6 +95,7 @@ clock_floor
 KR=/etc/pacman.d/gnupg
 if [ ! -e "$KR/.op13-populated" ]; then
     say "pacman keyring (takes a few seconds)"
+    t_stage="$(date +%s)"
     [ -d /dev/fd ] || ln -s /proc/self/fd /dev/fd 2>/dev/null || true
     if [ -s "$KR/pubring.gpg" ] || [ -s "$KR/pubring.kbx" ]; then
         if [ -e "$KR/.op13-failed" ]; then  # half made: start again
@@ -109,6 +111,7 @@ if [ ! -e "$KR/.op13-populated" ]; then
         : > "$KR/.op13-failed"
         die "pacman-key --populate failed (clock now $(date -u +%FT%TZ))"
     fi
+    say "keyring: $(( $(date +%s) - t_stage ))s"
 fi
 
 # 4. Pacman settings.
@@ -120,14 +123,16 @@ if pacman --help 2>&1 | grep -q -- --disable-sandbox &&
 fi
 # pacman itself only drops a mirror below 1 B/s; a mirror at 12-90 KB/s keeps
 # every later package stuck on it. curl gives up after 10 s below 128 KiB/s so
-# pacman moves on to the next Server in the mirrorlist.
+# pacman moves on to the next Server in the mirrorlist. Each file also leaves
+# one line in the log with its mirror, bytes, time and speed ("op13-xfer:").
 if command -v curl >/dev/null; then
-    xcmd="/usr/bin/curl -L -C - -f --connect-timeout 10 --speed-limit 131072 --speed-time 10 -o %o %u"
+    xcmd="/usr/bin/curl -sS -L -C - -f --connect-timeout 10 --speed-limit 131072 --speed-time 10 -o %o %u -w 'op13-xfer: %{url_effective} %{size_download}B %{time_total}s %{speed_download}B/s\\n'"
+    xcmd_sed="${xcmd//\\/\\\\}"
     if ! grep -q '^XferCommand' /etc/pacman.conf; then
-        sed -i "/^\[options\]/a XferCommand = $xcmd" /etc/pacman.conf
+        sed -i "/^\[options\]/a XferCommand = $xcmd_sed" /etc/pacman.conf
         say "pacman: slow mirrors dropped (curl below 128 KiB/s for 10 s)"
     elif ! grep -qxF "XferCommand = $xcmd" /etc/pacman.conf; then
-        sed -i "s|^XferCommand = .*|XferCommand = $xcmd|" /etc/pacman.conf
+        sed -i "s|^XferCommand = .*|XferCommand = $xcmd_sed|" /etc/pacman.conf
         say "pacman: slow-mirror limit updated (curl below 128 KiB/s for 10 s)"
     fi
     # pacman 7.1 runs a custom XferCommand as DownloadUser (alpm in the Arch
@@ -163,14 +168,16 @@ cands="${OP13_MIRRORS:-tw de3 de sg au}"
 file_hosts="$(sed -n 's|^[# ]*Server *= *https\?://\([a-z0-9.-]*\.mirror\.archlinuxarm\.org\)/.*|\1|p' "$ML" 2>/dev/null | sort -u)"
 hosts="$( { for c in $cands; do echo "$c.$GEO"; done
             printf '%s\n' $file_hosts; } | awk 'NF && !seen[$0]++' )"
+t_mirror="$(date +%s)"
 probe_dir="$(mktemp -d)"
 for h in $hosts; do
     case "$h" in *[!a-z0-9.-]*|"$GEO") continue ;; esac
     ( if speed="$(probe_mirror "$h")"; then printf '%s %s\n' "$speed" "$h" > "$probe_dir/$h"; fi ) &
 done
 wait
-short="$( { cat "$probe_dir"/* 2>/dev/null || true; } | sort -nr -k1,1 |
-    awk '!seen[$2]++ { print $2 }' | head -n 4 )"
+probed="$( { cat "$probe_dir"/* 2>/dev/null || true; } | sort -nr -k1,1 )"
+[ -z "$probed" ] || say "mirror 128 KiB probe (KiB/s): $(printf '%s\n' "$probed" | awk '{ printf "%s=%.0f ", $2, $1/1024 }')"
+short="$(printf '%s\n' "$probed" | awk '!seen[$2]++ { print $2 }' | head -n 4)"
 rm -rf -- "$probe_dir"
 deep_dir="$(mktemp -d)"
 for h in $short; do
@@ -178,8 +185,9 @@ for h in $short; do
         printf '%s %s\n' "$speed" "$h" > "$deep_dir/$h"
     fi
 done
-ranked="$( { cat "$deep_dir"/* 2>/dev/null || true; } | sort -nr -k1,1 |
-    awk '!seen[$2]++ { print $2 }' | head -n 3 | tr '\n' ' ' )"
+deep="$( { cat "$deep_dir"/* 2>/dev/null || true; } | sort -nr -k1,1 )"
+[ -z "$deep" ] || say "mirror 4 MiB probe (KiB/s): $(printf '%s\n' "$deep" | awk '{ printf "%s=%.0f ", $2, $1/1024 }')"
+ranked="$(printf '%s\n' "$deep" | awk '!seen[$2]++ { print $2 }' | head -n 3 | tr '\n' ' ')"
 if [ -z "$ranked" ]; then
     ranked="$(printf '%s\n' $short | head -n 3 | tr '\n' ' ')"
 fi
@@ -213,6 +221,7 @@ if [ -n "$ranked" ]; then
     } > "$tmp"
     install -m 0644 "$tmp" "$ML"; rm -f -- "$tmp"
     say "mirror: $ranked"
+    say "mirror selection: $(( $(date +%s) - t_mirror ))s"
 elif resolves "$GEO"; then
     say "mirror: $GEO (no regional mirror answered)"
 else
@@ -235,7 +244,10 @@ net_time
 
 # 5. Package lists and a current keyring.
 say "pacman -Syy"
+t_stage="$(date +%s)"
 pacman_retry pacman -Syy --noconfirm >/dev/null || die "pacman -Syy failed"
 pacman_retry pacman -S --needed --noconfirm archlinuxarm-keyring >/dev/null ||
     die "archlinuxarm-keyring install failed"
+say "package lists and keyring: $(( $(date +%s) - t_stage ))s"
 say "pacman is ready (try: pacman -S evtest)"
+say "op13-pacman-init: total $(( $(date +%s) - t_start ))s"

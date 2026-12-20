@@ -79,7 +79,10 @@ CACHE=/var/cache/pacman/pkg
 die() {
     echo "op13-installer: $*" >&2
     # In the background install the screen reads the state file, not stderr.
-    [ "${IN_BG:-0}" = 1 ] && put error 0 "$*"
+    if [ "${IN_BG:-0}" = 1 ]; then
+        logv "error: $*"
+        put error 0 "$*"
+    fi
     exit 1
 }
 # L RUSSIAN ENGLISH: a text for the screen in its language.
@@ -264,12 +267,19 @@ local_repo() {
 # What the chosen sets still set up (SET_SETUP); a failure is logged and
 # reported, the install itself stays.
 set_setup() {
-    local id e cmd rc=0
+    local id e cmd rc=0 t_stage
     for id in "$@"; do
         for e in $SET_SETUP; do
             [ "${e%%:*}" = "$id" ] || continue
             cmd="${e#*:}"
-            "$cmd" setup "$id" >> "$LOG" 2>&1 || { echo "setup of $id failed" >> "$LOG"; rc=1; }
+            t_stage="$(date +%s)"
+            if "$cmd" setup "$id" >> "$LOG" 2>&1; then
+                logv "setup $id: $(( $(date +%s) - t_stage ))s"
+            else
+                echo "setup of $id failed" >> "$LOG"
+                logv "setup $id failed: $(( $(date +%s) - t_stage ))s"
+                rc=1
+            fi
         done
     done
     return "$rc"
@@ -280,6 +290,8 @@ packages_of() {
 }
 
 put() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" > "$ST.new" && mv -f "$ST.new" "$ST"; }
+# A line in the install log with UTC time: stages, elapsed, download speed.
+logv() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 
 # The packages of the chosen sets, or an error for a set that does not exist.
 packages_for() {
@@ -371,35 +383,55 @@ search() {
 
 install_bg() {
     local pkgs total base dl now n done_n line ids=() own=() p missing=""
+    local t_start t_stage now_t rate log_t log_dl dl_now elapsed avg
     IN_BG=1
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do ids+=("$1"); shift; done
     [ "${1:-}" = -- ] && shift
     own=("$@")
     pkgs="$(packages_for "${ids[@]}")" || exit 1
     : > "$LOG"
+    t_start="$(date +%s)"
+    # Every stage and its elapsed time go to the log; the screen reads only
+    # the state file.
+    logv "install: start sets=${ids[*]:-none} extra=${#own[@]}"
     # Your own account comes first (op13-installer user NAME): the desktop
     # runs as it, and root logs in with the PC's key only.
     if [ ! -s /etc/op13/user ] && [ "${OP13_NO_USER:-0}" != 1 ]; then
+        logv "error: no user account"
         put error 0 "$(L 'Сначала создайте пользователя' 'Create your user first')"; return 1
     fi
+    t_stage="$(date +%s)"
     if ! local_repo >> "$LOG" 2>&1; then
-        put error 0 "$(L 'Локальный репозиторий' 'Local repository'): $(tail -n 1 "$LOG")"; return 1
+        line="$(tail -n 1 "$LOG")"
+        logv "error: local repository: $line"
+        put error 0 "$(L 'Локальный репозиторий' 'Local repository'): $line"; return 1
     fi
+    logv "stage local-repo: $(( $(date +%s) - t_stage ))s"
+    t_stage="$(date +%s)"
     put running 1 "$(L 'Ключи pacman и зеркало' 'pacman keys and mirror')"
     if ! op13-pacman-init >> "$LOG" 2>&1; then
-        put error 0 "$(L 'Ключи или зеркало' 'Keys or mirror'): $(tail -n 1 "$LOG")"; return 1
+        line="$(tail -n 1 "$LOG")"
+        logv "error: pacman keys or mirror: $line"
+        put error 0 "$(L 'Ключи или зеркало' 'Keys or mirror'): $line"; return 1
     fi
+    logv "stage pacman-init: $(( $(date +%s) - t_stage ))s"
     if [ "${#own[@]}" -gt 0 ]; then
+        t_stage="$(date +%s)"
         put running 2 "$(L 'Проверяю дополнительные пакеты' 'Checking extra packages')"
         for p in "${own[@]}"; do
             case "$(check_one "$p" | cut -f2)" in missing) missing="$missing $p" ;; esac
         done
-        [ -z "$missing" ] || { put error 0 "$(L 'Нет в репозиториях' 'Not in the repositories'):$missing"; return 1; }
+        [ -z "$missing" ] || {
+            logv "error: not in repositories:$missing"
+            put error 0 "$(L 'Нет в репозиториях' 'Not in the repositories'):$missing"; return 1
+        }
         pkgs="${pkgs:+$pkgs }${own[*]}"
+        logv "stage extra-packages: $(( $(date +%s) - t_stage ))s"
     fi
     # Your own account (op13-installer user) uses sudo.
     [ -s /etc/op13/user ] && pkgs="${pkgs:+$pkgs }sudo"
     put running 3 "$(L 'Считаю, что скачать' 'Working out what to download')"
+    t_stage="$(date +%s)"
     extra="$(grep -v '^#' /usr/lib/op13/firstboot.pkgs 2>/dev/null | tr -s ' \n' ' ')"
     # shellcheck disable=SC2086
     total="$(pacman -Sup --needed --noconfirm --print-format '%s' $extra $pkgs 2>>"$LOG" | awk '{ s += $1 } END { print s + 0 }')"
@@ -407,31 +439,49 @@ install_bg() {
     n="$(pacman -Sup --needed --noconfirm --print-format '%n' $extra $pkgs 2>>"$LOG" | grep -c . || true)"
     [ "${n:-0}" -gt 0 ] || n=1
     [ "${total:-0}" -gt 0 ] || total=1
+    logv "packages: $n, download $((total / 1048576)) MiB, size check $(( $(date +%s) - t_stage ))s"
     put running 5 "$(L "Пакетов: $n, $((total / 1048576)) МиБ" "Packages: $n, $((total / 1048576)) MiB")"
     base="$(du -sb "$CACHE" 2>/dev/null | cut -f1)"
+    t_stage="$(date +%s)"
     # shellcheck disable=SC2086
     OP13_SKIP_INIT=1 OP13_EXTRA_PKGS="$pkgs" op13-firstboot --now >> "$LOG" 2>&1 &
     fb=$!
+    log_t="$(date +%s)"; log_dl=0; dl=0; done_n=0
     while kill -0 "$fb" 2>/dev/null; do
         sleep 1
+        now="$(du -sb "$CACHE" 2>/dev/null | cut -f1)"
+        dl_now=$(( ${now:-0} - ${base:-0} )); [ "$dl_now" -ge 0 ] || dl_now=0
+        [ "$dl_now" -le "$total" ] || dl_now=$total
+        dl="$dl_now"
         # Without a terminal pacman prints one line per package it installs.
         done_n="$(grep -cE '^(\( *[0-9]+/[0-9]+\) )?(installing|upgrading|reinstalling|downgrading) ' "$LOG" || true)"
         if [ "${done_n:-0}" -gt 0 ]; then
             [ "$done_n" -le "$n" ] || n=$done_n
             put running $((80 + done_n * 19 / n)) "$(L "Устанавливаю $done_n из $n" "Installing $done_n of $n")"
         else
-            now="$(du -sb "$CACHE" 2>/dev/null | cut -f1)"
-            dl=$(( ${now:-0} - ${base:-0} )); [ "$dl" -ge 0 ] || dl=0
-            [ "$dl" -le "$total" ] || dl=$total
             put running $((5 + dl * 75 / total)) "$(L "Скачано $((dl / 1048576)) из $((total / 1048576)) МиБ" "Downloaded $((dl / 1048576)) of $((total / 1048576)) MiB")"
         fi
+        now_t="$(date +%s)"
+        if [ $((now_t - log_t)) -ge 10 ]; then
+            elapsed=$((now_t - t_stage)); [ "$elapsed" -gt 0 ] || elapsed=1
+            rate=$(( (dl - log_dl) / (now_t - log_t) ))
+            [ "$rate" -ge 0 ] || rate=0
+            avg=$((dl / elapsed))
+            logv "progress: $((dl / 1048576))/$((total / 1048576)) MiB, installed ${done_n:-0}/$n, ${rate} B/s now, ${avg} B/s avg, elapsed ${elapsed}s"
+            log_t="$now_t"; log_dl="$dl"
+        fi
     done
+    logv "stage pacman: $(( $(date +%s) - t_stage ))s"
     if wait "$fb"; then
+        t_stage="$(date +%s)"
         put running 99 "$(L 'Настраиваю выбранные наборы' 'Setting up the chosen sets')"
         if ! set_setup "${ids[@]}"; then
+            logv "error: post-install setup failed"
             put error 0 "$(L 'Настройка после установки не удалась, смотрите op13-installer log' 'Post-install setup failed; see op13-installer log')"
             return 1
         fi
+        logv "stage setup: $(( $(date +%s) - t_stage ))s"
+        logv "install: done in $(( $(date +%s) - t_start ))s"
         if [ -e "$LIVE/handover.ready" ] && [ "${OP13_NO_HANDOVER:-0}" != 1 ]; then
             put done 100 "$(L 'Запускаю systemd, SSH вернётся через минуту' 'Starting systemd, SSH is back in a minute')"
             sleep 3
@@ -443,6 +493,8 @@ install_bg() {
         put done 100 "$(L 'Система работает в памяти, SSH запущен' 'The system runs in memory, SSH is on')"
     else
         line="$(grep -E 'error|failed|ошибка' "$LOG" | tail -n 1)"
+        logv "error: pacman stage failed: ${line:-see log}"
+        logv "install: failed in $(( $(date +%s) - t_start ))s"
         put error 0 "${line:-pacman stopped; log: op13-installer log}"
         return 1
     fi
