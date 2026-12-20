@@ -150,9 +150,9 @@ class InstallerTests(unittest.TestCase):
             s + "delete-logical-partition product_a",
             s + "delete-logical-partition system_ext_a",
             *[s + f"flash {n}_a {self.pkg}/images/{n}.img" for n in ("system", "vendor", "odm", "vendor_dlkm", "system_dlkm")],
-            s + "create-logical-partition op13_seed_a 900",
+            s + f"create-logical-partition op13_seed_a {len('op13_seed') * 100}",
             s + f"flash op13_seed_a {self.pkg}/images/op13_seed.img",
-            s + "create-logical-partition op13_extra_a 1000",
+            s + f"create-logical-partition op13_extra_a {len('op13_extra') * 100}",
             s + f"flash op13_extra_a {self.pkg}/images/op13_extra.img",
             *[s + f"flash {n}_a {self.pkg}/images/{n}.img" for n in ("boot", "init_boot", "vendor_boot", "dtbo")],
             s + f"--disable-verity --disable-verification flash vbmeta_a {self.pkg}/images/vbmeta.img",
@@ -169,8 +169,8 @@ class InstallerTests(unittest.TestCase):
         r, writes = self.run_install()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn("fastboot -s ABC123 delete-logical-partition my_product_b", writes)
-        self.assertIn("fastboot -s ABC123 resize-logical-partition op13_seed_b 900", writes)
-        self.assertIn("fastboot -s ABC123 resize-logical-partition op13_extra_b 1000", writes)
+        self.assertIn(f"fastboot -s ABC123 resize-logical-partition op13_seed_b {len('op13_seed') * 100}", writes)
+        self.assertIn(f"fastboot -s ABC123 resize-logical-partition op13_extra_b {len('op13_extra') * 100}", writes)
         self.assertFalse([w for w in writes if "_a " in w + " "])
 
     def test_dry_run_writes_nothing(self):

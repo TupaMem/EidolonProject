@@ -17,6 +17,7 @@ The device keeps its own name: "OnePlus 13", "dodge", "oneplus", "oplus" and
 "sm8750" are facts about the phone and are not touched.
 """
 import argparse
+import hashlib
 import os
 import re
 import subprocess
@@ -59,6 +60,37 @@ def rename(s):
 def git(*args, root):
     return subprocess.run(["git", "-C", root, *args], check=True,
                           capture_output=True, text=True).stdout
+
+
+def fix_pkgbuild_sums(root, check):
+    """Renaming changes local source files, so their sha256sums change too."""
+    out = []
+    for pk in sorted(os.listdir(os.path.join(root, "packages"))):
+        pb = os.path.join(root, "packages", pk, "PKGBUILD")
+        if not os.path.isfile(pb):
+            continue
+        r = subprocess.run(
+            ["bash", "-c", 'source ./PKGBUILD >/dev/null 2>&1; '
+             'for i in "${!source[@]}"; do printf "%s\\t%s\\n" "${source[$i]}" "${sha256sums[$i]:-}"; done'],
+            cwd=os.path.dirname(pb), capture_output=True, text=True, check=True)
+        text = new = open(pb, encoding="utf-8").read()
+        for line in r.stdout.splitlines():
+            src, _, old = line.partition("\t")
+            name = src.split("::", 1)[0] if "::" in src else src
+            if "://" in src or old in ("", "SKIP"):
+                continue
+            f = os.path.join(os.path.dirname(pb), name)
+            if not os.path.isfile(f):
+                continue
+            h = hashlib.sha256(open(f, "rb").read()).hexdigest()
+            if h != old:
+                new = new.replace(old, h)
+        if new != text:
+            out.append("sums packages/%s/PKGBUILD" % pk)
+            if not check:
+                with open(pb, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(new)
+    return out
 
 
 def main():
@@ -112,6 +144,7 @@ def main():
             if d != root and not os.listdir(d):
                 os.rmdir(d)
 
+    changed += fix_pkgbuild_sums(root, a.check)
     for c in changed:
         print(c)
     if a.check:
