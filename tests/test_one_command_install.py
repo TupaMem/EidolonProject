@@ -194,6 +194,8 @@ class PhoneBuildTests(unittest.TestCase):
         i = a.index("booting the one without it")
         self.assertLess(a.index("fresh_bootloader", i), a.index('fastboot boot "$IMG"', i))
         self.assertIn("fastboot reboot bootloader", a[a.index("fresh_bootloader() {"):])
+        # A first boot refused by a bootloader left from an earlier try.
+        self.assertIn('if ! fastboot boot "$IMG"; then\n        fresh_bootloader', a)
 
     def test_built_packages_come_back_to_the_pc(self) -> None:
         a = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()

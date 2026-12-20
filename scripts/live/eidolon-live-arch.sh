@@ -560,7 +560,12 @@ if [ "$SKIP_BOOT" = 0 ]; then
         fi
     fi
     say "fastboot boot $IMG (booted from RAM, never flashed)"
-    fastboot boot "$IMG"
+    # A bootloader left over from an earlier try that did not start can
+    # refuse with "Load Error"; one restart of it, then once more.
+    if ! fastboot boot "$IMG"; then
+        fresh_bootloader
+        fastboot boot "$IMG" || die "fastboot boot failed twice; hold Power + Volume down for the bootloader and run again"
+    fi
     # The bootloader can take the image and still stay in fastboot (it did
     # with the root inside, 2026-12-18). Then the root goes over USB instead,
     # or the run stops here rather than wait for a phone that never booted.
