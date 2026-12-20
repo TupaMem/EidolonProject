@@ -288,6 +288,27 @@ class PhoneBuildTests(unittest.TestCase):
         self.assertIn("pull_pkgs()", a)
         self.assertIn("/usr/lib/eidolon/pkgs", a)
 
+    def test_a_ci_build_brings_its_repository_deps(self) -> None:
+        # pacman -U (the installer) fetches nothing: lxc and our own dep must be installed here.
+        r = self.lib(r"""
+pacman() { if [ "$1" = -T ]; then echo lxc; echo eidolon-lp; return 0; fi; echo "pacman $*" >&2; }
+pacman_retry() { "$@"; }
+pkg_field() { echo "lxc eidolon-lp"; }
+buildable() { case "$1" in eidolon-*) ;; *) return 1 ;; esac; }
+our_deps() { :; }
+built_file() { case "$1" in eidolon-lp) echo /x/eidolon-lp.pkg ;; *) return 1 ;; esac; }
+fetch_prebuilt() { echo /x/eidolon-android.pkg; }
+say() { :; }
+FORCE=0
+build_one eidolon-android
+""", {})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # The installs go to stderr (the build path sends pacman's stdout to /dev/null).
+        self.assertEqual(r.stderr.splitlines(), [
+            "pacman -U --needed --noconfirm --asdeps /x/eidolon-lp.pkg",
+            "pacman -S --needed --noconfirm --asdeps lxc"])
+        self.assertEqual(r.stdout.strip(), "/x/eidolon-android.pkg")
+
 
 def installer(code: str, env: dict) -> subprocess.CompletedProcess:
     e = dict(env, EIDOLON_INSTALLER_LIB="1", EIDOLON_INSTALL_PROFILES=str(PROFILES))

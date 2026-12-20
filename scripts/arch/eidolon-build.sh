@@ -188,6 +188,17 @@ build_one() {
     buildable "$name" || die "no sources for $name in $SRC"
     local d
     for d in $(our_deps "$name"); do build_one "$d"; done
+    # The deps for every path below: pacman -U (the installer) installs the CI
+    # build and the file built earlier, and fetches nothing.
+    local rdeps="" odeps=""
+    # shellcheck disable=SC2046
+    for d in $(pacman -T $(pkg_field "$name" depends) 2>/dev/null || true); do
+        if buildable "${d%%[<>=]*}"; then odeps="$odeps $(built_file "${d%%[<>=]*}")"; else rdeps="$rdeps $d"; fi
+    done
+    # shellcheck disable=SC2086
+    [ -z "$odeps" ] || pacman_retry pacman -U --needed --noconfirm --asdeps $odeps >/dev/null
+    # shellcheck disable=SC2086
+    [ -z "$rdeps" ] || pacman_retry pacman -S --needed --noconfirm --asdeps $rdeps >/dev/null
     if [ "$FORCE" = 0 ] && pkg="$(built_file "$name")"; then
         say "$name $(pkg_version "$name") is built already"
         printf '%s\n' "$pkg"
