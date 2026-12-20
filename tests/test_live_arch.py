@@ -346,12 +346,14 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn("    write_release /newroot/etc/eidolon-release\n    clock_floor\n    guard_block_devices", init)
 
     def test_standard_dev_nodes_are_world_writable(self) -> None:
-        # mdev creates /dev/null and friends 0660 root:root; a non-root SSH
-        # shell could not even redirect to /dev/null (ssh kitten failed).
+        # mdev sets /dev/null and friends 0660 on every scan, mdev -d's too, so the
+        # rule must be in mdev.conf before the first scan (2026-12-20: makepkg as a
+        # non-root user got "/dev/null: Permission denied" after a chmod that mdev undid).
         init = (ROOT / "ci/live/stage2/init").read_text()
-        want = "chmod 0666 /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/tty /dev/ptmx"
+        want = r"printf '%s\n' '^(null|zero|full|random|urandom|tty|ptmx)$ 0:0 666' > /etc/mdev.conf"
         self.assertIn(want, init)
-        self.assertLess(init.index("mdev -s"), init.index(want))
+        self.assertLess(init.index(want), init.index("mdev -s"))
+        self.assertLess(init.index("mdev -s"), init.index("mdev -d"))
 
     def test_mirror_pick_ranks_and_refreshes_the_list(self) -> None:
         # 2026-12-18: via a VPN the geo mirror led to va.us and pacman -Syu
