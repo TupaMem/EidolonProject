@@ -1,0 +1,89 @@
+name: Our Arch packages (arm64)
+
+# Builds our Arch packages that take long on the phone (the GPU driver
+# eidolon-turnip-kgsl: Mesa) natively on an arm64 runner, in a chroot of the
+# signed Arch Linux ARM tarball. A run on main (or by hand with "release")
+# publishes them as the rolling GitHub release "eidolon-packages", which the
+# phone's eidolon-build downloads when the version matches its PKGBUILD; it
+# builds the package itself otherwise. Runs only when those packages change,
+# or by hand.
+on:
+  push:
+    paths:
+      - packages/eidolon-turnip-kgsl/**
+      - ci/packages/**
+      - .github/workflows/eidolon-packages.yml
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish the packages as the eidolon-packages release (a run on main always does)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eidolon-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: eidolon-turnip-kgsl (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Build in Arch Linux ARM
+        run: sudo -E bash ci/packages/build_eidolon_packages.sh eidolon-turnip-kgsl
+        env:
+          PKG_WORKSPACE: ${{ runner.temp }}/pkg-ws
+          ARTIFACT_DIR: ${{ runner.temp }}/pkg-out
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: eidolon-packages
+          path: ${{ runner.temp }}/pkg-out/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    # The rolling release "eidolon-packages": the packages, SHA256SUMS,
+    # BUILD_INFO, Mesa's license and a NOTICE (Mesa with our patches, from
+    # packages/eidolon-turnip-kgsl/PKGBUILD). Replaced whole on each publish.
+    name: Publish the eidolon-packages release
+    needs: [build]
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Collect, check and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n eidolon-packages -D rel
+          (cd rel && sha256sum -c SHA256SUMS)
+          ls rel/*.pkg.tar.* >/dev/null
+          {
+            echo "eidolon-turnip-kgsl is Mesa (https://archive.mesa3d.org), built with the"
+            echo "changes in packages/eidolon-turnip-kgsl/PKGBUILD (prepare()) of"
+            echo "https://github.com/$GITHUB_REPOSITORY at commit $GITHUB_SHA. Mesa is"
+            echo "licensed as its MESA-LICENSE file says (mostly MIT). The package also holds"
+            echo "small Eidolon programs from that folder; the Eidolon Project's own sources"
+            echo "have no license yet."
+          } > rel/NOTICE
+          cat rel/SHA256SUMS
+          gh release delete eidolon-packages -R "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
+          gh release create eidolon-packages -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Eidolon packages (rolling, untested)" \
+            --notes "Arch Linux ARM packages built by eidolon-packages.yml run $GITHUB_RUN_ID from $GITHUB_SHA. The phone's eidolon-build downloads them when the version matches its PKGBUILD. Experimental. See NOTICE." \
+            rel/*

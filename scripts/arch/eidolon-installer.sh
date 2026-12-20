@@ -453,14 +453,15 @@ install_bg() {
     # Your own account (eidolon-installer user) uses sudo.
     [ -s /etc/eidolon/user ] && pkgs="${pkgs:+$pkgs }sudo"
     # Our packages that are not built yet wait for the system to be up to
-    # date, then the phone builds them (base-devel comes with the upgrade).
+    # date, then the phone downloads the CI build of each or builds it
+    # (eidolon-build; it adds base-devel only when it has to build).
     # shellcheck disable=SC2086
     build="$(to_build $pkgs | tr '\n' ' ')"; build="${build% }"
     if [ -n "$build" ]; then
         logv "to build on the phone: $build"
         line=""
         for p in $pkgs; do case " $build " in *" $p "*) ;; *) line="$line $p" ;; esac; done
-        pkgs="${line# } base-devel"
+        pkgs="${line# }"
         p_dl=60; p_inst=75
     fi
     put running 3 "$(L 'Считаю, что скачать' 'Working out what to download')"
@@ -512,7 +513,7 @@ install_bg() {
             set -- $build; nb=$#; i=0
             for p in $build; do
                 t_stage="$(date +%s)"
-                put running $((p_inst + i * 20 / nb)) "$(L "Собираю на телефоне: $p ($((i + 1)) из $nb), это долго" "Building on the phone: $p ($((i + 1)) of $nb), this takes a while")"
+                put running $((p_inst + i * 20 / nb)) "$(L "Скачиваю или собираю на телефоне: $p ($((i + 1)) из $nb)" "Downloading or building on the phone: $p ($((i + 1)) of $nb)")"
                 if ! line="$(EIDOLON_PKG_SRC="$PKG_SRC" EIDOLON_LOCAL_PKGS="$LOCAL_PKGS" eidolon-build "$p" 2>>"$LOG")"; then
                     logv "error: build of $p failed"
                     put error 0 "$(L "Сборка $p не удалась, смотрите eidolon-installer log" "Building $p failed; see eidolon-installer log")"

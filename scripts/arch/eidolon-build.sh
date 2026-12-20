@@ -8,8 +8,10 @@
 #                                 NAME<TAB>VERSION<TAB>built (1/0)
 #   eidolon-build NAME...         build each (and any of our packages it
 #                                 needs first) unless the same version is
-#                                 built already; one package path per line
-#   eidolon-build -f NAME...      build again even when it is built
+#                                 built already, or download it when CI
+#                                 built that version (the release
+#                                 eidolon-packages); one package path per line
+#   eidolon-build -f NAME...      build here even when it is built or in CI
 #   eidolon-build --install NAME  build, then pacman -U the result
 #
 # makepkg does not run as root, so the system user eidolonbuild (made here)
@@ -35,6 +37,12 @@ LOG_DIR="${EIDOLON_BUILD_LOGS:-/var/log/eidolon/build}"
 THERMAL="${EIDOLON_THERMAL:-/sys/class/thermal}"
 CPU_HOT="${EIDOLON_BUILD_CPU_HOT:-80}" CPU_COOL="${EIDOLON_BUILD_CPU_COOL:-65}"
 BATT_HOT="${EIDOLON_BUILD_BATT_HOT:-42}" BATT_COOL="${EIDOLON_BUILD_BATT_COOL:-38}"
+
+# Packages CI built (eidolon-packages.yml): the release folder with
+# SHA256SUMS. A package there at the PKGBUILD's version is downloaded and
+# checked instead of built; EIDOLON_BUILD_PREBUILT=0 always builds here.
+GH_REPO="${EIDOLON_GH_REPO:-TupaMem/EidolonProject}"
+PREBUILT_URL="${EIDOLON_PKG_RELEASE:-https://github.com/$GH_REPO/releases/download/eidolon-packages}"
 
 say() { echo "eidolon-build: $*" >&2; }
 die() { say "$*"; exit 1; }
@@ -102,6 +110,32 @@ thermal_guard() {
     [ "$paused" = 0 ] || kill -CONT -- "-$g" 2>/dev/null || true
 }
 
+# fetch_prebuilt NAME: the CI build of NAME at its PKGBUILD's version into
+# OUT, checked against the release's SHA256SUMS; prints its path.
+fetch_prebuilt() {
+    local name="$1" v sums line sum file tmp
+    [ "${EIDOLON_BUILD_PREBUILT:-1}" = 1 ] || return 1
+    case "$PREBUILT_URL" in https://*) ;; *) return 1 ;; esac
+    command -v curl >/dev/null || return 1
+    v="$(pkg_version "$name")"
+    sums="$(curl -fsSL --retry 2 --connect-timeout 20 "$PREBUILT_URL/SHA256SUMS" 2>/dev/null)" || return 1
+    line="$(printf '%s\n' "$sums" | awk -v p="$name-$v-" 'index($2, p) == 1 && $2 ~ /\.pkg\.tar\.[a-z0-9]+$/ { print; exit }')"
+    [ -n "$line" ] || { say "$name $v: no CI build of this version"; return 1; }
+    sum="${line%% *}"; file="${line##* }"; file="${file#\*}"
+    case "$file" in *[!A-Za-z0-9@._+-]*) return 1 ;; esac
+    case "$sum" in *[!0-9a-f]*) return 1 ;; esac
+    [ "${#sum}" = 64 ] || return 1
+    mkdir -p "$OUT"
+    tmp="$OUT/.$file.part"
+    say "$name $v: downloading the CI build"
+    curl -fsSL --retry 3 --connect-timeout 20 -o "$tmp" "$PREBUILT_URL/$file" 2>/dev/null &&
+        [ "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$sum" ] ||
+        { rm -f "$tmp"; say "$name: the CI build did not download or does not match; building here"; return 1; }
+    find "$OUT" -maxdepth 1 -name "$name-[0-9]*.pkg.tar.*" -delete
+    mv -f "$tmp" "$OUT/$file"
+    printf '%s\n' "$OUT/$file"
+}
+
 # NAME's PKGBUILD values, read in a subshell (a PKGBUILD is bash).
 pkg_field() {
     (cd "$SRC/$1" && bash -c 'source ./PKGBUILD >/dev/null 2>&1; eval "printf \"%s \" \"\${$0[@]}\""' "$2")
@@ -156,6 +190,11 @@ build_one() {
     for d in $(our_deps "$name"); do build_one "$d"; done
     if [ "$FORCE" = 0 ] && pkg="$(built_file "$name")"; then
         say "$name $(pkg_version "$name") is built already"
+        printf '%s\n' "$pkg"
+        return 0
+    fi
+    if [ "$FORCE" = 0 ] && pkg="$(fetch_prebuilt "$name")"; then
+        say "$name: CI build $(basename "$pkg")"
         printf '%s\n' "$pkg"
         return 0
     fi

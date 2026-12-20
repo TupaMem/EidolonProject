@@ -163,7 +163,8 @@ class PhoneBuildTests(unittest.TestCase):
                        'if [ "$1" = -T ]; then shift; for a; do echo "$a"; done; exit 127; fi\n',
                 makepkg='exec bash -c \'. ./PKGBUILD; echo x > "$pkgname-$pkgver-$pkgrel-any.pkg.tar.zst"\'\n')
             env.update({"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out),
-                        "EIDOLON_BUILD_DIR": str(p / "b"), "EIDOLON_BUILD_LOGS": str(p / "logs")})
+                        "EIDOLON_BUILD_DIR": str(p / "b"), "EIDOLON_BUILD_LOGS": str(p / "logs"),
+                        "EIDOLON_BUILD_PREBUILT": "0"})
             r = run(["bash", str(BUILD), "eidolon-android"], env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stdout.split(), [str(out / "eidolon-lp-1.0-1-any.pkg.tar.zst"),
@@ -174,6 +175,47 @@ class PhoneBuildTests(unittest.TestCase):
             # A second call builds nothing.
             r = run(["bash", str(BUILD), "eidolon-android"], env)
             self.assertIn("built already", r.stderr)
+
+    def test_ci_build_is_downloaded_when_the_version_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            src, out, rel = p / "src", p / "out", p / "rel"
+            rel.mkdir()
+            write_pkg(src, "eidolon-turnip-kgsl", "26.3.2", "9")
+            good = rel / "eidolon-turnip-kgsl-26.3.2-9-aarch64.pkg.tar.zst"
+            good.write_bytes(b"pkg")
+            old = rel / "eidolon-turnip-kgsl-26.3.2-8-aarch64.pkg.tar.zst"
+            old.write_bytes(b"old")
+            (rel / "SHA256SUMS").write_text("".join(
+                f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in (old, good)))
+            env = bin_dir(p, curl=f'out=""; while [ $# -gt 1 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
+                                  f'f="{rel}/${{1##*/}}"; [ -f "$f" ] || exit 22\n'
+                                  'if [ -n "$out" ]; then cp "$f" "$out"; else cat "$f"; fi\n')
+            env.update({"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out)})
+            r = self.lib("fetch_prebuilt eidolon-turnip-kgsl", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), str(out / good.name))
+            self.assertEqual((out / good.name).read_bytes(), b"pkg")
+            # Another version in the PKGBUILD: nothing to download.
+            (src / "eidolon-turnip-kgsl/PKGBUILD").write_text(
+                "pkgname=eidolon-turnip-kgsl\npkgver=26.3.2\npkgrel=10\n")
+            r = self.lib("fetch_prebuilt eidolon-turnip-kgsl", env)
+            self.assertNotEqual(r.returncode, 0)
+            # A file that does not match its sum is refused.
+            (src / "eidolon-turnip-kgsl/PKGBUILD").write_text(
+                "pkgname=eidolon-turnip-kgsl\npkgver=26.3.2\npkgrel=9\n")
+            good.write_bytes(b"changed")
+            r = self.lib("fetch_prebuilt eidolon-turnip-kgsl", env)
+            self.assertNotEqual(r.returncode, 0)
+
+    def test_packages_workflow(self) -> None:
+        w = yaml.safe_load((ROOT / ".github/workflows/eidolon-packages.yml").read_text())
+        self.assertEqual(w["jobs"]["build"]["runs-on"], "ubuntu-24.04-arm")
+        self.assertIn("eidolon-turnip-kgsl", w["jobs"]["build"]["steps"][1]["run"])
+        rel = w["jobs"]["release"]
+        self.assertIn("inputs.release", rel["if"])
+        self.assertIn("gh release create eidolon-packages", rel["steps"][0]["run"])
+        self.assertIn("releases/download/eidolon-packages", BUILD.read_text())
 
     def test_jobs_and_temperatures(self) -> None:
         r = self.lib("build_jobs", {"EIDOLON_BUILD_JOBS": "3"})
@@ -283,8 +325,9 @@ class InstallerBuildsTests(unittest.TestCase):
         s = INSTALLER.read_text()
         i = s.index("install_bg() {")
         body = s[i:s.index("\nhandover() {", i)]
-        self.assertLess(body.index("eidolon-firstboot --now"), body.index("eidolon-build"))
-        self.assertIn("base-devel", body)
+        self.assertLess(body.index("eidolon-firstboot --now"), body.index('eidolon-build "$p"'))
+        # base-devel only when eidolon-build has to build (no CI build).
+        self.assertNotIn('pkgs="${line# } base-devel"', body)
         self.assertIn("pacman -U --needed --noconfirm $built_files", body)
 
 
