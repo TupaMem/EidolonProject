@@ -30,6 +30,8 @@ KEEP = [
     "op13runner",   # the user on the PC that the self-hosted runner is registered as
     "op13-aosp",    # that runner's label (halium-gsi-build.yml runs-on)
     "OP13LIVE",     # 16-byte magics inside images (stage 1 payload slot); format, not a name
+    "op13-unique",  # folders on the PC that already hold the phone's unique
+    "op13-backup",  # partitions (EFS, backups): the docs must keep finding them
 ]
 
 # Old -> new, applied in order to text and to path components.
