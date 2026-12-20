@@ -638,7 +638,7 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertIn("enter_default_mount_ns", rc)
         self.assertNotIn("perform_apex_config", rc)
         self.assertTrue(rc.index("import /mnt/op13/apex.rc") < rc.index("import /system/etc/init/logd.rc"))
-        for never in ("zygote", "surfaceflinger", "ueventd", "class_start"):
+        for never in ("zygote", "ueventd", "class_start"):
             self.assertNotIn(never, rc)
         p = (self.PKG / "PKGBUILD").read_text()
         self.assertIn('install -Dm644 init.op13.rc "$pkgdir/usr/lib/op13/android/init.op13.rc"', p)

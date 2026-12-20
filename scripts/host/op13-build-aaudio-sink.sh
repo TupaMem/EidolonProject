@@ -3,7 +3,7 @@
 # Android NDK on this PC and copies it to the phone's small Android:
 #   bash scripts/host/op13-build-aaudio-sink.sh [--no-copy]
 #   bash scripts/host/op13-build-aaudio-sink.sh --from-ci [RUN_ID]
-#     takes the binary from an android-tools.yml run (the newest by
+#     takes the binaries (bridge, stub, composer) from an android-tools.yml run (the newest by
 #     default; needs gh) instead of building here.
 # The NDK comes from $ANDROID_NDK_HOME, or is downloaded once (about
 # 700 MB) to ~/.cache/op13/ndk. The binary lands in ~/.cache/op13/pkgs and,
@@ -24,16 +24,20 @@ if [ "${1:-}" = --from-ci ]; then
     run="${2:-$(gh run list -R "$repo" -w android-tools.yml -s success -L 1 --json databaseId --jq '.[0].databaseId')}"
     [ -n "$run" ] && [ "$run" != null ] || { echo "no successful android-tools.yml run" >&2; exit 1; }
     tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-    # The run's one artifact; its name changed between runs.
-    art="$(gh api "repos/$repo/actions/runs/$run/artifacts" --jq '.artifacts[0].name')"
-    gh run download "$run" -R "$repo" -n "$art" -D "$tmp"
-    if [ -f "$tmp/op13-android-tools.sha256" ]; then
-        (cd "$tmp" && sha256sum -c op13-android-tools.sha256)
-    else
-        # An older run carried the bridge alone, its .sha256 with out/ paths.
-        want="$(cut -d' ' -f1 "$tmp/op13-aaudio-sink.sha256")"
-        [ "$want" = "$(sha256sum "$tmp/op13-aaudio-sink" | cut -d' ' -f1)" ] || { echo "sha256 mismatch" >&2; exit 1; }
-    fi
+    # Every binary artifact of the run (not the AIDL sources), each with a
+    # .sha256 of its files; the oldest run's has out/ paths in it.
+    gh api "repos/$repo/actions/runs/$run/artifacts" --jq '.artifacts[].name' | grep -v '^aosp-' |
+    while IFS= read -r art; do
+        d="$tmp/a/$art"; mkdir -p "$d"
+        gh run download "$run" -R "$repo" -n "$art" -D "$d"
+        for sum in "$d"/*.sha256; do
+            while read -r want file; do
+                f="$d/${file##*/}"
+                [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || { echo "sha256 mismatch: $f" >&2; exit 1; }
+                cp "$f" "$tmp/"
+            done < "$sum"
+        done
+    done
     for f in "$tmp"/op13-*; do
         case "$f" in *.sha256) continue ;; esac
         n="${f##*/}"

@@ -110,6 +110,13 @@ jobs:
           file out/bin/op13-composer
           (cd out/bin && sha256sum op13-composer > op13-composer.sha256)
 
+      - name: Upload op13-composer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: op13-composer
+          path: out/bin/
+          retention-days: 14
+
       - name: Print the composer3 API (readable in the job log)
         run: |
           c3="$(ls -d out/composer-aidl/aidl_api/android.hardware.graphics.composer3/[0-9]* | sort -V | tail -n 1)"

@@ -17,6 +17,12 @@ import /vendor/etc/init/vndservicemanager.rc
 import /vendor/etc/init/vendor.qti.audio-adsprpc-service.rc
 import /vendor/etc/init/audiohalservice_qti.rc
 import /system/etc/init/audioserver.rc
+# Windowed apps (started by op13.graphics=1, see op13-graphics.rc): the
+# vendor's graphics allocator, our display HAL and SurfaceFlinger. The
+# vendor composer is not imported: it takes DRM, which Arch owns.
+import /vendor/etc/init/vendor.qti.hardware.display.allocator-service.rc
+import /system/etc/init/surfaceflinger.rc
+import /mnt/op13/rc/op13-graphics.rc
 
 on early-init
     # Android's device daemon sets this once it has walked /sys; we run none (Arch's
@@ -98,3 +104,12 @@ service op13_binder_stub /data/local/tmp/op13-binder-stub activity=android.app.I
     user system
     group system
     seclabel u:r:su:s0
+
+# Display HAL for windowed apps: frames go to op13-android-window on Arch.
+service op13_composer /data/local/tmp/op13-composer 1080x2400@420
+    class hal
+    user system
+    group graphics drmrpc
+    capabilities SYS_NICE
+    seclabel u:r:su:s0
+    disabled
