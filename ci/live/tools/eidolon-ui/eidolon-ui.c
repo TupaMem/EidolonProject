@@ -4655,6 +4655,26 @@ int main(int argc, char **argv)
         drm.flip = 0;
         printf("eidolon-ui: EIDOLON_UI_FLIP=0: mode set per frame\n");
     }
+    // EIDOLON_UI_BARS=1: colour bars through the same path as the screen
+    // (white, yellow, cyan, green, magenta, red, blue, grey), a frame a
+    // second, to see whether the panel's colours change after a while.
+    const char *be = getenv("EIDOLON_UI_BARS");
+    if (be && !strcmp(be, "1") && !dump_mode) {
+        static const uint32_t bars[8] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00,
+                                         0xff00ff, 0xff0000, 0x0000ff, 0x808080};
+        uint32_t *px = (uint32_t *)shadow;
+        for (uint32_t y = 0; y < drm.h; y++)
+            for (uint32_t x = 0; x < drm.w; x++)
+                px[(size_t)y * drm.w + x] = bars[x * 8 / drm.w];
+        printf("eidolon-ui: EIDOLON_UI_BARS=1: colour bars, one frame a second\n");
+        for (int n = 0;; n++) {
+            full[frame & 1] = 1;
+            drm_present();
+            if (n % 10 == 0)
+                printf("eidolon-ui: bars frame %d%s\n", n, drm.flipped ? " (page flips)" : "");
+            sleep(1);
+        }
+    }
 
     lv_init();
     lv_tick_set_cb(tick_ms);
