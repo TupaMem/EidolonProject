@@ -144,8 +144,8 @@ mount -t tmpfs -o mode=0755 tmpfs /run
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
 if ! grep -qw devtmpfs /proc/filesystems; then
-    # mdev scans reset /dev/null to 0660 (a chmod before them was undone); makepkg needs it writable
-    printf '%s\n' '^(null|zero|full|random|urandom|tty|ptmx)$ 0:0 666' > /etc/mdev.conf
+    # mdev resets nodes to 0660 root: /dev/null (makepkg), and the GPU nodes the desktop user opens
+    printf '%s\n' '^(null|zero|full|random|urandom|tty|ptmx|kgsl-3d0|dma_heap/.*)$ 0:0 666' > /etc/mdev.conf
     mdev -s
     mdev -d 2>/dev/null || echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
 fi
