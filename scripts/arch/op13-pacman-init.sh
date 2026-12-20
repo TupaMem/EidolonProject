@@ -6,15 +6,17 @@
 #
 #   1. DNS: /etc/resolv.conf gets public servers if names do not resolve.
 #   2. Mirrors: the regional mirrors that deliver a 128 KiB range from the
-#      phone fastest go to the top of /etc/pacman.d/mirrorlist (three kept).
+#      phone go through a 4 MiB range test; the fastest three go to the top
+#      of /etc/pacman.d/mirrorlist, with known fallbacks after them.
 #      The geo name is only the fallback: through a VPN on the PC it pointed
 #      to va.us and downloads stalled (2026-12-18). OP13_MIRRORS sets the
 #      names to try (default: tw de3 de sg au) before the file's own list.
 #   3. Keyring: pacman-key --init and --populate archlinuxarm, once.
 #   4. Pacman settings: DisableSandbox in pacman.conf when the kernel has no
 #      Landlock (pacman 7 cannot download otherwise), and a curl XferCommand
-#      that drops a mirror below 50 KiB/s for 15 s (2026-12-19: de4 won the
-#      status-line probe, then held a package at 12 KB/s after 110 MB),
+#      that drops a mirror below 128 KiB/s for 10 s (2026-12-19: de4 held a
+#      package at 12 KB/s after 110 MB; 2026-12-20: it held a whole package
+#      at 87 KB/s, above the old 50 KiB/s limit),
 #      and DownloadUser commented out: pacman 7.1 runs a custom XferCommand
 #      as that user (alpm), which cannot write the root-owned sync and cache
 #      dirs (2026-12-19: every sync failed with Permission denied).
@@ -48,14 +50,15 @@ fi
 
 resolves() { getent hosts "$1" >/dev/null 2>&1; }
 
-# A mirror that delivers 128 KiB of core.db within 6 s: bytes per second,
-# bigger is better. Timing only the status line said nothing about how fast
-# packages actually arrive.
+# Bytes per second of a ranged extra.db transfer, bigger is better. The first
+# pass uses 128 KiB to drop dead hosts; the second uses 4 MiB because a
+# mirror can burst a small range and then throttle packages (2026-12-20).
 probe_mirror() {
-    local h="$1"
+    local h="$1" range="${2:-0-131071}" secs="${3:-6}"
     command -v curl >/dev/null || return 1
-    timeout 12 curl -fsSL --connect-timeout 5 --max-time 10 -r 0-131071 -o /dev/null \
-        -w '%{speed_download}' "http://$h/aarch64/core/core.db" 2>/dev/null |
+    timeout $((secs + 2)) curl -fsSL --connect-timeout 4 --max-time "$secs" \
+        -r "$range" -o /dev/null -w '%{speed_download}' \
+        "http://$h/aarch64/extra/extra.db" 2>/dev/null |
         awk '{ if ($1 > 0) printf "%.0f\n", $1; else exit 1 }'
 }
 
@@ -115,13 +118,17 @@ if pacman --help 2>&1 | grep -q -- --disable-sandbox &&
     sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
     say "no Landlock in this kernel: DisableSandbox in pacman.conf"
 fi
-# pacman itself only drops a mirror below 1 B/s; a mirror at 12 KB/s keeps
-# every later package stuck on it. curl gives up after 15 s below 50 KiB/s so
+# pacman itself only drops a mirror below 1 B/s; a mirror at 12-90 KB/s keeps
+# every later package stuck on it. curl gives up after 10 s below 128 KiB/s so
 # pacman moves on to the next Server in the mirrorlist.
 if command -v curl >/dev/null; then
+    xcmd="/usr/bin/curl -L -C - -f --connect-timeout 10 --speed-limit 131072 --speed-time 10 -o %o %u"
     if ! grep -q '^XferCommand' /etc/pacman.conf; then
-        sed -i '/^\[options\]/a XferCommand = /usr/bin/curl -L -C - -f --connect-timeout 10 --speed-limit 51200 --speed-time 15 -o %o %u' /etc/pacman.conf
-        say "pacman: slow mirrors dropped (curl below 50 KiB/s for 15 s)"
+        sed -i "/^\[options\]/a XferCommand = $xcmd" /etc/pacman.conf
+        say "pacman: slow mirrors dropped (curl below 128 KiB/s for 10 s)"
+    elif ! grep -qxF "XferCommand = $xcmd" /etc/pacman.conf; then
+        sed -i "s|^XferCommand = .*|XferCommand = $xcmd|" /etc/pacman.conf
+        say "pacman: slow-mirror limit updated (curl below 128 KiB/s for 10 s)"
     fi
     # pacman 7.1 runs a custom XferCommand as DownloadUser (alpm in the Arch
     # ARM tarball); that user cannot write the root-owned sync and cache dirs.
@@ -162,9 +169,21 @@ for h in $hosts; do
     ( if speed="$(probe_mirror "$h")"; then printf '%s %s\n' "$speed" "$h" > "$probe_dir/$h"; fi ) &
 done
 wait
-ranked="$( { cat "$probe_dir"/* 2>/dev/null || true; } | sort -nr -k1,1 |
-    awk '!seen[$2]++ { print $2 }' | head -n 3 | tr '\n' ' ' )"
+short="$( { cat "$probe_dir"/* 2>/dev/null || true; } | sort -nr -k1,1 |
+    awk '!seen[$2]++ { print $2 }' | head -n 4 )"
 rm -rf -- "$probe_dir"
+deep_dir="$(mktemp -d)"
+for h in $short; do
+    if speed="$(probe_mirror "$h" 0-4194303 6)"; then
+        printf '%s %s\n' "$speed" "$h" > "$deep_dir/$h"
+    fi
+done
+ranked="$( { cat "$deep_dir"/* 2>/dev/null || true; } | sort -nr -k1,1 |
+    awk '!seen[$2]++ { print $2 }' | head -n 3 | tr '\n' ' ' )"
+if [ -z "$ranked" ]; then
+    ranked="$(printf '%s\n' $short | head -n 3 | tr '\n' ' ')"
+fi
+rm -rf -- "$deep_dir"
 ranked="${ranked% }"
 # A boot-time probe can catch only one mirror (2026-12-20: de3 alone was
 # kept, then held package downloads at 16 KB/s). Keep known fallbacks after

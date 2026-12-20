@@ -355,12 +355,15 @@ class MicroSystemTests(unittest.TestCase):
         # 2026-12-18: via a VPN the geo mirror led to va.us and pacman -Syu
         # stopped on "Operation too slow"; 2026-12-19: de4 won the old
         # status-line probe, then held one package at 12 KB/s after 110 MB.
-        # Mirrors are now ranked by a 128 KiB transfer, fastest first.
+        # Mirrors are ranked by a 128 KiB probe, then 4 MiB, fastest first.
         s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
         probe = s[s.index("probe_mirror() {"):s.index("\n}\n", s.index("probe_mirror() {")) + 3]
-        self.assertIn("-r 0-131071", probe)
+        self.assertIn('range="${2:-0-131071}"', probe)
+        self.assertIn('-r "$range"', probe)
         self.assertIn("-fsSL", probe)
         self.assertIn("%{speed_download}", probe)
+        self.assertIn("extra/extra.db", probe)
+        self.assertIn("0-4194303", s)
         self.assertNotIn("/dev/tcp", probe)
         block = s[s.index("# 2. Mirrors."):s.index("# 0, online:")]
         with tempfile.TemporaryDirectory() as t:
@@ -419,17 +422,20 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn("pacman_retry pacman -S --needed --noconfirm archlinuxarm-keyring", s)
 
     def test_pacman_drops_slow_mirrors(self) -> None:
-        # 2026-12-19: de4 dropped to 12 KB/s after 110 MB; pacman only gives
-        # up below 1 B/s, so curl now fails over after 15 s below 50 KiB/s.
+        # 2026-12-19: de4 dropped to 12 KB/s after 110 MB; 2026-12-20: it
+        # sat at 87 KB/s for whole packages. pacman only gives up below
+        # 1 B/s, so curl fails over after 10 s below 128 KiB/s.
         s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
-        cmd = ("XferCommand = /usr/bin/curl -L -C - -f --connect-timeout 10 "
-               "--speed-limit 51200 --speed-time 15 -o %o %u")
-        self.assertIn(cmd, s)
+        cmd = ("/usr/bin/curl -L -C - -f --connect-timeout 10 "
+               "--speed-limit 131072 --speed-time 10 -o %o %u")
+        self.assertIn(f'xcmd="{cmd}"', s)
+        self.assertIn('XferCommand = $xcmd', s)
         self.assertLess(s.index("XferCommand"), s.index("# 2. Mirrors."))
         sec = s[s.index("# 4. Pacman settings."):s.index('[ "$OFFLINE" = 0 ]')]
         with tempfile.TemporaryDirectory() as t:
             conf = Path(t) / "pacman.conf"
-            conf.write_text("[options]\nParallelDownloads = 5\nDownloadUser = alpm\n")
+            conf.write_text("[options]\nParallelDownloads = 5\nDownloadUser = alpm\n"
+                            "XferCommand = /usr/bin/curl --speed-limit 51200 --speed-time 15 -o %o %u\n")
             bin_dir = Path(t) / "bin"
             bin_dir.mkdir()
             curl = bin_dir / "curl"
@@ -445,7 +451,7 @@ class MicroSystemTests(unittest.TestCase):
                                text=True, check=True)
             lines = conf.read_text().splitlines()
             self.assertEqual(sum(l.startswith("XferCommand = ") for l in lines), 1)
-            self.assertIn("--speed-limit 51200 --speed-time 15", conf.read_text())
+            self.assertIn("--speed-limit 131072 --speed-time 10", conf.read_text())
             # 2026-12-19: curl ran as alpm via DownloadUser and could not
             # write /var/lib/pacman/sync or the cache; every sync failed.
             self.assertFalse(any(l.startswith("DownloadUser") for l in lines))
