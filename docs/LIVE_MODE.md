@@ -1,8 +1,8 @@
 # Live mode: the whole system in RAM, on the LineageOS kernel
 
 > **Untested on a phone.** The chain passes in QEMU (`ci/live/qemu_smoke.sh`).
-> Nothing below writes to the phone. Results go to
-> [`PROJECT_STATUS.md`](../PROJECT_STATUS.md).
+> Nothing below writes to the phone. Current results are in the
+> [README](../README.md) status tables.
 
 Live mode runs Arch Linux ARM on the OnePlus 13 with the kernel, vendor
 modules and vendor firmware of the **official LineageOS build for dodge**,

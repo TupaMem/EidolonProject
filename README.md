@@ -135,13 +135,12 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 | `ci/halium/`, `packages/` | Halium GSI check and our Arch packages, for the Android container later. |
 | `tests/` | Host tests: `bash tests/run_tests.sh`. |
 
-Older plans, kept for reference: dual boot on slot B
-([`docs/ARCH_SLOT_B_PLAN.md`](docs/ARCH_SLOT_B_PLAN.md)) and the mainline 7.x
-RAM boot ([`docs/MAINLINE_RAM_BOOT.md`](docs/MAINLINE_RAM_BOOT.md)). More:
-[`docs/LIVE_MODE.md`](docs/LIVE_MODE.md) (live mode in full, kexec path),
+More: [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md) (live mode in full, kexec path),
 [`docs/FULL_OS_ARCHITECTURE.md`](docs/FULL_OS_ARCHITECTURE.md) (the full OS
-design), [`docs/TRIAL_RUN.md`](docs/TRIAL_RUN.md) (trial run, in Russian),
-[`PROJECT_STATUS.md`](PROJECT_STATUS.md) (status up to 2026-12-13, older).
+design), [`docs/TRIAL_RUN.md`](docs/TRIAL_RUN.md) (trial run, in Russian).
+Dual boot on slot B, the mainline 7.x RAM image, the Kleaf GKI build and the
+dual-boot Magisk module were removed on 2026-12-20; they remain in Git
+history.
 
 ## License
 

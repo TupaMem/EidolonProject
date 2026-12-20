@@ -18,7 +18,7 @@ set -Eeuo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$PROJECT_ROOT/ci/live"
-source "$PROJECT_ROOT/ci/mainline/pins.env"
+source "$PROJECT_ROOT/ci/pins.env"
 WORKSPACE="${KERNEL_WORKSPACE:?Set KERNEL_WORKSPACE to an empty directory outside the project}"
 ARTIFACT_DIR="${ARTIFACT_DIR:?Set ARTIFACT_DIR}"
 LLVM_SUFFIX="${LLVM_SUFFIX:--18}"

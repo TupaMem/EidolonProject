@@ -13,7 +13,7 @@ set -Eeuo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$PROJECT_ROOT/ci/seed"
-source "$PROJECT_ROOT/ci/mainline/pins.env"
+source "$PROJECT_ROOT/ci/pins.env"
 WORKSPACE="${QEMU_WORKSPACE:?Set QEMU_WORKSPACE to an empty directory outside the project}"
 SEED_DIR="${SEED_DIR:?Set SEED_DIR to the build_seed.sh artifact folder}"
 LOG_DIR="${LOG_DIR:-$SEED_DIR}"

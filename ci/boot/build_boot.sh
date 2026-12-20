@@ -21,8 +21,8 @@ set -Eeuo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$HERE/../.." && pwd)"
-# shellcheck source=../mainline/pins.env
-source "$PROJECT_ROOT/ci/mainline/pins.env"
+# shellcheck source=../pins.env
+source "$PROJECT_ROOT/ci/pins.env"
 CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 JOBS="${JOBS:-$(nproc)}"
 

@@ -45,9 +45,9 @@ SHA-256 with `firmware-reference.txt`, shows both version strings where
 they differ, and warns. Updating firmware stays the official way
 (an OxygenOS update, or LineageOS's own firmware steps).
 
-### The fully independent alternative (parked)
+### The fully independent alternative (removed 2026-12-20, in Git history)
 
-The mainline 7.x path (`ci/mainline/`, [`MAINLINE_RAM_BOOT.md`](MAINLINE_RAM_BOOT.md))
+The mainline 7.x path (a RAM image on the community mainline kernel)
 uses no Android part at all: a mainline kernel with its own device tree,
 systemd and ordinary Arch packages.
 
