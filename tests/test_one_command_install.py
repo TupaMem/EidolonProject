@@ -426,5 +426,39 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("releases/download/android-tools", FETCH.read_text())
 
 
+DESKTOP = ROOT / "scripts/arch/eidolon-desktop.sh"
+
+
+class DesktopAutostartTests(unittest.TestCase):
+    """The picked desktop starts by itself, under busybox too (screen-run)."""
+
+    def test_session_needs_autostart_and_stops_after_five_tries(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            env = {"EIDOLON_DESKTOP_CONF": str(p / "desktop"), "EIDOLON_DESKTOP_TRIES": str(p / "tries")}
+            r = run(["bash", str(DESKTOP), "session"], env)
+            self.assertEqual(r.returncode, 3)
+            (p / "desktop").write_text("COMPOSITOR=sway\nAUTOSTART=1\n")
+            (p / "tries").write_text("5\n")
+            r = run(["bash", str(DESKTOP), "session"], env)
+            self.assertEqual(r.returncode, 3)
+            self.assertIn("failed 5 times", r.stderr)
+
+    def test_screen_run_and_installer_hand_the_screen_over(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        i = s.index('cat > "$root/usr/lib/eidolon-live/screen-run"')
+        sr = s[i:s.index("\nRUN\n", i)]
+        self.assertLess(sr.index("eidolon-desktop session"), sr.index('exec "\\$ui"'))
+        self.assertIn("[ \\$? = 3 ] || exit 0", sr)
+        inst = INSTALLER.read_text()
+        self.assertIn("grep -q '^AUTOSTART=1' /etc/eidolon/desktop", inst)
+        self.assertIn("pkill -x eidolon-ui", inst)
+        self.assertIn("screen:eidolon-desktop", inst)
+        d = DESKTOP.read_text()
+        self.assertIn("printf 'COMPOSITOR=%s\\nAUTOSTART=1\\n' \"cage -- foot\"", d)
+        self.assertIn("printf 'COMPOSITOR=%s\\nAUTOSTART=1\\n' \"$comp\"", d)
+        self.assertIn('exec runuser -u "$user"', d)
+
+
 if __name__ == "__main__":
     unittest.main()

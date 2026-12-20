@@ -75,7 +75,7 @@ LOCAL_REPO="${EIDOLON_LOCAL_REPO:-/var/lib/eidolon/repo}"
 PACMAN_CONF="${EIDOLON_PACMAN_CONF:-/etc/pacman.conf}"
 # profile: sets that still set something up once their packages are in:
 # SET:TOOL, space separated; the installer runs "TOOL setup SET"
-SET_SETUP="${EIDOLON_SET_SETUP:-desktop:eidolon-desktop hyprland:eidolon-desktop android:eidolon-android-fetch}"
+SET_SETUP="${EIDOLON_SET_SETUP:-desktop:eidolon-desktop hyprland:eidolon-desktop screen:eidolon-desktop android:eidolon-android-fetch}"
 
 RUN=/run/eidolon
 ST="$RUN/install.state"
@@ -553,6 +553,18 @@ install_bg() {
         fi
         logv "stage setup: $(( $(date +%s) - t_stage ))s"
         logv "install: done in $(( $(date +%s) - t_start ))s"
+        # No systemd to come (busybox stays PID 1): the chosen desktop takes
+        # the screen now. The screen ends, screen-run starts again and finds
+        # it (eidolon-desktop session).
+        if ! { [ -e "$LIVE/handover.ready" ] && [ "${EIDOLON_NO_HANDOVER:-0}" != 1 ]; } &&
+            grep -q '^AUTOSTART=1' /etc/eidolon/desktop 2>/dev/null; then
+            put done 100 "$(L 'Запускаю рабочий стол' 'Starting the desktop')"
+            logv "desktop: starting it in place of the installer's screen"
+            sleep 3
+            rm -f /run/eidolon-desktop.tries
+            pkill -x eidolon-ui 2>/dev/null || true
+            return 0
+        fi
         if [ -e "$LIVE/handover.ready" ] && [ "${EIDOLON_NO_HANDOVER:-0}" != 1 ]; then
             put done 100 "$(L 'Запускаю systemd, SSH вернётся через минуту' 'Starting systemd, SSH is back in a minute')"
             sleep 3

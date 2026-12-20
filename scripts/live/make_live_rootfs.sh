@@ -276,6 +276,14 @@ if [ ! -e /run/eidolon-display.done ]; then
     [ -x /usr/local/bin/eidolon-display-on ] && /usr/local/bin/eidolon-display-on
     : > /run/eidolon-display.done
 fi
+# The desktop picked in the installer, once it is installed (AUTOSTART=1 in
+# /etc/eidolon/desktop): it takes the screen as the account user. When it
+# ends, this script ends and is started again; after five failed starts in a
+# row (exit 3) the installer screen comes back.
+if [ -x /usr/local/bin/eidolon-desktop ] && grep -q "^AUTOSTART=1" /etc/eidolon/desktop 2>/dev/null; then
+    /usr/local/bin/eidolon-desktop session >> /var/log/eidolon/desktop.log 2>&1
+    [ \$? = 3 ] || exit 0
+fi
 # The UI: the copy in this root (built on the PC, or copied in over SSH)
 # before the one from the boot image. Five tries per binary (busybox init starts this again
 # each time it ends), so a new one put in place gets its own five:

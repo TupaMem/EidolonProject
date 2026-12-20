@@ -17,6 +17,15 @@
 #                             start; SET desktop: sway, SET hyprland:
 #                             Hyprland and the hyprphone shell from its
 #                             GitHub installer
+#                             SET screen: cage with foot on the whole
+#                             screen. Every set also marks the desktop to
+#                             start by itself (AUTOSTART=1 in
+#                             /etc/eidolon/desktop): screen-run starts it in
+#                             place of the installer's screen, under busybox
+#                             (the LineageOS kernel) too
+#   eidolon-desktop session      (screen-run, as root) the chosen desktop as
+#                             the account's user, at most five tries in a row,
+#                             then the installer's screen comes back
 #   eidolon-desktop backlight    panel light to half when it is off (the
 #                             installer's screen leaves it at 0)
 #   eidolon-desktop run          the compositor by hand (the user session starts
@@ -50,7 +59,7 @@ PANEL_SCALE="3"
 GPU_HEAP="system"
 # profile: hyprphone's archive with its install.sh and shell config.
 HYPRPHONE_URL="${EIDOLON_HYPRPHONE_URL:-https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz}"
-CONF=/etc/eidolon/desktop
+CONF="${EIDOLON_DESKTOP_CONF:-/etc/eidolon/desktop}"
 
 die() { echo "eidolon-desktop: $*" >&2; exit 1; }
 
@@ -140,6 +149,7 @@ setup() {
     case "$set" in
         desktop) comp=sway ;;
         hyprland) comp=hyprland; command -v start-hyprland >/dev/null || die "Hyprland is not installed" ;;
+        screen) screen_setup "$user"; return ;;
         *) die "no desktop set $set" ;;
     esac
     command -v seatd >/dev/null || die "seatd is not installed"
@@ -241,7 +251,7 @@ ENV
     # Apply the GPU, dma-buf heap and backlight rules at once (the live boot
     # masks coldplug); the user session can start right after setup.
     udev_refresh
-    printf 'COMPOSITOR=%s\n' "$comp" > "$CONF"
+    printf 'COMPOSITOR=%s\nAUTOSTART=1\n' "$comp" > "$CONF"
     # Hyprland 0.57 reads Lua: its own example, then the phone's panel and
     # a terminal at start (tried on the phone on 2026-12-19).
     if [ "$comp" = hyprland ] && [ -f /usr/share/hypr/hyprland.lua ]; then
@@ -259,6 +269,55 @@ ENV
     rm -f /etc/systemd/system/multi-user.target.wants/eidolon-screen.service \
         /etc/systemd/system/multi-user.target.wants/eidolon-desktop.service
     echo "desktop on for ${user:-root}: wayland-session@$comp.desktop.target (uwsm, systemd user session)"
+}
+
+# The terminal set: cage runs foot on the whole screen; no session manager.
+screen_setup() {
+    local user="${1:-}"
+    command -v cage >/dev/null && command -v foot >/dev/null || die "cage or foot is not installed"
+    if [ -n "$user" ] && [ "$user" != root ]; then
+        id "$user" >/dev/null 2>&1 || die "no user $user"
+        getent group seat >/dev/null || groupadd -r seat
+        getent group input >/dev/null || groupadd -r input
+        usermod -a -G seat,video,input,audio "$user"
+    fi
+    udev_refresh
+    mkdir -p /etc/eidolon
+    printf 'COMPOSITOR=%s\nAUTOSTART=1\n' "cage -- foot" > "$CONF"
+    echo "terminal on for ${user:-root}: cage and foot in place of the installer's screen"
+}
+
+# The desktop as the account's user, from screen-run (root, busybox or
+# eidolon-screen.service). Exit 3: nothing to start, or five failed starts
+# in a row; screen-run then shows the installer's screen. Any other exit is
+# the desktop's own: screen-run ends and is started again (another try).
+session() {
+    local user uid gid home rt tries n
+    grep -q '^AUTOSTART=1' "$CONF" 2>/dev/null || exit 3
+    user="${EIDOLON_DESKTOP_USER:-$(head -n 1 /etc/eidolon/user 2>/dev/null || true)}"
+    tries="${EIDOLON_DESKTOP_TRIES:-/run/eidolon-desktop.tries}"
+    n="$(cat "$tries" 2>/dev/null || echo 0)"
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    if [ "$n" -ge 5 ]; then
+        echo "eidolon-desktop: the desktop failed 5 times; the installer's screen again (rm $tries to retry)" >&2
+        exit 3
+    fi
+    echo $((n + 1)) > "$tries"
+    # A start that lasts a minute counts as working: the tries start over.
+    ( sleep 60; kill -0 "$$" 2>/dev/null && echo 0 > "$tries" ) &
+    backlight
+    if [ -z "$user" ] || [ "$user" = root ] || ! id "$user" >/dev/null 2>&1; then
+        HOME=/root exec "$0" run
+    fi
+    uid="$(id -u "$user")"; gid="$(id -g "$user")"
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    rt="/run/user/$uid"
+    install -d -m 0755 /run/user
+    install -d -m 0700 -o "$uid" -g "$gid" "$rt"
+    echo "eidolon-desktop: starting $(sed -n 's/^COMPOSITOR=//p' "$CONF" | head -n 1) for $user (try $((n + 1)))" >&2
+    exec runuser -u "$user" -- env -i PATH="$PATH" HOME="$home" USER="$user" LOGNAME="$user" \
+        SHELL="$(getent passwd "$user" | cut -d: -f7)" XDG_RUNTIME_DIR="$rt" LANG="${LANG:-C.UTF-8}" \
+        XDG_SEAT=seat0 "$0" run
 }
 
 backlight() {
@@ -323,5 +382,6 @@ case "${1:-}" in
     setup) shift; setup "$@" ;;
     backlight) backlight ;;
     run) run ;;
-    *) echo "usage: eidolon-desktop files ROOT|setup [USER]|backlight|run" >&2; exit 2 ;;
+    session) session ;;
+    *) echo "usage: eidolon-desktop files ROOT|setup [SET]|session|backlight|run" >&2; exit 2 ;;
 esac
