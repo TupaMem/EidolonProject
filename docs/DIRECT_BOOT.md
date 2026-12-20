@@ -250,17 +250,22 @@ build without building). `op13-live-arch.sh` puts them in the root
 (`/usr/lib/op13/pkgs`), and the installer serves them as the local
 repository `[op13]`. A set that names one of them (`op13-*`) shows only when
 the image carries it: the set **desktop** (`op13-turnip-kgsl sway swaybg
-foot ttf-dejavu seatd`). After its install `op13-desktop setup` enables
-seatd and `op13-desktop.service` (the user from the account screen, groups
-seat and video) in place of the installer's screen, so systemd starts sway
-after the handover.
+foot ttf-dejavu seatd`, plus the PipeWire stack). After its install
+`op13-desktop setup` enables seatd and the desktop for the user from the
+account screen (groups seat, video, input, audio) in place of the
+installer's screen. There is no system-level desktop service: like
+`loginctl enable-linger`, setup leaves `/var/lib/systemd/linger/USER` and
+enables the user unit `sway.service` (or `hyprland.service`) and PipeWire's
+own user units in `~/.config/systemd/user/`. At boot systemd-logind starts
+`user@UID.service`, and its default target runs the compositor and audio.
 
 `op13-desktop files` (run while the root is built) adds what any compositor
 needs from the system, as profile data: a libinput quirk that drops the
 touch panel's pressure axes (min == max, so libinput dropped the whole
-panel), a udev rule that keeps `Virtual-1` and `Virtual-2` disconnected
-(while connected they broke the atomic commit), and the GPU's dma-buf heap
-for the video group. Other compositors: `COMPOSITOR=` in `/etc/op13/desktop`.
+panel), udev rules that keep `Virtual-1` and `Virtual-2` disconnected
+(while connected they broke the atomic commit) and give the video group the
+GPU's dma-buf heap and the backlight, and the user units. Other compositors:
+`COMPOSITOR=` in `/etc/op13/desktop`.
 The set **hyprland** is always offered (it names no `op13-*` package).
 After its packages (`hyprland`, the shell's repository packages, `base-devel`)
 are installed, `op13-desktop setup hyprland` builds `op13-turnip-kgsl` on the
@@ -270,7 +275,10 @@ phone from the repository's GitHub sources for the root's branch
 `https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
 --no-packages --no-autologin --scale 3` as the account user. The install
 script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the
-hyprphone config; `op13-desktop` enables `op13-desktop.service` as for sway.
+hyprphone config; `op13-desktop` enables `hyprland.service` as for sway.
+The hyprland set includes `pipewire-audio`, `pipewire-pulse`, `pipewire-alsa`,
+`wireplumber`, `alsa-ucm-conf` and `alsa-utils`; their units are enabled for
+the account alongside the compositor.
 Hyprland 0.57.2 ran on the phone on 2026-12-19, touch included; the panel
 needed three axes dropped (min == max): `ABS_PRESSURE`,
 `ABS_MT_WIDTH_MAJOR`, `ABS_MT_PRESSURE`.

@@ -7,18 +7,20 @@
 #   op13-desktop files ROOT   (on the PC, building the root) the system files:
 #                             libinput quirk for the touch panel, udev rules
 #                             that switch off connectors that are never a
-#                             screen and open the GPU's dma-buf heap to the
-#                             video group, the systemd unit
+#                             screen and open the GPU's dma-buf heap and
+#                             backlight to the video group, the user units
 #   op13-desktop setup [SET]  (installer, as root, after the install) seatd,
-#                             groups seat and video for the account of the
-#                             account screen, the desktop instead of the
-#                             installer's screen at the next systemd start;
-#                             SET desktop: sway, SET hyprland: Hyprland,
-#                             op13-turnip-kgsl built from GitHub sources, and
-#                             the hyprphone shell from its GitHub installer
+#                             groups seat, video, input and audio for the
+#                             account of the account screen, linger and its
+#                             systemd user session with the compositor unit
+#                             in place of the installer's screen at the next
+#                             systemd start; SET desktop: sway, SET hyprland:
+#                             Hyprland, op13-turnip-kgsl built from GitHub
+#                             sources, and the hyprphone shell from its
+#                             GitHub installer
 #   op13-desktop backlight    panel light to half when it is off (the
 #                             installer's screen leaves it at 0)
-#   op13-desktop run          the compositor (op13-desktop.service runs it)
+#   op13-desktop run          the compositor (the user unit runs it)
 #
 # OP13_COMPOSITOR (or COMPOSITOR in /etc/op13/desktop): sway (default),
 # hyprland, or any other command, run with the same environment.
@@ -52,7 +54,6 @@ GPU_REPO="${OP13_GPU_REPO:-https://github.com/TupaMem/oneplus13-headless-linux-s
 # profile: hyprphone's archive with its install.sh and shell config.
 HYPRPHONE_URL="${OP13_HYPRPHONE_URL:-https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz}"
 CONF=/etc/op13/desktop
-UNIT=op13-desktop.service
 
 die() { echo "op13-desktop: $*" >&2; exit 1; }
 
@@ -65,7 +66,7 @@ files() {
     [ -d "$root" ] || die "no such root: $root"
     for a in $TOUCH_DROP; do q="$q-$a;"; done
     install -d "$root/usr/share/libinput" "$root/usr/lib/udev/rules.d" \
-        "$root/etc/systemd/system" "$root/usr/share/op13"
+        "$root/etc/systemd/user" "$root/usr/share/op13"
     printf '%s\n' "# op13-desktop (profile data): axes this panel reports with min == max" \
         "[op13 $TOUCH_NAME]" "MatchName=$TOUCH_NAME" "AttrEventCode=$q" \
         > "$root/usr/share/libinput/90-op13.quirks"
@@ -73,30 +74,38 @@ files() {
         rules="${rules}ACTION==\"add|change\", SUBSYSTEM==\"drm\", KERNEL==\"card*-$c\", ATTR{status}=\"off\"
 "
     done
-    printf '%s\n%s%s\n' "# op13-desktop (profile data): connectors that are never a screen stay off," \
-        "$rules" "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP\", GROUP=\"video\", MODE=\"0660\"" \
+    printf '%s\n%s%s%s\n' "# op13-desktop (profile data): connectors that are never a screen stay off," \
+        "$rules" \
+        "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP\", GROUP=\"video\", MODE=\"0660\"
+" \
+        "SUBSYSTEM==\"backlight\", RUN+=\"/usr/bin/chgrp video /sys/class/backlight/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/backlight/%k/brightness\"
+" \
         > "$root/usr/lib/udev/rules.d/71-op13-desktop.rules"
     # sway on a phone: no keyboard at first, so a terminal comes up with it.
     printf '%s\n' "# op13-desktop: sway's own config plus a terminal at start." \
         "# Your ~/.config/sway/config replaces this file." \
         "include /etc/sway/config" "exec foot" > "$root/usr/share/op13/sway.conf"
-    cat > "$root/etc/systemd/system/$UNIT" <<'UNIT'
+    # Standard systemd user units, enabled for the account by setup: no
+    # system-level desktop service, started by the user manager that logind
+    # runs for a lingering user.
+    for c in sway hyprland; do
+        cat > "$root/etc/systemd/user/$c.service" <<'UNIT'
 [Unit]
-Description=Desktop on the phone screen (op13-desktop; sway unless /etc/op13/desktop says otherwise)
-Wants=seatd.service
-After=seatd.service systemd-user-sessions.service op13-display.service
-Conflicts=op13-screen.service
+Description=Wayland desktop on the phone screen
+Wants=dbus.socket
+After=dbus.socket
 
 [Service]
-ExecStartPre=+/usr/local/bin/op13-desktop backlight
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+ExecStartPre=/usr/local/bin/op13-desktop backlight
 ExecStart=/usr/local/bin/op13-desktop run
-PAMName=login
 Restart=on-failure
 RestartSec=3
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
 UNIT
+    done
 }
 
 gpu_ref() {
@@ -149,6 +158,12 @@ gpu_setup() {
     [ -n "$pkg" ] || die "no built op13-turnip-kgsl package"
     pacman -U --noconfirm "$pkg" >/dev/null || die "cannot install $(basename "$pkg")"
     pacman -Q op13-turnip-kgsl >/dev/null || die "op13-turnip-kgsl is not installed"
+    # The udev rule arrives after boot, so the node made at boot is still
+    # root-only and Zink fails with VK_ERROR_INITIALIZATION_FAILED.
+    if command -v udevadm >/dev/null; then
+        udevadm control --reload-rules 2>/dev/null || true
+        udevadm trigger --action=change /dev/kgsl-3d0 2>/dev/null || true
+    fi
     echo "GPU driver installed: $(basename "$pkg")"
 }
 
@@ -185,7 +200,8 @@ hyprphone_setup() {
 }
 
 setup() {
-    local set="${1:-desktop}" comp user
+    local set="${1:-desktop}" comp user home="" uid="" gid="" ud l
+    local links
     user="${OP13_DESKTOP_USER:-$(head -n 1 /etc/op13/user 2>/dev/null || true)}"
     case "$set" in
         desktop) comp=sway ;;
@@ -193,9 +209,14 @@ setup() {
         *) die "no desktop set $set" ;;
     esac
     command -v seatd >/dev/null || die "seatd is not installed"
-    [ -f "/etc/systemd/system/$UNIT" ] || die "no $UNIT in this root"
+    [ -f "/etc/systemd/user/$comp.service" ] || die "no $comp.service in this root"
     if [ -n "$user" ] && [ "$user" != root ]; then
         id "$user" >/dev/null 2>&1 || die "no user $user"
+        home="$(getent passwd "$user" | cut -d: -f6)"
+        uid="$(id -u "$user")"
+        gid="$(id -g "$user")"
+    else
+        home="${HOME:-/root}"
     fi
     getent group seat >/dev/null || groupadd -r seat
     getent group input >/dev/null || groupadd -r input
@@ -203,15 +224,45 @@ setup() {
         gpu_setup
         hyprphone_setup "$user"
     fi
-    mkdir -p /etc/op13 /etc/systemd/system/multi-user.target.wants "/etc/systemd/system/$UNIT.d"
-    if [ -n "$user" ] && [ "$user" != root ]; then
-        usermod -a -G seat,video,input "$user"
-        # No seatd session without a VT; the compositor opens card0 and the
-        # input devices itself, and the runtime dir may not exist yet.
-        printf '[Service]\nUser=%s\nSupplementaryGroups=seat video input\nExecStartPre=+install -d -m 0700 -o %s -g %s /run/user/%s\n' \
-            "$user" "$user" "$(id -g "$user")" "$(id -u "$user")" > "/etc/systemd/system/$UNIT.d/user.conf"
+    mkdir -p /etc/op13
+    if [ -n "$uid" ]; then
+        usermod -a -G seat,video,input,audio "$user"
+        # Standard systemd user session at boot: logind starts user@UID for
+        # a lingering user; it gets the device groups from /etc/group and
+        # /run/user/UID from user-runtime-dir@UID. No seatd session without
+        # a VT: the compositor opens card0 and input itself.
+        install -d -m 0755 /var/lib/systemd/linger
+        : > "/var/lib/systemd/linger/$user"
+        chmod 0644 "/var/lib/systemd/linger/$user"
+    fi
+    ud="$home/.config/systemd/user"
+    if [ -n "$uid" ]; then
+        install -d -m 0755 -o "$user" -g "$gid" "$home/.config" "$ud" \
+            "$ud/default.target.wants" "$ud/sockets.target.wants" "$ud/pipewire.service.wants"
     else
-        rm -f "/etc/systemd/system/$UNIT.d/user.conf"
+        install -d -m 0755 "$home/.config" "$ud" "$ud/default.target.wants" \
+            "$ud/sockets.target.wants" "$ud/pipewire.service.wants"
+    fi
+    # The same links systemctl --user enable makes: the compositor and the
+    # audio stack's own units.
+    links=(
+        "default.target.wants/$comp.service|/etc/systemd/user/$comp.service"
+        "default.target.wants/pipewire.service|/usr/lib/systemd/user/pipewire.service"
+        "default.target.wants/pipewire-pulse.service|/usr/lib/systemd/user/pipewire-pulse.service"
+        "sockets.target.wants/pipewire.socket|/usr/lib/systemd/user/pipewire.socket"
+        "sockets.target.wants/pipewire-pulse.socket|/usr/lib/systemd/user/pipewire-pulse.socket"
+        "pipewire.service.wants/wireplumber.service|/usr/lib/systemd/user/wireplumber.service"
+        "pipewire-session-manager.service|/usr/lib/systemd/user/wireplumber.service"
+    )
+    for l in "${links[@]}"; do
+        ln -sfn "${l#*|}" "$ud/${l%%|*}"
+        if [ -n "$uid" ]; then chown -h "$user:$gid" "$ud/${l%%|*}"; fi
+    done
+    # Our udev rule runs only when triggered under the live boot's masked
+    # coldplug; trigger the backlight now so the user can wake it.
+    if command -v udevadm >/dev/null; then
+        udevadm control --reload-rules 2>/dev/null || true
+        udevadm trigger --action=change --subsystem-match=backlight 2>/dev/null || true
     fi
     printf 'COMPOSITOR=%s\n' "$comp" > "$CONF"
     # Hyprland 0.57 reads Lua: its own example, then the phone's panel and
@@ -226,10 +277,11 @@ setup() {
     fi
     # Plain links, the same as systemctl enable: busybox runs PID 1 here.
     ln -sf /usr/lib/systemd/system/seatd.service /etc/systemd/system/multi-user.target.wants/seatd.service
-    ln -sf "../$UNIT" "/etc/systemd/system/multi-user.target.wants/$UNIT"
-    # The installer's screen shows the SSH address; the desktop replaces it.
-    rm -f /etc/systemd/system/multi-user.target.wants/op13-screen.service
-    echo "desktop on for ${user:-root}: $UNIT ($comp)"
+    # The installer's screen (and the old custom system service) give way to
+    # the user session.
+    rm -f /etc/systemd/system/multi-user.target.wants/op13-screen.service \
+        /etc/systemd/system/multi-user.target.wants/op13-desktop.service
+    echo "desktop on for ${user:-root}: $comp.service (systemd user session)"
 }
 
 backlight() {
@@ -260,6 +312,17 @@ run() {
     # panel's cursor plane failed in legacy mode, so the cursor is drawn.
     export WLR_RENDERER="${WLR_RENDERER:-gles2}" WLR_NO_HARDWARE_CURSORS=1
     export WLR_DRM_DEVICES="${WLR_DRM_DEVICES:-$DRM_CARD}" XDG_SESSION_TYPE=wayland
+    # Under the systemd user unit the user bus is already there; by hand
+    # from a bare shell, use it if it exists, else give the compositor one
+    # of its own.
+    local dbus=()
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+        if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+        else
+            dbus=(dbus-run-session --)
+        fi
+    fi
     cd ~ 2>/dev/null || true
     if [ "$comp" = hyprland ]; then
         local args=()
@@ -269,13 +332,13 @@ run() {
             args+=(-c /usr/share/op13/hyprland.lua)
         # Hyprland refuses root unless told; a user account is the normal way.
         [ "$(id -u)" = 0 ] && args+=(--i-am-really-stupid)
-        exec dbus-run-session start-hyprland -- "${args[@]}"
+        exec "${dbus[@]}" start-hyprland -- "${args[@]}"
     fi
     if [ "$comp" = sway ] && [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/sway/config" ]; then
-        exec dbus-run-session sway -c /usr/share/op13/sway.conf
+        exec "${dbus[@]}" sway -c /usr/share/op13/sway.conf
     fi
     # shellcheck disable=SC2086
-    exec dbus-run-session $comp
+    exec "${dbus[@]}" $comp
 }
 
 case "${1:-}" in
