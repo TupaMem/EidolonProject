@@ -50,9 +50,11 @@ static struct {
     uint32_t crtc, conn, fb[2], pitch, w, h;
     uint8_t *map[2];
     size_t size;
-    int cur, flip, flip_fails;
+    int cur, flip, flip_fails, flipped;
     struct drm_mode_modeinfo mode;
 } drm = {.fd = -1, .flip = 1};
+// EIDOLON_UI_FLIP=0 (screen-run reads /etc/eidolon/ui.env): a mode set per
+// frame, never a page flip (a check for colours that change once flips start).
 
 static uint8_t *shadow;  // what LVGL draws into, copied to the panel per frame
 
@@ -228,6 +230,10 @@ static void drm_present(void)
             if (poll(&p, 1, 200) > 0)
                 (void)!read(drm.fd, ev, sizeof(ev));
             drm.cur = back;
+            if (!drm.flipped) {  // when the panel first goes from mode sets to flips
+                printf("eidolon-ui: first page flip at frame %d\n", frame);
+                drm.flipped = 1;
+            }
             drm.flip_fails = 0;
             goto next;
         }
@@ -4644,6 +4650,11 @@ int main(int argc, char **argv)
         sleep(2);
     }
     shadow = zalloc((size_t)drm.w * drm.h * 4);
+    const char *fe = getenv("EIDOLON_UI_FLIP");
+    if (fe && !strcmp(fe, "0")) {
+        drm.flip = 0;
+        printf("eidolon-ui: EIDOLON_UI_FLIP=0: mode set per frame\n");
+    }
 
     lv_init();
     lv_tick_set_cb(tick_ms);

@@ -329,7 +329,7 @@ class InstallerBuildsTests(unittest.TestCase):
             env = {"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out),
                    "PATH": f"{p / 'bin'}:{os.environ['PATH']}", "EIDOLON_LANG": "en"}
             r = installer("profiles", env)
-            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, GPU driver\tpkgs", r.stdout)
+            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, modem, Bluetooth, GPU driver\tpkgs", r.stdout)
             self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", r.stdout)
             self.assertIn("android\t0\tAndroid apps in windows (test)\tpkgs", r.stdout)
             r = installer("to_build $(packages_for base) sway eidolon-android eidolon-android-window", env)

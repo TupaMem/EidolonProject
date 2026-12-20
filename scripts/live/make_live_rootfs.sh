@@ -276,6 +276,8 @@ if [ ! -e /run/eidolon-display.done ]; then
     [ -x /usr/local/bin/eidolon-display-on ] && /usr/local/bin/eidolon-display-on
     : > /run/eidolon-display.done
 fi
+# Settings for the screen (EIDOLON_UI_FLIP=0: no page flips), KEY=VALUE lines.
+if [ -r /etc/eidolon/ui.env ]; then set -a; . /etc/eidolon/ui.env; set +a; fi
 # The desktop picked in the installer, once it is installed (AUTOSTART=1 in
 # /etc/eidolon/desktop): it takes the screen as the account user. When it
 # ends, this script ends and is started again; after five failed starts in a
