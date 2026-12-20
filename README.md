@@ -65,18 +65,37 @@ bootloader, or in Android with USB debugging:
 ```bash
 git clone https://github.com/TupaMem/EidolonProject
 cd EidolonProject
-bash scripts/live/eidolon-live-arch.sh [RUN_ID]
+./install.sh
 ```
 
-`RUN_ID` is a run of the `live-lineage.yml` workflow (the newest successful
-one without it). The Arch root comes from that run's `eidolon-arch-base.tar.gz`:
-the signed Arch Linux ARM tarball, checked and brought up to date with
-NetworkManager by the run. A tarball of your own still works as the first
-argument (with its `.sig` next to it), but it has no NetworkManager, so no
-Wi-Fi from the screen. The script checks every download, builds the Arch
-root on the PC with your SSH key, builds the boot image, `fastboot boot`s it
-and opens SSH. It asks before it shares the PC's internet with the phone or
-opens a firewall port.
+That is the whole install. `./install.sh` finds out which phone is plugged
+in, takes its profile from [`profiles/device/`](profiles/device/) and runs
+that profile's boot engine (for the OnePlus 13,
+`scripts/live/eidolon-live-arch.sh`). The engine takes the newest successful
+`live-lineage.yml` run, checks every download, builds the Arch root on the
+PC with your SSH key, builds the boot image, `fastboot boot`s it and opens
+SSH. It asks before it shares the PC's internet with the phone or opens a
+firewall port. `./install.sh --help` lists its switches: `--device NAME`,
+`--kernel lineage|rebuilt|RUN_ID`, `--run RUN_ID`, `--build-only`.
+
+Everything else happens on the phone, in the installer on its screen: Wi-Fi,
+package sets, your account. The phone downloads Arch packages from the
+mirrors itself. Our own packages (the GPU driver `eidolon-turnip-kgsl`,
+`eidolon-android`, `eidolon-android-window` and the rest of
+[`packages/`](packages/)) travel in the root as sources: when a chosen set
+needs one, the phone builds it itself after its `pacman -Syu`
+(`eidolon-build`, also by hand over SSH). The Android set also downloads the
+small Android's binaries (`eidolon-composer`, `eidolon-binder-stub`,
+`eidolon-aaudio-sink`) from this repository's release
+[`android-tools`](https://github.com/TupaMem/EidolonProject/releases/tag/android-tools),
+which `android-tools.yml` publishes (`eidolon-android-fetch`). What the phone
+built comes back to the PC's `~/.cache/eidolon/pkgs` while the script runs,
+so the next root carries it and the phone does not build it again.
+
+The engine still runs by itself (`bash scripts/live/eidolon-live-arch.sh
+[RUN_ID]`, or with a signed Arch Linux ARM tarball of your own as the first
+argument). The older manual steps (`scripts/live/eidolon-phone-makepkg.sh`,
+`scripts/host/eidolon-build-aaudio-sink.sh`) still work.
 
 Optional switches:
 
@@ -136,9 +155,10 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 
 | Path | What it is |
 | --- | --- |
-| `scripts/live/` | PC side: `eidolon-live-arch.sh`, the root builder, the image patcher. |
+| `install.sh` | The install in one command: finds the phone and its profile, runs its engine. |
+| `scripts/live/` | PC side: `eidolon-live-arch.sh` (the engine), the root builder, the image patcher. |
 | `ci/live/` | The live ramdisk: busybox, stage 2 (`ci/live/stage2/init`), the QEMU checks. |
-| `scripts/arch/` | Scripts inside the Arch root (`eidolon-*`). |
+| `scripts/arch/` | Scripts inside the Arch root (`eidolon-*`), with `eidolon-build` (our packages built on the phone) and `eidolon-android-fetch`. |
 | `scripts/lineage/` | Download and take apart the official LineageOS build. |
 | `scripts/host/` | Read-only backup of the phone's partitions, test helpers. |
 | `ci/linux/` | The rebuilt LineageOS kernel (optional path). |

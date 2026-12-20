@@ -389,7 +389,7 @@ class OnDeviceSetupTests(unittest.TestCase):
         self.assertIn('install -D -m 0755 "$EIDOLON_SETUP" "$root/usr/local/bin/eidolon-setup"', s)
         self.assertIn("HandlePowerKey=ignore", s)
         arch = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
-        self.assertIn("scripts/arch/eidolon-setup.sh", arch[arch.index("RS_SHA="):])
+        self.assertIn("make_live_rootfs.sh scripts/arch -type f", arch[arch.index("RS_SHA="):])
 
 
 class FirmwareSourceTests(unittest.TestCase):
@@ -653,9 +653,11 @@ class MicroSystemTests(unittest.TestCase):
             self.assertIn(want, s)
         arch = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
         rs = arch[arch.index("RS_SHA="):arch.index("QCOM_TOOLS=")]
+        # The root's name changes with anything in scripts/arch.
+        self.assertIn("make_live_rootfs.sh scripts/arch -type f", rs)
         for n in ("eidolon-firstboot", "eidolon-logs", "eidolon-klog", "eidolon-doctor", "eidolon-netd", "eidolon-wifi",
-                  "eidolon-xfer", "eidolon-diag", "eidolon-app"):
-            self.assertIn(f"scripts/arch/{n}.sh", rs)
+                  "eidolon-xfer", "eidolon-diag", "eidolon-app", "eidolon-build", "eidolon-android-fetch"):
+            self.assertTrue((ROOT / f"scripts/arch/{n}.sh").is_file(), n)
         self.assertIn('install -D -m 0755 "$ARCH_SCRIPTS/eidolon-xfer.sh" "$root/usr/local/bin/eidolon-xfer"', s)
         self.assertIn("eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app", s)
         for want in ('--stage2 "$REPO/ci/live/stage2/init"', "eidolon-firstboot --now", "eidolon-logs -",

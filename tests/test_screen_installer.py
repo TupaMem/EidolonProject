@@ -520,8 +520,10 @@ class InstallerImageTests(unittest.TestCase):
         self.assertIn('TARBALL="$LIVE/eidolon-arch-base.tar.gz"', a)
         self.assertIn('case "${EIDOLON_EFS:-1}" in', a)
         rs = a[a.index("RS_SHA="):a.index("QCOM_TOOLS=")]
-        for n in ("eidolon-installer.sh", "eidolon-modem-auto.sh", "install.profiles"):
-            self.assertIn(n, rs)
+        # The whole of scripts/arch (installer, modem-auto, install.profiles)
+        # and the package sources the phone builds from.
+        self.assertIn("make_live_rootfs.sh scripts/arch -type f", rs)
+        self.assertIn("-path 'packages/eidolon-*'", rs)
         # Something that is neither a run id nor an existing file is refused.
         r = subprocess.run(["bash", str(ROOT / "scripts/live/eidolon-live-arch.sh"), "12;x"],
                            env=dict(os.environ, EIDOLON_WORK=tempfile.mkdtemp(), EIDOLON_NO_PULL="1"),
@@ -713,7 +715,7 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn('bash "$ARCH_SCRIPTS/eidolon-desktop.sh" files "$root"', s)
         self.assertIn('"$root/usr/lib/eidolon/pkgs/"', s)
         a = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
-        self.assertIn('"$REPO/scripts/arch/eidolon-desktop.sh"', a)
+        self.assertIn("make_live_rootfs.sh scripts/arch -type f", a)
         self.assertIn('EIDOLON_LOCAL_PKGS="$LOCAL_PKGS"', a)
         m = (ROOT / "scripts/live/eidolon-phone-makepkg.sh").read_text()
         self.assertIn("--fetch", m)

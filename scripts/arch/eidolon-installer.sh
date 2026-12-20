@@ -65,11 +65,14 @@ LIVE="${EIDOLON_LIVE_RUN:-/run/eidolon-live}"
 # profile: packages built on the phone that the image carries
 # (eidolon-phone-makepkg.sh), offered as the local repository [eidolon]
 LOCAL_PKGS="${EIDOLON_LOCAL_PKGS:-/usr/lib/eidolon/pkgs}"
+# profile: the sources of our packages the image carries (packages/ of the
+# repository); eidolon-build makes a package from them on the phone itself
+PKG_SRC="${EIDOLON_PKG_SRC:-/usr/share/eidolon/packages}"
 LOCAL_REPO="${EIDOLON_LOCAL_REPO:-/var/lib/eidolon/repo}"
 PACMAN_CONF="${EIDOLON_PACMAN_CONF:-/etc/pacman.conf}"
 # profile: sets that still set something up once their packages are in:
 # SET:TOOL, space separated; the installer runs "TOOL setup SET"
-SET_SETUP="${EIDOLON_SET_SETUP:-desktop:eidolon-desktop hyprland:eidolon-desktop}"
+SET_SETUP="${EIDOLON_SET_SETUP:-desktop:eidolon-desktop hyprland:eidolon-desktop android:eidolon-android-fetch}"
 
 RUN=/run/eidolon
 ST="$RUN/install.state"
@@ -233,12 +236,30 @@ join() {
 }
 
 # A set that names one of our own packages (eidolon-*) is there only when the
-# image carries that package (built on the phone, see LOCAL_PKGS).
+# image carries that package (built on the phone, see LOCAL_PKGS) or its
+# sources, so the phone can build it during the install (eidolon-build).
 set_available() {
     local p
     for p in $1; do
-        case "$p" in eidolon-*) ls "$LOCAL_PKGS/$p"-[0-9]*.pkg.tar.* >/dev/null 2>&1 || return 1 ;; esac
+        case "$p" in eidolon-*)
+            [ -f "$PKG_SRC/$p/PKGBUILD" ] && continue
+            ls "$LOCAL_PKGS/$p"-[0-9]*.pkg.tar.* >/dev/null 2>&1 || return 1 ;;
+        esac
     done
+}
+
+# Of the packages given, ours (eidolon-*) that the phone still has to build:
+# their sources are here and no package of that version is built yet
+# (eidolon-build list).
+to_build() {
+    local p built
+    built="$(EIDOLON_PKG_SRC="$PKG_SRC" EIDOLON_LOCAL_PKGS="$LOCAL_PKGS" eidolon-build list 2>/dev/null || true)"
+    for p in "$@"; do
+        case "$p" in eidolon-*) ;; *) continue ;; esac
+        printf '%s\n' "$built" | awk -F '\t' -v n="$p" '$1 == n && $3 == 0 { f = 1 } END { exit !f }' &&
+            printf '%s\n' "$p"
+    done
+    return 0
 }
 
 profiles() {
@@ -382,7 +403,8 @@ search() {
 }
 
 install_bg() {
-    local pkgs total base dl now n done_n line ids=() own=() p missing=""
+    local pkgs total base dl now n done_n line ids=() own=() p missing="" build="" built_files=""
+    local p_dl=80 p_inst=99 i nb
     local t_start t_stage now_t rate log_t log_dl dl_now elapsed avg
     IN_BG=1
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do ids+=("$1"); shift; done
@@ -430,6 +452,17 @@ install_bg() {
     fi
     # Your own account (eidolon-installer user) uses sudo.
     [ -s /etc/eidolon/user ] && pkgs="${pkgs:+$pkgs }sudo"
+    # Our packages that are not built yet wait for the system to be up to
+    # date, then the phone builds them (base-devel comes with the upgrade).
+    # shellcheck disable=SC2086
+    build="$(to_build $pkgs | tr '\n' ' ')"; build="${build% }"
+    if [ -n "$build" ]; then
+        logv "to build on the phone: $build"
+        line=""
+        for p in $pkgs; do case " $build " in *" $p "*) ;; *) line="$line $p" ;; esac; done
+        pkgs="${line# } base-devel"
+        p_dl=60; p_inst=75
+    fi
     put running 3 "$(L 'Считаю, что скачать' 'Working out what to download')"
     t_stage="$(date +%s)"
     extra="$(grep -v '^#' /usr/lib/eidolon/firstboot.pkgs 2>/dev/null | tr -s ' \n' ' ')"
@@ -457,9 +490,9 @@ install_bg() {
         done_n="$(grep -cE '^(\( *[0-9]+/[0-9]+\) )?(installing|upgrading|reinstalling|downgrading) ' "$LOG" || true)"
         if [ "${done_n:-0}" -gt 0 ]; then
             [ "$done_n" -le "$n" ] || n=$done_n
-            put running $((80 + done_n * 19 / n)) "$(L "Устанавливаю $done_n из $n" "Installing $done_n of $n")"
+            put running $((p_dl + done_n * (p_inst - p_dl) / n)) "$(L "Устанавливаю $done_n из $n" "Installing $done_n of $n")"
         else
-            put running $((5 + dl * 75 / total)) "$(L "Скачано $((dl / 1048576)) из $((total / 1048576)) МиБ" "Downloaded $((dl / 1048576)) of $((total / 1048576)) MiB")"
+            put running $((5 + dl * (p_dl - 5) / total)) "$(L "Скачано $((dl / 1048576)) из $((total / 1048576)) МиБ" "Downloaded $((dl / 1048576)) of $((total / 1048576)) MiB")"
         fi
         now_t="$(date +%s)"
         if [ $((now_t - log_t)) -ge 10 ]; then
@@ -473,6 +506,33 @@ install_bg() {
     done
     logv "stage pacman: $(( $(date +%s) - t_stage ))s"
     if wait "$fb"; then
+        if [ -n "$build" ]; then
+            # Each of our packages is built here (eidolon-build: makepkg as a
+            # build user), then installed with what it needs.
+            set -- $build; nb=$#; i=0
+            for p in $build; do
+                t_stage="$(date +%s)"
+                put running $((p_inst + i * 20 / nb)) "$(L "Собираю на телефоне: $p ($((i + 1)) из $nb), это долго" "Building on the phone: $p ($((i + 1)) of $nb), this takes a while")"
+                if ! line="$(EIDOLON_PKG_SRC="$PKG_SRC" EIDOLON_LOCAL_PKGS="$LOCAL_PKGS" eidolon-build "$p" 2>>"$LOG")"; then
+                    logv "error: build of $p failed"
+                    put error 0 "$(L "Сборка $p не удалась, смотрите eidolon-installer log" "Building $p failed; see eidolon-installer log")"
+                    return 1
+                fi
+                built_files="$built_files $line"
+                logv "stage build $p: $(( $(date +%s) - t_stage ))s"
+                i=$((i + 1))
+            done
+            t_stage="$(date +%s)"
+            put running 96 "$(L 'Ставлю собранные пакеты' 'Installing the packages built here')"
+            # shellcheck disable=SC2086
+            if ! pacman -U --needed --noconfirm $built_files >> "$LOG" 2>&1; then
+                logv "error: installing the built packages failed"
+                put error 0 "$(L 'Собранные пакеты не встали, смотрите eidolon-installer log' 'The packages built here did not install; see eidolon-installer log')"
+                return 1
+            fi
+            local_repo >> "$LOG" 2>&1 || logv "local repository not updated: $(tail -n 1 "$LOG")"
+            logv "stage install-built: $(( $(date +%s) - t_stage ))s"
+        fi
         t_stage="$(date +%s)"
         put running 99 "$(L 'Настраиваю выбранные наборы' 'Setting up the chosen sets')"
         if ! set_setup "${ids[@]}"; then

@@ -1,12 +1,16 @@
 # Device profile: OnePlus 13 (dodge, China model PJZ110 tested), on the
 # sm8750 SoC profile. Values copied from the scripts' "# profile:" blocks on
-# 2026-12-20 and from docs/UNIVERSAL_LAYER.md; the scripts do not read this
-# file yet (profiles/README.md).
+# 2026-12-20 and from docs/UNIVERSAL_LAYER.md. ./install.sh reads [match] and
+# [install]; the other scripts do not read this file yet (profiles/README.md).
 
 [match]
 model = "OnePlus 13"
 codename = "dodge"
 soc = "sm8750"
+
+[install]                # ./install.sh in the repository's root
+engine = "scripts/live/eidolon-live-arch.sh"   # live boot on the stock LineageOS kernel
+products = ["dodge"]     # what fastboot getvar product or ro.product.device may say, beside codename
 
 [fastboot]               # scripts/ci/image_check.py reads this (the image check)
 max_download_size = 805306368   # fastboot getvar max-download-size, 2026-12-18 (768 MiB)

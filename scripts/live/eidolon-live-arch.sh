@@ -259,16 +259,12 @@ esac
 
 # --- Arch root and boot image ---------------------------------------------------
 # The root is built again when make_live_rootfs.sh changes (its hash is in the name).
-RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/eidolon-setup.sh" \
-    "$REPO/scripts/arch/eidolon-coproc.sh" "$REPO/scripts/arch/eidolon-modem-start.sh" \
-    "$REPO/scripts/arch/eidolon-xfer.sh" "$REPO/scripts/arch/eidolon-pacman-init.sh" \
-    "$REPO/scripts/arch/eidolon-firstboot.sh" \
-    "$REPO/scripts/arch/eidolon-logs.sh" "$REPO/scripts/arch/eidolon-klog.sh" \
-    "$REPO/scripts/arch/eidolon-doctor.sh" "$REPO/scripts/arch/eidolon-netd.sh" \
-    "$REPO/scripts/arch/eidolon-wifi.sh" "$REPO/scripts/arch/eidolon-installer.sh" \
-    "$REPO/scripts/arch/eidolon-modem-auto.sh" "$REPO/scripts/arch/install.profiles" \
-    "$REPO/scripts/arch/eidolon-desktop.sh" "$REPO/scripts/arch/eidolon-diag.sh" \
-    "$REPO/scripts/arch/eidolon-app.sh" | sha256sum | cut -c1-8)"
+# Everything the root builder puts in: its own script, scripts/arch and the
+# sources of our packages (the phone builds them itself, eidolon-build). A
+# change to any of them rebuilds the root.
+RS_SHA="$(cd "$REPO" && { find -L scripts/live/make_live_rootfs.sh scripts/arch -type f
+        find -L packages -path 'packages/eidolon-*' -type f ! -path '*/src/*' ! -path '*/pkg/*' ! -name '*.pkg.tar.*'; } |
+    LC_ALL=C sort | while IFS= read -r f; do printf '%s\n' "$f"; cat -- "$f"; done | sha256sum | cut -c1-8)"
 # qrtr, pd-mapper, rmtfs, tqftpserv: built by the same live-lineage run.
 QCOM_TOOLS=""; QTAG=""
 if [ -f "$LIVE/eidolon-qcom-tools.tar.gz" ]; then
@@ -677,12 +673,38 @@ pull_logs() {
     fi
     rm -f "$LOGS/.pull.tar.gz"; return 1
 }
+# Packages the phone built itself (eidolon-build, during the install) come
+# to this PC's cache too, so the next root carries them and the phone does
+# not build them again. Only files the cache lacks are copied; an older
+# build of the same package goes.
+PKG_CACHE="${EIDOLON_PKGS:-$HOME/.cache/eidolon/pkgs}"
+pull_pkgs() {
+    local list f name
+    # shellcheck disable=SC2086
+    list="$(timeout 30 ssh $SSH_OPTS -o ConnectTimeout=5 "root@$PHONE_ADDR" \
+        'cd /usr/lib/eidolon/pkgs 2>/dev/null && ls -1 -- *.pkg.tar.* 2>/dev/null' 2>/dev/null)" || return 0
+    mkdir -p "$PKG_CACHE"
+    for f in $list; do
+        case "$f" in *.sig|*[!A-Za-z0-9@._+:-]*) continue ;; esac
+        [ -f "$PKG_CACHE/$f" ] && continue
+        # NAME-VERSION-RELEASE-ARCH.pkg.tar.EXT
+        name="$(printf '%s\n' "$f" | sed -E 's/-[^-]+-[^-]+-[^-]+\.pkg\.tar\.[a-z0-9]+$//')"
+        [ -n "$name" ] && [ "$name" != "$f" ] || continue
+        # shellcheck disable=SC2086
+        timeout 600 ssh $SSH_OPTS -o ConnectTimeout=5 "root@$PHONE_ADDR" "cat -- '/usr/lib/eidolon/pkgs/$f'" \
+            > "$PKG_CACHE/.$f.part" 2>/dev/null && [ -s "$PKG_CACHE/.$f.part" ] || { rm -f "$PKG_CACHE/.$f.part"; continue; }
+        find "$PKG_CACHE" -maxdepth 1 -name "$name-[0-9]*.pkg.tar.*" -delete
+        mv -f "$PKG_CACHE/.$f.part" "$PKG_CACHE/$f"
+        say "built on the phone, kept on this PC: $PKG_CACHE/$f"
+    done
+}
 start_log_puller() {
-    ( while sleep 300; do pull_logs || true; done ) &
+    ( while sleep 300; do pull_logs || true; pull_pkgs || true; done ) &
     PULLER=$!
 }
 cleanup() {
     [ -z "$PULLER" ] || kill "$PULLER" 2>/dev/null || true
+    pull_pkgs || true
     if pull_logs; then
         stamp_="$(date +%Y%m%d-%H%M%S)"
         cp -f "$LOGS/latest.tar.gz" "$LOGS/eidolon-logs-$stamp_.tar.gz" && say "phone logs: $LOGS/eidolon-logs-$stamp_.tar.gz"

@@ -1,0 +1,274 @@
+"""./install.sh in the root, the phone building our packages itself, and the
+android-tools release the phone downloads from."""
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "scripts/arch/eidolon-build.sh"
+FETCH = ROOT / "scripts/arch/eidolon-android-fetch.sh"
+INSTALLER = ROOT / "scripts/arch/eidolon-installer.sh"
+PROFILES = ROOT / "scripts/arch/install.profiles"
+
+
+def run(cmd, env=None, **kw) -> subprocess.CompletedProcess:
+    e = dict(os.environ)
+    e.update(env or {})
+    return subprocess.run(cmd, env=e, capture_output=True, text=True, timeout=60,
+                          stdin=subprocess.DEVNULL, **kw)
+
+
+def fake_tree(d: Path) -> Path:
+    """install.sh and the profiles in a copy, with an engine that only reports."""
+    t = d / "repo"
+    (t / "scripts/live").mkdir(parents=True)
+    shutil.copy(ROOT / "install.sh", t / "install.sh")
+    shutil.copytree(ROOT / "profiles", t / "profiles")
+    (t / "scripts/live/eidolon-live-arch.sh").write_text(
+        '#!/bin/sh\necho "engine device=$EIDOLON_DEVICE kernel=${EIDOLON_KERNEL:-} '
+        'nopull=$EIDOLON_NO_PULL args=$*"\n')
+    return t
+
+
+def bin_dir(d: Path, **tools: str) -> dict:
+    b = d / "bin"
+    b.mkdir(exist_ok=True)
+    for name, body in tools.items():
+        (b / name).write_text("#!/bin/sh\n" + body)
+        (b / name).chmod(0o755)
+    return {"PATH": f"{b}:/usr/bin:/bin", "EIDOLON_NO_PULL": "1"}
+
+
+class InstallShTests(unittest.TestCase):
+    def test_it_is_in_the_root_and_executable(self) -> None:
+        p = ROOT / "install.sh"
+        self.assertTrue(p.is_file())
+        self.assertTrue(os.access(p, os.X_OK))
+        r = run(["bash", str(p), "--help"], {"EIDOLON_NO_PULL": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("./install.sh", r.stdout)
+
+    def test_bad_arguments_are_refused(self) -> None:
+        for args in (["--what"], ["--device", "../x"], ["--run", "12;x"], ["--kernel", "x;y"]):
+            r = run(["bash", str(ROOT / "install.sh"), *args], {"EIDOLON_NO_PULL": "1"})
+            self.assertNotEqual(r.returncode, 0, args)
+
+    def test_phone_in_fastboot_picks_its_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            t = fake_tree(Path(d))
+            env = bin_dir(Path(d), fastboot='case "$1" in devices) echo "abc fastboot";; '
+                                            'getvar) echo "product: dodge" >&2;; esac\n')
+            r = run(["bash", str(t / "install.sh"), "--kernel", "50287829427", "--run", "123"], env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("engine device=oneplus-dodge kernel=50287829427 nopull=1 args=123", r.stdout)
+
+    def test_unknown_phone_is_not_booted(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            t = fake_tree(Path(d))
+            env = bin_dir(Path(d), fastboot='case "$1" in devices) echo "abc fastboot";; '
+                                            'getvar) echo "product: kona" >&2;; esac\n')
+            r = run(["bash", str(t / "install.sh")], env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('"kona"', r.stderr)
+            self.assertNotIn("engine", r.stdout)
+            # Named by hand, it goes.
+            r = run(["bash", str(t / "install.sh"), "--device", "oneplus-dodge"], env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_android_device_name_and_no_phone(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            t = fake_tree(Path(d))
+            env = bin_dir(Path(d), adb='case "$1" in get-state) echo device;; shell) echo dodge;; esac\n')
+            r = run(["bash", str(t / "install.sh")], env)
+            self.assertIn("device=oneplus-dodge", r.stdout, r.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            t = fake_tree(Path(d))
+            r = run(["bash", str(t / "install.sh")], bin_dir(Path(d)))
+            self.assertIn("device=oneplus-dodge", r.stdout, r.stderr)
+            self.assertIn("only profile", r.stderr)
+
+    def test_profile_names_an_engine_that_exists(self) -> None:
+        s = (ROOT / "profiles/device/oneplus-dodge.toml").read_text()
+        self.assertIn('engine = "scripts/live/eidolon-live-arch.sh"', s)
+        self.assertTrue((ROOT / "scripts/live/eidolon-live-arch.sh").is_file())
+
+    def test_readme_starts_with_it(self) -> None:
+        r = (ROOT / "README.md").read_text()
+        self.assertIn("./install.sh", r[r.index("## Quick start"):])
+
+
+def write_pkg(src: Path, name: str, ver: str = "1.0", rel: str = "1", deps: str = "") -> None:
+    (src / name).mkdir(parents=True)
+    (src / name / "PKGBUILD").write_text(
+        f"pkgname={name}\npkgver={ver}\npkgrel={rel}\narch=(any)\ndepends=({deps})\nmakedepends=(gcc)\n")
+
+
+class PhoneBuildTests(unittest.TestCase):
+    def lib(self, code: str, env: dict) -> subprocess.CompletedProcess:
+        return run(["bash", "-c", f'. "{BUILD}"\n{code}'], dict(env, EIDOLON_BUILD_LIB="1"))
+
+    def test_list_and_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            src, out = Path(d) / "src", Path(d) / "out"
+            out.mkdir()
+            write_pkg(src, "eidolon-lp")
+            write_pkg(src, "eidolon-android", "0.1", "3", "lxc eidolon-lp 'glibc>=2'")
+            (out / "eidolon-lp-1.0-1-aarch64.pkg.tar.zst").write_bytes(b"x")
+            # An older build does not count.
+            (out / "eidolon-android-0.1-2-any.pkg.tar.zst").write_bytes(b"x")
+            env = {"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out)}
+            r = run(["bash", str(BUILD), "list"], env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(r.stdout.splitlines()),
+                             ["eidolon-android\t0.1-3\t0", "eidolon-lp\t1.0-1\t1"])
+            r = self.lib("our_deps eidolon-android", env)
+            self.assertEqual(r.stdout.split(), ["eidolon-lp"])
+
+    def test_build_with_its_own_dependency_first(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            src, out = p / "src", p / "out"
+            write_pkg(src, "eidolon-lp")
+            write_pkg(src, "eidolon-android", "0.1", "3", "lxc eidolon-lp")
+            log = p / "log"
+            env = bin_dir(p,
+                id='[ "$1" = -u ] && echo 0 || exit 0\n',
+                useradd="exit 0\n", chown="exit 0\n", fakeroot="exit 0\n",
+                runuser='while [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
+                # pacman -T: everything is missing; -S/-U: logged.
+                pacman=f'echo "pacman $*" >> {log}\n'
+                       'if [ "$1" = -T ]; then shift; for a; do echo "$a"; done; exit 127; fi\n',
+                makepkg='exec bash -c \'. ./PKGBUILD; echo x > "$pkgname-$pkgver-$pkgrel-any.pkg.tar.zst"\'\n')
+            env.update({"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out),
+                        "EIDOLON_BUILD_DIR": str(p / "b"), "EIDOLON_BUILD_LOGS": str(p / "logs")})
+            r = run(["bash", str(BUILD), "eidolon-android"], env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.split(), [str(out / "eidolon-lp-1.0-1-any.pkg.tar.zst"),
+                                                str(out / "eidolon-android-0.1-3-any.pkg.tar.zst")])
+            calls = log.read_text()
+            self.assertIn("pacman -U --needed --noconfirm --asdeps " + str(out / "eidolon-lp-1.0-1-any.pkg.tar.zst"), calls)
+            self.assertIn("pacman -S --needed --noconfirm --asdeps lxc gcc", calls)
+            # A second call builds nothing.
+            r = run(["bash", str(BUILD), "eidolon-android"], env)
+            self.assertIn("built already", r.stderr)
+
+    def test_it_refuses_odd_names_and_needs_root(self) -> None:
+        r = run(["bash", str(BUILD), "../x"], {"EIDOLON_PKG_SRC": "/nonexistent"})
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_root_carries_sources_and_tools(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        self.assertIn('"$root/usr/share/eidolon/packages"', s)
+        self.assertIn("tar -chf -", s)
+        for t in ("eidolon-build", "eidolon-android-fetch"):
+            self.assertIn(f"{t}.sh", s)
+        # The link of eidolon-lp's source points at a file that is there.
+        self.assertTrue((ROOT / "packages/eidolon-lp/eidolon-lp.c").resolve().is_file())
+
+    def test_built_packages_come_back_to_the_pc(self) -> None:
+        a = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
+        self.assertIn("pull_pkgs()", a)
+        self.assertIn("/usr/lib/eidolon/pkgs", a)
+
+
+def installer(code: str, env: dict) -> subprocess.CompletedProcess:
+    e = dict(env, EIDOLON_INSTALLER_LIB="1", EIDOLON_INSTALL_PROFILES=str(PROFILES))
+    return run(["bash", "-c", f'. "{INSTALLER}"\n{code}'], e)
+
+
+class InstallerBuildsTests(unittest.TestCase):
+    def test_sets_show_with_sources_and_build_what_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            src, out = p / "src", p / "out"
+            out.mkdir()
+            for n in ("eidolon-turnip-kgsl", "eidolon-android", "eidolon-android-window"):
+                write_pkg(src, n)
+            (out / "eidolon-android-1.0-1-any.pkg.tar.zst").write_bytes(b"x")
+            (p / "bin").mkdir()
+            shutil.copy(BUILD, p / "bin/eidolon-build")
+            env = {"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out),
+                   "PATH": f"{p / 'bin'}:{os.environ['PATH']}", "EIDOLON_LANG": "en"}
+            r = installer("profiles", env)
+            self.assertIn("desktop\t0\tDesktop: sway, GPU driver", r.stdout)
+            self.assertIn("android\t0\tAndroid apps in windows (test)", r.stdout)
+            r = installer("to_build eidolon-turnip-kgsl sway eidolon-android eidolon-android-window", env)
+            self.assertEqual(r.stdout.split(), ["eidolon-turnip-kgsl", "eidolon-android-window"])
+            # No sources and no package: the set is not offered.
+            r = installer("profiles", dict(env, EIDOLON_PKG_SRC=str(p / "none")))
+            self.assertNotIn("desktop", r.stdout)
+            self.assertNotIn("android\t", r.stdout)  # eidolon-android-window has neither
+
+    def test_android_set_fetches_the_binaries(self) -> None:
+        r = installer('echo "$SET_SETUP"', {})
+        self.assertIn("android:eidolon-android-fetch", r.stdout)
+
+    def test_install_builds_after_the_upgrade(self) -> None:
+        s = INSTALLER.read_text()
+        i = s.index("install_bg() {")
+        body = s[i:s.index("\nhandover() {", i)]
+        self.assertLess(body.index("eidolon-firstboot --now"), body.index("eidolon-build"))
+        self.assertIn("base-devel", body)
+        self.assertIn("pacman -U --needed --noconfirm $built_files", body)
+
+
+class AndroidFetchTests(unittest.TestCase):
+    def setup_release(self, d: Path, good: bool = True) -> dict:
+        rel = d / "rel"
+        rel.mkdir()
+        sums = []
+        for n in ("eidolon-composer", "eidolon-binder-stub"):
+            (rel / n).write_bytes(n.encode())
+            h = hashlib.sha256(n.encode()).hexdigest()
+            sums.append(f"{h if good else '0' * 64}  {n}")
+        (rel / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+        # curl: copies from the folder; -o FILE ... URL last.
+        env = bin_dir(d, curl=f'out=""; while [ $# -gt 1 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
+                              f'f="{rel}/${{1##*/}}"; [ -f "$f" ] || exit 22; cp "$f" "$out"\n')
+        env["EIDOLON_ANDROID_BIN"] = str(d / "dest")
+        return env
+
+    def test_downloads_and_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            env = self.setup_release(Path(d))
+            r = run(["bash", str(FETCH), "setup", "android"], env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((Path(d) / "dest/eidolon-composer").read_bytes(), b"eidolon-composer")
+            self.assertTrue(os.access(Path(d) / "dest/eidolon-binder-stub", os.X_OK))
+
+    def test_wrong_checksum_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            env = self.setup_release(Path(d), good=False)
+            r = run(["bash", str(FETCH)], env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse((Path(d) / "dest/eidolon-composer").exists())
+
+    def test_only_https(self) -> None:
+        r = run(["bash", str(FETCH)], {"EIDOLON_ANDROID_RELEASE": "http://example.org/x"})
+        self.assertNotEqual(r.returncode, 0)
+
+
+class ReleaseWorkflowTests(unittest.TestCase):
+    def test_release_job(self) -> None:
+        w = yaml.safe_load((ROOT / ".github/workflows/android-tools.yml").read_text())
+        job = w["jobs"]["release"]
+        self.assertEqual(job["needs"], ["aaudio-sink", "aosp-aidl"])
+        self.assertIn("refs/heads/main", job["if"])
+        self.assertIn("inputs.release", job["if"])
+        self.assertEqual(job["permissions"]["contents"], "write")
+        self.assertEqual(w["permissions"]["contents"], "read")
+        run_ = job["steps"][0]["run"]
+        for want in ("gh release create android-tools", "SHA256SUMS", "NOTICE", "LICENSE", "--prerelease"):
+            self.assertIn(want, run_)
+        # The fetch on the phone reads the same tag.
+        self.assertIn("releases/download/android-tools", FETCH.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

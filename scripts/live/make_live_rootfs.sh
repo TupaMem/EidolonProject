@@ -124,7 +124,7 @@ ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 EIDOLON_SETUP="$ARCH_SCRIPTS/eidolon-setup.sh"
 for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-xfer.sh eidolon-pacman-init.sh \
          eidolon-firstboot.sh eidolon-logs.sh eidolon-klog.sh eidolon-doctor.sh eidolon-netd.sh eidolon-wifi.sh \
-         eidolon-diag.sh eidolon-app.sh; do
+         eidolon-diag.sh eidolon-app.sh eidolon-build.sh eidolon-android-fetch.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
 # Where this root came from, for /etc/eidolon-release (stage 2 adds the boot's
@@ -137,6 +137,9 @@ EIDOLON_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
 EIDOLON_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
 EIDOLON_ROOT_TRIMMED=$EIDOLON_ROOT_TRIM"
 OLD_NAMES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/old-names-root.sh"
+# The sources of our packages, so the phone builds them itself (eidolon-build).
+PKG_SRC_DIR="$REPO_DIR/packages"
+export PKG_SRC_DIR
 export RELEASE_BUILD EIDOLON_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS OLD_NAMES_ROOT
 export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR EIDOLON_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS EIDOLON_UI_BIN EIDOLON_LOCAL_PKGS
 
@@ -319,7 +322,7 @@ MARK
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-xfer.sh" "$root/usr/local/bin/eidolon-xfer"
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-pacman-init.sh" "$root/usr/local/bin/eidolon-pacman-init"
     # First setup, logs and the health check, the same under both inits.
-    for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app; do
+    for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app eidolon-build eidolon-android-fetch; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
     mkdir -p "$root/var/log/eidolon" "$root/var/lib/eidolon" "$root/usr/lib/eidolon"
@@ -346,6 +349,13 @@ MARK
         cp -- "$EIDOLON_LOCAL_PKGS"/*.pkg.tar.* "$root/usr/lib/eidolon/pkgs/"
         echo "[+] local packages: $(ls "$root/usr/lib/eidolon/pkgs" | tr "\n" " ")"
     fi
+    # The sources of our own packages (eidolon-*): the installer has the phone
+    # build the ones a chosen set needs (eidolon-build). -h: a source that is
+    # a link into the repository goes as the file.
+    mkdir -p "$root/usr/share/eidolon/packages"
+    (cd "$PKG_SRC_DIR" && tar -chf - --exclude=src --exclude=pkg --exclude="*.pkg.tar.*" eidolon-*) |
+        tar -C "$root/usr/share/eidolon/packages" -xf -
+    echo "[+] package sources: $(ls "$root/usr/share/eidolon/packages" | tr "\n" " ")"
     # The screen itself, when it was built on the PC (see EIDOLON_UI_BIN).
     if [ -n "$EIDOLON_UI_BIN" ]; then
         install -D -m 0755 "$EIDOLON_UI_BIN" "$root/usr/lib/eidolon/eidolon-ui"
