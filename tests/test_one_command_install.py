@@ -212,6 +212,8 @@ class PhoneBuildTests(unittest.TestCase):
         w = yaml.safe_load((ROOT / ".github/workflows/eidolon-packages.yml").read_text())
         self.assertEqual(w["jobs"]["build"]["runs-on"], "ubuntu-24.04-arm")
         self.assertIn("eidolon-turnip-kgsl", w["jobs"]["build"]["steps"][1]["run"])
+        # The phone cannot package (no System V IPC for fakeroot): these come from CI.
+        self.assertIn("eidolon-lp eidolon-android eidolon-android-window", w["jobs"]["build"]["steps"][1]["run"])
         rel = w["jobs"]["release"]
         self.assertIn("inputs.release", rel["if"])
         self.assertIn("gh release create eidolon-packages", rel["steps"][0]["run"])

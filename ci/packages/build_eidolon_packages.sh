@@ -79,6 +79,8 @@ for n in "$@"; do
     tar -C "$REPO/packages" -chf - --exclude=src --exclude=pkg "$n" | tar -C "$R/home/eidolonbuild" -xf -
     in_root chown -R eidolonbuild: "/home/eidolonbuild/$n"
     deps="$(in_root bash -c "cd /home/eidolonbuild/$n && source ./PKGBUILD && echo \"\${depends[*]} \${makedepends[*]}\"")"
+    # Our own packages (eidolon-*) are not in the repositories; makepkg runs with --nodeps.
+    deps="$(for d in $deps; do case "$d" in eidolon-*) ;; *) printf '%s ' "$d" ;; esac; done)"
     echo "[*] dependencies: $deps"
     # shellcheck disable=SC2086
     in_root pacman -S --needed --noconfirm --noprogressbar --asdeps $sb $deps >/dev/null
