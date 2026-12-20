@@ -633,8 +633,9 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("gpu_setup\n        hyprphone_setup", src)
         self.assertIn("udev_refresh() {", src)
         self.assertIn("udevadm control --reload-rules", src)
-        self.assertIn("udevadm trigger --action=change --sysname-match=kgsl-3d0", src)
-        self.assertIn("udevadm trigger --action=change --subsystem-match=dma_heap", src)
+        self.assertIn("udevadm trigger --action=add --sysname-match=kgsl-3d0", src)
+        self.assertIn("udevadm trigger --action=add --subsystem-match=dma_heap", src)
+        self.assertIn("udevadm trigger --action=add --subsystem-match=input", src)
         self.assertNotIn("udevadm trigger --action=change /dev/kgsl-3d0", src)
         # No VT in this kernel: seatd refuses an inactive session, so the
         # desktop user needs the device groups, and a standard systemd user
@@ -648,7 +649,7 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("pipewire.service.wants/wireplumber.service|/usr/lib/systemd/user/wireplumber.service", src)
         self.assertIn("$home/.config/uwsm/env", src)
         self.assertIn("WLR_DRM_DEVICES=", src)
-        self.assertIn("udevadm trigger --action=change --subsystem-match=backlight", src)
+        self.assertIn("udevadm trigger --action=add --subsystem-match=backlight", src)
         self.assertIn("[ -S /run/seatd.sock ] && [ -e /sys/class/tty/tty0 ]", src)
         # printf treats a format starting with -- as an option; setup failed
         # on the phone after installing the GPU driver and hyprphone.
@@ -657,10 +658,12 @@ class DesktopSetTests(unittest.TestCase):
         subprocess.run(["bash", "-n", str(self.DESKTOP)], check=True)
         self.assertTrue(os.access(self.DESKTOP, os.X_OK))
 
-    def test_udev_refresh_triggers_gpu_heap_backlight(self) -> None:
+    def test_udev_refresh_triggers_gpu_heap_input_backlight(self) -> None:
         # 2026-12-20: the live root has udev coldplug masked; the GPU package
         # arrived after boot and its trigger ran before the new rule was
         # loaded, while op13-desktop passed a /dev path that matched nothing.
+        # Default input permissions need action=add on existing devices; a
+        # change event left /dev/input/event7 root-only (no touchpanel).
         src = self.DESKTOP.read_text()
         fn = src[src.index("udev_refresh() {"):src.index("\n}\n", src.index("udev_refresh() {")) + 3]
         with tempfile.TemporaryDirectory() as d:
@@ -672,9 +675,10 @@ class DesktopSetTests(unittest.TestCase):
             subprocess.run(["bash", "-c", script], check=True, capture_output=True)
             self.assertEqual(log.read_text().splitlines(), [
                 "control --reload-rules",
-                "trigger --action=change --sysname-match=kgsl-3d0",
-                "trigger --action=change --subsystem-match=dma_heap",
-                "trigger --action=change --subsystem-match=backlight",
+                "trigger --action=add --sysname-match=kgsl-3d0",
+                "trigger --action=add --subsystem-match=dma_heap",
+                "trigger --action=add --subsystem-match=input",
+                "trigger --action=add --subsystem-match=backlight",
             ])
 
     def test_root_and_host_carry_it(self) -> None:

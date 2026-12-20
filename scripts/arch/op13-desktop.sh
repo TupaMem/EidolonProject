@@ -95,16 +95,19 @@ gpu_ref() {
     printf '%s\n' "$b"
 }
 
-# The live boot masks udev's coldplug and rejects late SMMU binds, so rules
-# that arrive or change after boot run only when triggered. udevadm trigger
-# needs a sysfs match, not a /dev path (2026-12-20: /dev/kgsl-3d0 stayed
-# root-only, Zink failed with VK_ERROR_INITIALIZATION_FAILED).
+# The live boot masks udev's coldplug, so rules that arrive after boot and
+# default device permissions (such as the input group on /dev/input/event*)
+# only apply when triggered with action add. udevadm trigger needs a sysfs
+# match, not a /dev path (2026-12-20: /dev/kgsl-3d0 stayed root-only, Zink
+# failed with VK_ERROR_INITIALIZATION_FAILED; /dev/input/event7 stayed
+# root-only, so Hyprland had no touchpanel).
 udev_refresh() {
     command -v udevadm >/dev/null || return 0
     udevadm control --reload-rules 2>/dev/null || true
-    udevadm trigger --action=change --sysname-match=kgsl-3d0 2>/dev/null || true
-    udevadm trigger --action=change --subsystem-match=dma_heap 2>/dev/null || true
-    udevadm trigger --action=change --subsystem-match=backlight 2>/dev/null || true
+    udevadm trigger --action=add --sysname-match=kgsl-3d0 2>/dev/null || true
+    udevadm trigger --action=add --subsystem-match=dma_heap 2>/dev/null || true
+    udevadm trigger --action=add --subsystem-match=input 2>/dev/null || true
+    udevadm trigger --action=add --subsystem-match=backlight 2>/dev/null || true
 }
 
 # op13-turnip-kgsl on the phone, from this repository's package sources on

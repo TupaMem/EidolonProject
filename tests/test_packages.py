@@ -424,7 +424,7 @@ class TurnipKgslTests(unittest.TestCase):
         self.assertIn("install=op13-turnip-kgsl.install", t)
         inst = (self.PKG.parent / "op13-turnip-kgsl.install").read_text()
         self.assertIn("udevadm control --reload-rules", inst)
-        self.assertIn("udevadm trigger --action=change --sysname-match=kgsl-3d0", inst)
+        self.assertIn("udevadm trigger --action=add --sysname-match=kgsl-3d0", inst)
         self.assertEqual(len(sums), 5)
         self.assertNotIn("SKIP", t)
         self.assertIn('"disable_environment": { "OP13_NO_DRM_NODE_LAYER": "1" }', t)

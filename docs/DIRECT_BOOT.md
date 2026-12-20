@@ -271,9 +271,10 @@ panel), and udev rules that keep `Virtual-1` and `Virtual-2` disconnected
 (while connected they broke the atomic commit), give the video group the
 GPU's dma-buf heap and the backlight, and wake the backlight when it is
 left at 0. Because the live boot masks udev coldplug, setup reloads the
-rules and triggers `kgsl-3d0`, `dma_heap` and `backlight` itself (`udevadm
-trigger` matches sysfs names, not `/dev` paths; 2026-12-20 the GPU node
-stayed root-only until fixed, so Hyprland's Zink failed). `op13-desktop run`
+rules and triggers `add` for `kgsl-3d0`, `dma_heap`, `input` and `backlight`
+itself (`udevadm trigger` matches sysfs names, not `/dev` paths; 2026-12-20
+the GPU node stayed root-only so Hyprland's Zink failed, and `/dev/input/event7`
+stayed root-only so the touchpanel was missing). `op13-desktop run`
 and `COMPOSITOR=` in `/etc/op13/desktop` remain the manual helper.
 The set **hyprland** is always offered (it names no `op13-*` package).
 After its packages (`hyprland`, the shell's repository packages, `base-devel`)
