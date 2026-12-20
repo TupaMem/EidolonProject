@@ -13,14 +13,11 @@
 #      names to try (default: tw de3 de sg au) before the file's own list.
 #   3. Keyring: pacman-key --init and --populate archlinuxarm, once.
 #   4. Pacman settings: DisableSandbox in pacman.conf when the kernel has no
-#      Landlock (pacman 7 cannot download otherwise), and the eidolon-xfer
-#      XferCommand around curl: a mirror below 128 KiB/s for 10 s is dropped
-#      so pacman moves to the next mirror (2026-12-19: de4 held a package at
-#      12 KB/s after 110 MB; 2026-12-20: it held a whole package at 87 KB/s,
-#      above the old 50 KiB/s limit), and after 3 stalled files the mirror is
-#      demoted for the rest of the boot, with DownloadUser commented out so
-#      curl can write the root-owned sync and cache dirs (2026-12-19: every
-#      sync failed with Permission denied).
+#      Landlock (pacman 7 cannot download otherwise), ParallelDownloads on
+#      and any XferCommand removed (a custom XferCommand disables native
+#      parallel downloads), with DownloadUser commented out so the downloader
+#      can write the root-owned sync and cache dirs (2026-12-19: every sync
+#      failed with Permission denied as alpm).
 #   5. pacman -Syy, then a fresh archlinuxarm-keyring; each tried a few
 #      times, since a shared phone link can stall past pacman's 10 s limit.
 # 3 and 4 run first, since they need no network.
@@ -122,23 +119,21 @@ if pacman --help 2>&1 | grep -q -- --disable-sandbox &&
     sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
     say "no Landlock in this kernel: DisableSandbox in pacman.conf"
 fi
-# pacman itself only drops a mirror below 1 B/s; a mirror at 12-90 KB/s keeps
-# every later package stuck on it. eidolon-xfer runs curl with a 10 s / 128 KiB/s
-# limit, logs every attempt ("eidolon-xfer:") and demotes a mirror after
-# EIDOLON_XFER_STALLS curl 28 stalls so pacman moves on at once.
-xcmd="/usr/local/bin/eidolon-xfer %o %u"
-if ! grep -q '^XferCommand' /etc/pacman.conf; then
-    sed -i "/^\[options\]/a XferCommand = $xcmd" /etc/pacman.conf
-    say "pacman: eidolon-xfer wrapper (slow-mirror failover and demotion)"
-elif ! grep -qxF "XferCommand = $xcmd" /etc/pacman.conf; then
-    sed -i "s|^XferCommand = .*|XferCommand = $xcmd|" /etc/pacman.conf
-    say "pacman: XferCommand set to eidolon-xfer"
+# Native parallel downloads: a custom XferCommand makes pacman download one
+# package at a time, so drop any XferCommand and keep ParallelDownloads on.
+if grep -q '^XferCommand' /etc/pacman.conf; then
+    sed -i '/^XferCommand/d' /etc/pacman.conf
+    say "pacman: XferCommand removed, native parallel downloads"
 fi
-# pacman 7.1 runs a custom XferCommand as DownloadUser (alpm in the Arch
-# ARM tarball); that user cannot write the root-owned sync and cache dirs.
+if ! grep -q '^ParallelDownloads' /etc/pacman.conf; then
+    sed -i "/^\[options\]/a ParallelDownloads = 5" /etc/pacman.conf
+    say "pacman: ParallelDownloads = 5"
+fi
+# pacman 7.1 drops downloads to DownloadUser (alpm in the Arch ARM tarball);
+# that user cannot write the root-owned sync and cache dirs.
 if grep -q '^DownloadUser' /etc/pacman.conf; then
     sed -i 's/^DownloadUser/#&/' /etc/pacman.conf
-    say "pacman: DownloadUser off so curl can write the sync dbs and cache"
+    say "pacman: DownloadUser off so downloads can write the sync dbs and cache"
 fi
 
 [ "$OFFLINE" = 0 ] || { say "keyring and sandbox ready (offline part)"; exit 0; }

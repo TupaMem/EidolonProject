@@ -122,7 +122,7 @@ MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
 MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 EIDOLON_SETUP="$ARCH_SCRIPTS/eidolon-setup.sh"
-for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-xfer.sh eidolon-pacman-init.sh \
+for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-pacman-init.sh \
          eidolon-firstboot.sh eidolon-logs.sh eidolon-klog.sh eidolon-doctor.sh eidolon-netd.sh eidolon-wifi.sh \
          eidolon-diag.sh eidolon-app.sh eidolon-build.sh eidolon-android-fetch.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
@@ -307,19 +307,19 @@ MARK
     # (No single quotes in this block: it runs inside fakeroot bash -c.)
     grep -q "^DisableSandbox" "$root/etc/pacman.conf" 2>/dev/null ||
         sed -i "/^\\[options\\]/a DisableSandbox" "$root/etc/pacman.conf"
-    # eidolon-xfer drops a slow mirror and demotes it after repeated curl 28
-    # stalls so pacman moves to the next mirror at once.
-    grep -q "^XferCommand" "$root/etc/pacman.conf" 2>/dev/null ||
-        sed -i "/^\\[options\\]/a XferCommand = /usr/local/bin/eidolon-xfer %o %u" "$root/etc/pacman.conf"
-    # pacman 7.1 runs XferCommand as DownloadUser (alpm), which cannot write
-    # the root-owned sync and cache dirs; run curl as root.
+    # Built-in parallel downloads (ParallelDownloads in pacman.conf); no
+    # XferCommand, since a custom XferCommand disables parallelism. pacman 7.1
+    # runs a custom XferCommand as DownloadUser (alpm), which cannot write the
+    # root-owned sync and cache dirs; keep DownloadUser off.
+    sed -i "/^XferCommand/d" "$root/etc/pacman.conf"
+    grep -q "^ParallelDownloads" "$root/etc/pacman.conf" 2>/dev/null ||
+        sed -i "/^\\[options\\]/a ParallelDownloads = 5" "$root/etc/pacman.conf"
     sed -i "s/^DownloadUser/#&/" "$root/etc/pacman.conf"
     # eidolon-setup on the phone: keyring, cage + foot, the screen session.
     install -D -m 0755 "$EIDOLON_SETUP" "$root/usr/local/bin/eidolon-setup"
     # DSPs early at boot (stage 2 starts it), and the modem only by hand.
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-coproc.sh" "$root/usr/local/bin/eidolon-coproc"
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-modem-start.sh" "$root/usr/local/bin/eidolon-modem-start"
-    install -D -m 0755 "$ARCH_SCRIPTS/eidolon-xfer.sh" "$root/usr/local/bin/eidolon-xfer"
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-pacman-init.sh" "$root/usr/local/bin/eidolon-pacman-init"
     # First setup, logs and the health check, the same under both inits.
     for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app eidolon-build eidolon-android-fetch; do

@@ -274,7 +274,7 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn('say "stage online:', fb)
         pi = (ROOT / "scripts/arch/eidolon-pacman-init.sh").read_text()
         self.assertIn("mirror 128 KiB probe (KiB/s):", pi)
-        self.assertIn("eidolon-xfer:", pi)
+        self.assertIn("ParallelDownloads", pi)
         with tempfile.TemporaryDirectory() as t:
             r = lib(f'LOG="{t}/log"; logv "stage test: 1s"')
             self.assertEqual(r.returncode, 0, r.stderr)
