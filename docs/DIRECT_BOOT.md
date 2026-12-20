@@ -250,22 +250,28 @@ build without building). `op13-live-arch.sh` puts them in the root
 (`/usr/lib/op13/pkgs`), and the installer serves them as the local
 repository `[op13]`. A set that names one of them (`op13-*`) shows only when
 the image carries it: the set **desktop** (`op13-turnip-kgsl sway swaybg
-foot ttf-dejavu seatd`, plus the PipeWire stack). After its install
+foot ttf-dejavu seatd uwsm`, plus the PipeWire stack). After its install
 `op13-desktop setup` enables seatd and the desktop for the user from the
 account screen (groups seat, video, input, audio) in place of the
-installer's screen. There is no system-level desktop service: like
-`loginctl enable-linger`, setup leaves `/var/lib/systemd/linger/USER` and
-enables the user unit `sway.service` (or `hyprland.service`) and PipeWire's
-own user units in `~/.config/systemd/user/`. At boot systemd-logind starts
-`user@UID.service`, and its default target runs the compositor and audio.
+installer's screen. There is no custom desktop service or unit: setup leaves
+`/var/lib/systemd/linger/USER` (the file `loginctl enable-linger` creates)
+and enables upstream systemd user units in `~/.config/systemd/user/`, the
+same links `systemctl --user enable` makes: uwsm's
+`wayland-session@sway.desktop.target` (or `hyprland.desktop.target`) and
+PipeWire's own service and socket units. At boot systemd-logind starts
+`user@UID.service`; uwsm runs the compositor's standard `wayland-sessions`
+desktop entry from that session, and PipeWire brings up audio. uwsm's
+environment preloader reads `~/.config/uwsm/env` for the profile's DRM card
+and the no-VT libseat backend.
 
 `op13-desktop files` (run while the root is built) adds what any compositor
 needs from the system, as profile data: a libinput quirk that drops the
 touch panel's pressure axes (min == max, so libinput dropped the whole
-panel), udev rules that keep `Virtual-1` and `Virtual-2` disconnected
-(while connected they broke the atomic commit) and give the video group the
-GPU's dma-buf heap and the backlight, and the user units. Other compositors:
-`COMPOSITOR=` in `/etc/op13/desktop`.
+panel), and udev rules that keep `Virtual-1` and `Virtual-2` disconnected
+(while connected they broke the atomic commit), give the video group the
+GPU's dma-buf heap and the backlight, and wake the backlight when it is
+left at 0. `op13-desktop run` and `COMPOSITOR=` in `/etc/op13/desktop`
+remain the manual helper.
 The set **hyprland** is always offered (it names no `op13-*` package).
 After its packages (`hyprland`, the shell's repository packages, `base-devel`)
 are installed, `op13-desktop setup hyprland` builds `op13-turnip-kgsl` on the
@@ -275,10 +281,10 @@ phone from the repository's GitHub sources for the root's branch
 `https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
 --no-packages --no-autologin --scale 3` as the account user. The install
 script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the
-hyprphone config; `op13-desktop` enables `hyprland.service` as for sway.
-The hyprland set includes `pipewire-audio`, `pipewire-pulse`, `pipewire-alsa`,
-`wireplumber`, `alsa-ucm-conf` and `alsa-utils`; their units are enabled for
-the account alongside the compositor.
+hyprphone config; `op13-desktop` enables `hyprland.desktop` through uwsm as
+for sway. Both desktop sets include `pipewire-audio`, `pipewire-pulse`,
+`pipewire-alsa`, `wireplumber`, `alsa-ucm-conf` and `alsa-utils`; their
+upstream user units are enabled for the account alongside the session.
 Hyprland 0.57.2 ran on the phone on 2026-12-19, touch included; the panel
 needed three axes dropped (min == max): `ABS_PRESSURE`,
 `ABS_MT_WIDTH_MAJOR`, `ABS_MT_PRESSURE`.

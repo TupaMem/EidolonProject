@@ -546,8 +546,9 @@ class DesktopSetTests(unittest.TestCase):
             r = lib("packages_for desktop", env)
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
-            for want in ("op13-turnip-kgsl", "seatd", "pipewire-audio", "pipewire-pulse",
-                         "pipewire-alsa", "wireplumber", "alsa-ucm-conf", "alsa-utils"):
+            for want in ("op13-turnip-kgsl", "seatd", "uwsm", "pipewire-audio",
+                         "pipewire-pulse", "pipewire-alsa", "wireplumber",
+                         "alsa-ucm-conf", "alsa-utils"):
                 self.assertIn(want, pkgs)
 
     def test_hyprland_set_does_not_need_the_local_package(self) -> None:
@@ -559,7 +560,7 @@ class DesktopSetTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
             for want in ("hyprland", "quickshell", "matugen", "ttf-material-symbols-variable",
-                         "seatd", "base-devel", "qt6-5compat", "pipewire-audio",
+                         "seatd", "uwsm", "base-devel", "qt6-5compat", "pipewire-audio",
                          "pipewire-pulse", "pipewire-alsa", "wireplumber",
                          "alsa-ucm-conf", "alsa-utils"):
                 self.assertIn(want, pkgs)
@@ -588,20 +589,15 @@ class DesktopSetTests(unittest.TestCase):
             self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"', r)
             self.assertIn('SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/bin/chmod 0660 '
-                          '/sys/class/backlight/%k/brightness"', r)
+                          '/sys/class/backlight/%k/brightness", RUN+="/usr/local/bin/op13-desktop backlight"', r)
             self.assertFalse((Path(d) / "etc/systemd/system/op13-desktop.service").exists())
-            for comp in ("sway", "hyprland"):
-                u = (Path(d) / f"etc/systemd/user/{comp}.service").read_text()
-                self.assertNotIn("PAMName=login", u)
-                self.assertIn("Wants=dbus.socket", u)
-                self.assertIn("Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus", u)
-                self.assertIn("ExecStartPre=/usr/local/bin/op13-desktop backlight", u)
-                self.assertIn("ExecStart=/usr/local/bin/op13-desktop run", u)
-                self.assertIn("WantedBy=default.target", u)
+            self.assertFalse((Path(d) / "etc/systemd/user").exists())
             self.assertIn("exec foot", (Path(d) / "usr/share/op13/sway.conf").read_text())
         src = self.DESKTOP.read_text()
         self.assertEqual(src.count("# profile:"), 7)
-        self.assertNotIn("/etc/systemd/system/op13-desktop.service", src)
+        self.assertNotIn("cat > \"$root/etc/systemd/user", src)
+        self.assertNotIn("Description=Wayland desktop on the phone screen", src)
+        self.assertNotIn("default.target.wants/$comp.service", src)
         self.assertNotIn("PAMName=login", src)
         self.assertIn('dbus=(dbus-run-session --)', src)
         self.assertIn('exec "${dbus[@]}" start-hyprland -- "${args[@]}"', src)
@@ -618,13 +614,16 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("udevadm trigger --action=change /dev/kgsl-3d0", src)
         # No VT in this kernel: seatd refuses an inactive session, so the
         # desktop user needs the device groups, and a standard systemd user
-        # session via linger starts the compositor and PipeWire.
+        # session via linger starts uwsm's upstream units and PipeWire.
         self.assertIn("usermod -a -G seat,video,input,audio", src)
         self.assertNotIn("SupplementaryGroups=", src)
         self.assertIn("/var/lib/systemd/linger/$user", src)
-        self.assertIn("default.target.wants/$comp.service|/etc/systemd/user/$comp.service", src)
+        self.assertIn("command -v uwsm", src)
+        self.assertIn("default.target.wants/wayland-session@$comp.desktop.target|/usr/lib/systemd/user/wayland-session@.target", src)
         self.assertIn("default.target.wants/pipewire.service|/usr/lib/systemd/user/pipewire.service", src)
         self.assertIn("pipewire.service.wants/wireplumber.service|/usr/lib/systemd/user/wireplumber.service", src)
+        self.assertIn("$home/.config/uwsm/env", src)
+        self.assertIn("WLR_DRM_DEVICES=", src)
         self.assertIn("udevadm trigger --action=change --subsystem-match=backlight", src)
         self.assertIn("[ -S /run/seatd.sock ] && [ -e /sys/class/tty/tty0 ]", src)
         # printf treats a format starting with -- as an option; setup failed

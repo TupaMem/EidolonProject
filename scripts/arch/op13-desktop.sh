@@ -8,19 +8,20 @@
 #                             libinput quirk for the touch panel, udev rules
 #                             that switch off connectors that are never a
 #                             screen and open the GPU's dma-buf heap and
-#                             backlight to the video group, the user units
+#                             backlight to the video group
 #   op13-desktop setup [SET]  (installer, as root, after the install) seatd,
 #                             groups seat, video, input and audio for the
-#                             account of the account screen, linger and its
-#                             systemd user session with the compositor unit
-#                             in place of the installer's screen at the next
-#                             systemd start; SET desktop: sway, SET hyprland:
+#                             account of the account screen, linger and the
+#                             standard uwsm systemd user session in place of
+#                             the installer's screen at the next systemd
+#                             start; SET desktop: sway, SET hyprland:
 #                             Hyprland, op13-turnip-kgsl built from GitHub
 #                             sources, and the hyprphone shell from its
 #                             GitHub installer
 #   op13-desktop backlight    panel light to half when it is off (the
 #                             installer's screen leaves it at 0)
-#   op13-desktop run          the compositor (the user unit runs it)
+#   op13-desktop run          the compositor by hand (the user session starts
+#                             the standard wayland-sessions entry through uwsm)
 #
 # OP13_COMPOSITOR (or COMPOSITOR in /etc/op13/desktop): sway (default),
 # hyprland, or any other command, run with the same environment.
@@ -66,7 +67,7 @@ files() {
     [ -d "$root" ] || die "no such root: $root"
     for a in $TOUCH_DROP; do q="$q-$a;"; done
     install -d "$root/usr/share/libinput" "$root/usr/lib/udev/rules.d" \
-        "$root/etc/systemd/user" "$root/usr/share/op13"
+        "$root/usr/share/op13"
     printf '%s\n' "# op13-desktop (profile data): axes this panel reports with min == max" \
         "[op13 $TOUCH_NAME]" "MatchName=$TOUCH_NAME" "AttrEventCode=$q" \
         > "$root/usr/share/libinput/90-op13.quirks"
@@ -78,34 +79,13 @@ files() {
         "$rules" \
         "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP\", GROUP=\"video\", MODE=\"0660\"
 " \
-        "SUBSYSTEM==\"backlight\", RUN+=\"/usr/bin/chgrp video /sys/class/backlight/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/backlight/%k/brightness\"
+        "SUBSYSTEM==\"backlight\", RUN+=\"/usr/bin/chgrp video /sys/class/backlight/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/backlight/%k/brightness\", RUN+=\"/usr/local/bin/op13-desktop backlight\"
 " \
         > "$root/usr/lib/udev/rules.d/71-op13-desktop.rules"
     # sway on a phone: no keyboard at first, so a terminal comes up with it.
     printf '%s\n' "# op13-desktop: sway's own config plus a terminal at start." \
         "# Your ~/.config/sway/config replaces this file." \
         "include /etc/sway/config" "exec foot" > "$root/usr/share/op13/sway.conf"
-    # Standard systemd user units, enabled for the account by setup: no
-    # system-level desktop service, started by the user manager that logind
-    # runs for a lingering user.
-    for c in sway hyprland; do
-        cat > "$root/etc/systemd/user/$c.service" <<'UNIT'
-[Unit]
-Description=Wayland desktop on the phone screen
-Wants=dbus.socket
-After=dbus.socket
-
-[Service]
-Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
-ExecStartPre=/usr/local/bin/op13-desktop backlight
-ExecStart=/usr/local/bin/op13-desktop run
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-UNIT
-    done
 }
 
 gpu_ref() {
@@ -201,7 +181,7 @@ hyprphone_setup() {
 
 setup() {
     local set="${1:-desktop}" comp user home="" uid="" gid="" ud l
-    local links
+    local links dirs seat
     user="${OP13_DESKTOP_USER:-$(head -n 1 /etc/op13/user 2>/dev/null || true)}"
     case "$set" in
         desktop) comp=sway ;;
@@ -209,7 +189,9 @@ setup() {
         *) die "no desktop set $set" ;;
     esac
     command -v seatd >/dev/null || die "seatd is not installed"
-    [ -f "/etc/systemd/user/$comp.service" ] || die "no $comp.service in this root"
+    command -v uwsm >/dev/null || die "uwsm is not installed"
+    [ -f /usr/lib/systemd/user/wayland-session@.target ] || die "uwsm session units are missing"
+    [ -f "/usr/share/wayland-sessions/$comp.desktop" ] || die "no $comp.desktop session entry"
     if [ -n "$user" ] && [ "$user" != root ]; then
         id "$user" >/dev/null 2>&1 || die "no user $user"
         home="$(getent passwd "$user" | cut -d: -f6)"
@@ -236,17 +218,19 @@ setup() {
         chmod 0644 "/var/lib/systemd/linger/$user"
     fi
     ud="$home/.config/systemd/user"
+    dirs=("$home/.config" "$ud" "$ud/default.target.wants" "$ud/sockets.target.wants" \
+        "$ud/pipewire.service.wants" "$home/.config/uwsm")
     if [ -n "$uid" ]; then
-        install -d -m 0755 -o "$user" -g "$gid" "$home/.config" "$ud" \
-            "$ud/default.target.wants" "$ud/sockets.target.wants" "$ud/pipewire.service.wants"
+        install -d -m 0755 -o "$user" -g "$gid" "${dirs[@]}"
     else
-        install -d -m 0755 "$home/.config" "$ud" "$ud/default.target.wants" \
-            "$ud/sockets.target.wants" "$ud/pipewire.service.wants"
+        install -d -m 0755 "${dirs[@]}"
     fi
-    # The same links systemctl --user enable makes: the compositor and the
-    # audio stack's own units.
+    # Standard upstream units only, linked as systemctl --user enable would:
+    # uwsm's Wayland session target runs the compositor's wayland-sessions
+    # desktop entry, and PipeWire's own units run audio. (busybox is PID 1
+    # while setup runs, so there is no user manager to ask.)
     links=(
-        "default.target.wants/$comp.service|/etc/systemd/user/$comp.service"
+        "default.target.wants/wayland-session@$comp.desktop.target|/usr/lib/systemd/user/wayland-session@.target"
         "default.target.wants/pipewire.service|/usr/lib/systemd/user/pipewire.service"
         "default.target.wants/pipewire-pulse.service|/usr/lib/systemd/user/pipewire-pulse.service"
         "sockets.target.wants/pipewire.socket|/usr/lib/systemd/user/pipewire.socket"
@@ -258,6 +242,33 @@ setup() {
         ln -sfn "${l#*|}" "$ud/${l%%|*}"
         if [ -n "$uid" ]; then chown -h "$user:$gid" "$ud/${l%%|*}"; fi
     done
+    # Drop the custom units of earlier live images: standard units only.
+    rm -f "$ud/default.target.wants/sway.service" "$ud/default.target.wants/hyprland.service" \
+        /etc/systemd/user/sway.service /etc/systemd/user/hyprland.service \
+        /etc/systemd/system/op13-desktop.service
+    rm -rf /etc/systemd/system/op13-desktop.service.d
+    # uwsm's environment preloader sources this before starting the session:
+    # profile values and the no-VT libseat backend.
+    seat=noop
+    [ -S /run/seatd.sock ] && [ -e /sys/class/tty/tty0 ] && seat=seatd
+    cat > "$home/.config/uwsm/env" <<ENV
+# op13-desktop (profile data): environment for the Wayland session.
+export LIBSEAT_BACKEND=$seat
+export WLR_RENDERER="\${WLR_RENDERER:-gles2}"
+export WLR_NO_HARDWARE_CURSORS=1
+export WLR_DRM_DEVICES="\${WLR_DRM_DEVICES:-$DRM_CARD}"
+export AQ_DRM_DEVICES="\${AQ_DRM_DEVICES:-$DRM_CARD}"
+ENV
+    if [ -n "$uid" ]; then chown "$user:$gid" "$home/.config/uwsm/env"; fi
+    if [ "$comp" = sway ] && [ ! -e "$home/.config/sway/config" ]; then
+        if [ -n "$uid" ]; then
+            install -d -m 0755 -o "$user" -g "$gid" "$home/.config/sway"
+        else
+            install -d -m 0755 "$home/.config/sway"
+        fi
+        install -m 0644 /usr/share/op13/sway.conf "$home/.config/sway/config"
+        if [ -n "$uid" ]; then chown "$user:$gid" "$home/.config/sway/config"; fi
+    fi
     # Our udev rule runs only when triggered under the live boot's masked
     # coldplug; trigger the backlight now so the user can wake it.
     if command -v udevadm >/dev/null; then
@@ -277,11 +288,11 @@ setup() {
     fi
     # Plain links, the same as systemctl enable: busybox runs PID 1 here.
     ln -sf /usr/lib/systemd/system/seatd.service /etc/systemd/system/multi-user.target.wants/seatd.service
-    # The installer's screen (and the old custom system service) give way to
+    # The installer's screen (and an old custom desktop service) give way to
     # the user session.
     rm -f /etc/systemd/system/multi-user.target.wants/op13-screen.service \
         /etc/systemd/system/multi-user.target.wants/op13-desktop.service
-    echo "desktop on for ${user:-root}: $comp.service (systemd user session)"
+    echo "desktop on for ${user:-root}: wayland-session@$comp.desktop.target (uwsm, systemd user session)"
 }
 
 backlight() {
