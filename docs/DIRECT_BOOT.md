@@ -269,9 +269,11 @@ needs from the system, as profile data: a libinput quirk that drops the
 touch panel's pressure axes (min == max, so libinput dropped the whole
 panel), and udev rules that keep `Virtual-1` and `Virtual-2` disconnected
 (while connected they broke the atomic commit), give the video group the
-GPU's dma-buf heap and the backlight, and wake the backlight when it is
-left at 0. Because the live boot masks udev coldplug, setup reloads the
-rules and triggers `add` for `kgsl-3d0`, `dma_heap`, `input` and `backlight`
+GPU's dma-buf heap and the backlight, and on device `add` wake the
+backlight when it is left at 0 (add only, so the installer's write of 0
+for screen-off stays dark). Because the live boot masks udev coldplug,
+setup reloads the rules and triggers `add` for `kgsl-3d0`, `dma_heap`,
+`input` and `backlight`
 itself (`udevadm trigger` matches sysfs names, not `/dev` paths; 2026-12-20
 the GPU node stayed root-only so Hyprland's Zink failed, and `/dev/input/event7`
 stayed root-only so the touchpanel was missing). `eidolon-desktop run`
@@ -281,7 +283,11 @@ After its packages (`hyprland`, the shell's repository packages, `base-devel`)
 are installed, `eidolon-desktop setup hyprland` builds `eidolon-turnip-kgsl` on the
 phone from the repository's GitHub sources for the root's branch
 (`EIDOLON_GPU_SRC` overrides the archive URL; Mesa's tarball still comes from
-`archive.mesa3d.org` with its pinned sha256), then downloads hyprphone from
+`archive.mesa3d.org` with its pinned sha256); its pacman installs of the
+GPU build dependencies make up to `EIDOLON_PACMAN_TRIES` attempts, because
+pacman 7.1 does not fail a stalled `.sig` over to the next mirror
+(2026-12-20: one 10 s stall on dk's `python-yaml.sig` aborted the whole
+setup). Then it downloads hyprphone from
 `https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
 --no-packages --no-autologin --scale 3` as the account user. The install
 script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the

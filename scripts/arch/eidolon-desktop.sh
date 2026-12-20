@@ -62,6 +62,21 @@ CLEANUP=()
 cleanup() { [ "${#CLEANUP[@]}" -eq 0 ] || rm -rf -- "${CLEANUP[@]}" 2>/dev/null || true; }
 trap cleanup EXIT
 
+# pacman 7.1 retries a stalled package on the next mirror but not its .sig;
+# a 10 s curl 28 on a signature fails the whole transaction. Files already
+# downloaded stay cached, and after 3 stalls the mirror is demoted so the
+# next try gets the file from another mirror.
+pacman_retry() {
+    local n=1 max="${EIDOLON_PACMAN_TRIES:-4}"
+    case "$max" in ''|*[!0-9]*|0) max=4 ;; esac
+    until "$@"; do
+        if [ "$n" -ge "$max" ]; then return 1; fi
+        echo "eidolon-desktop: pacman failed (try $n of $max); trying again" >&2
+        n=$((n + 1))
+        sleep 5
+    done
+}
+
 files() {
     local root="${1:?usage: eidolon-desktop files ROOT}" a q="" c rules=""
     [ -d "$root" ] || die "no such root: $root"
@@ -75,11 +90,13 @@ files() {
         rules="${rules}ACTION==\"add|change\", SUBSYSTEM==\"drm\", KERNEL==\"card*-$c\", ATTR{status}=\"off\"
 "
     done
+    # Backlight: add only. Writing brightness 0 emits a change event; running
+    # backlight() there turned the screen back on right after the UI slept.
     printf '%s\n%s%s%s\n' "# eidolon-desktop (profile data): connectors that are never a screen stay off," \
         "$rules" \
         "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP\", GROUP=\"video\", MODE=\"0660\"
 " \
-        "SUBSYSTEM==\"backlight\", RUN+=\"/usr/bin/chgrp video /sys/class/backlight/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/backlight/%k/brightness\", RUN+=\"/usr/local/bin/eidolon-desktop backlight\"
+        "ACTION==\"add\", SUBSYSTEM==\"backlight\", RUN+=\"/usr/bin/chgrp video /sys/class/backlight/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/backlight/%k/brightness\", RUN+=\"/usr/local/bin/eidolon-desktop backlight\"
 " \
         > "$root/usr/lib/udev/rules.d/71-eidolon-desktop.rules"
     # sway on a phone: no keyboard at first, so a terminal comes up with it.
@@ -130,8 +147,10 @@ gpu_setup() {
     inst="$(find "$tmp" -path '*/packages/eidolon-turnip-kgsl/PKGBUILD' -type f -print -quit)"
     [ -n "$inst" ] || die "no packages/eidolon-turnip-kgsl in $url"
     src="$(dirname "$inst")"
-    command -v makepkg >/dev/null && command -v fakeroot >/dev/null ||
-        pacman -S --needed --noconfirm base-devel >/dev/null
+    if ! command -v makepkg >/dev/null || ! command -v fakeroot >/dev/null; then
+        pacman_retry pacman -S --needed --noconfirm base-devel >/dev/null ||
+            die "cannot install base-devel"
+    fi
     id eidolonbuild >/dev/null 2>&1 ||
         useradd -r -M -d /var/tmp/eidolon-build -s /usr/bin/nologin eidolonbuild
     mkdir -p "$tmp/sources" "$(dirname "$log")"
@@ -141,8 +160,11 @@ gpu_setup() {
     deps="$(cd "$tmp/eidolon-turnip-kgsl" && bash -c 'source ./PKGBUILD; printf "%s %s\n" "${depends[*]}" "${makedepends[*]}"')"
     # shellcheck disable=SC2086
     missing="$(pacman -T $deps 2>/dev/null || true)"
-    # shellcheck disable=SC2086
-    [ -z "$missing" ] || pacman -S --needed --noconfirm --asdeps $missing >/dev/null
+    if [ -n "$missing" ]; then
+        # shellcheck disable=SC2086
+        pacman_retry pacman -S --needed --noconfirm --asdeps $missing >/dev/null ||
+            die "cannot install GPU driver dependencies"
+    fi
     echo "building eidolon-turnip-kgsl on the phone (log: $log)"
     if ! (cd "$tmp/eidolon-turnip-kgsl" &&
         runuser -u eidolonbuild -- env SRCDEST="$tmp/sources" makepkg -f --noconfirm --nodeps) > "$log" 2>&1; then

@@ -608,9 +608,11 @@ class DesktopSetTests(unittest.TestCase):
             r = (Path(d) / "usr/lib/udev/rules.d/71-eidolon-desktop.rules").read_text()
             self.assertIn('KERNEL=="card*-Virtual-1", ATTR{status}="off"', r)
             self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"', r)
-            self.assertIn('SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video '
+            self.assertIn('ACTION=="add", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/bin/chmod 0660 '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/local/bin/eidolon-desktop backlight"', r)
+            # brightness 0 emits a change event; the backlight rule must not run then
+            self.assertNotIn('\nSUBSYSTEM=="backlight"', r)
             self.assertFalse((Path(d) / "etc/systemd/system/eidolon-desktop.service").exists())
             self.assertFalse((Path(d) / "etc/systemd/user").exists())
             self.assertIn("exec foot", (Path(d) / "usr/share/eidolon/sway.conf").read_text())
@@ -631,6 +633,11 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn('pacman -U --noconfirm "$pkg"', src)
         self.assertIn('bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE"', src)
         self.assertIn("gpu_setup\n        hyprphone_setup", src)
+        # 2026-12-20: a stalled .sig (no failover in pacman 7.1) aborted the
+        # GPU dependency install; downloaded packages stay cached for a retry.
+        self.assertIn("pacman_retry() {", src)
+        self.assertIn("pacman_retry pacman -S --needed --noconfirm base-devel", src)
+        self.assertIn("pacman_retry pacman -S --needed --noconfirm --asdeps $missing", src)
         self.assertIn("udev_refresh() {", src)
         self.assertIn("udevadm control --reload-rules", src)
         self.assertIn("udevadm trigger --action=add --sysname-match=kgsl-3d0", src)
@@ -657,6 +664,22 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("printf '%s\\n' '-- Your ~/.config/hypr/hyprland.lua replaces this file.'", src)
         subprocess.run(["bash", "-n", str(self.DESKTOP)], check=True)
         self.assertTrue(os.access(self.DESKTOP, os.X_OK))
+
+    def test_desktop_pacman_retry_tries_again_after_a_stall(self) -> None:
+        src = self.DESKTOP.read_text()
+        fn = src[src.index("pacman_retry() {"):src.index("\n}\n", src.index("pacman_retry() {")) + 3]
+        with tempfile.TemporaryDirectory() as t:
+            counter = Path(t) / "n"
+            fake = Path(t) / "pacman"
+            fake.write_text("#!/bin/sh\n"
+                            f"echo x >> {counter}\n"
+                            f'[ "$(wc -l < {counter})" -ge 3 ]\n')
+            fake.chmod(0o755)
+            script = ("set -Eeuo pipefail\nsleep() { :; }\n" + fn +
+                      f"\nPATH={t}:$PATH\npacman_retry pacman try\n")
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            self.assertEqual(r.stderr.count("trying again"), 2)
+        subprocess.run(["bash", "-n", str(self.DESKTOP)], check=True)
 
     def test_udev_refresh_triggers_gpu_heap_input_backlight(self) -> None:
         # 2026-12-20: the live root has udev coldplug masked; the GPU package
