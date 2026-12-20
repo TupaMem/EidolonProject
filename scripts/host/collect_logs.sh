@@ -15,6 +15,8 @@
 #
 # Test hooks: EIDOLON_SSH, EIDOLON_SCP, EIDOLON_ADB (tool paths), EIDOLON_HOST (address).
 set -Eeuo pipefail
+# Settings and folders under the old names still work for now (scripts/lib/old-names.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 
 OUT="${1:-.}"
 SSH="${EIDOLON_SSH:-ssh}"

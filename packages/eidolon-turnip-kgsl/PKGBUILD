@@ -7,6 +7,9 @@
 # Build on the phone itself: bash scripts/live/eidolon-phone-makepkg.sh eidolon-turnip-kgsl
 # NOT TESTED ON A PHONE YET.
 pkgname=eidolon-turnip-kgsl
+# Renamed on 2026-12-20: pacman swaps the package of the old name (replaces) for this one.
+replaces=('op13-turnip-kgsl')
+conflicts=('op13-turnip-kgsl')
 pkgver=26.3.2
 pkgrel=9
 pkgdesc="Mesa Turnip (Vulkan for Adreno) on Qualcomm's KGSL kernel driver, beside Arch's mesa"

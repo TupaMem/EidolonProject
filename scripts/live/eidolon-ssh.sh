@@ -9,6 +9,8 @@
 # If the phone's USB adapter came back without this PC's address (the gadget
 # reconnects, for example when the ADSP starts), the address is put back
 # first (sudo asks for your password).
+# Settings and folders under the old names still work for now (scripts/lib/old-names.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 PC_ADDR="${EIDOLON_PC_ADDR:-172.16.42.2}"
 for n in /sys/class/net/*; do
     d="$(readlink -f "$n/device" 2>/dev/null)" || continue

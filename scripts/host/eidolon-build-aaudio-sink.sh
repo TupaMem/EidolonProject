@@ -9,6 +9,8 @@
 # 700 MB) to ~/.cache/eidolon/ndk. The binary lands in ~/.cache/eidolon/pkgs and,
 # unless --no-copy, in /usr/lib/eidolon/android/ on the phone over SSH.
 set -euo pipefail
+# Settings and folders under the old names still work for now (scripts/lib/old-names.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 NDK_VER="${EIDOLON_NDK_VER:-r27c}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/eidolon"

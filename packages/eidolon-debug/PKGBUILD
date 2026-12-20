@@ -5,6 +5,9 @@
 # NOT TESTED ON A PHONE YET. Meant to be dropped once the system has its own
 # shell and settings.
 pkgname=eidolon-debug
+# Renamed on 2026-12-20: pacman swaps the package of the old name (replaces) for this one.
+replaces=('op13-debug')
+conflicts=('op13-debug')
 pkgver=0.1
 pkgrel=1
 pkgdesc="USB network, SSH, serial log console and a log collector for eidolon trial runs (untested)"

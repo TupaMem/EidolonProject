@@ -1,6 +1,9 @@
 # The Android container: the Halium GSI with LineageOS's vendor, run by LXC.
 # NOT TESTED ON A PHONE YET. Enable with: systemctl enable eidolon-android
 pkgname=eidolon-android
+# Renamed on 2026-12-20: pacman swaps the package of the old name (replaces) for this one.
+replaces=('op13-android')
+conflicts=('op13-android')
 pkgver=0.1
 pkgrel=3
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"

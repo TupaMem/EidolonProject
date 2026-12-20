@@ -10,6 +10,9 @@
 # check against the pinned GSI (ci/halium/hwc2/check_lib.py); a library whose
 # check did not pass is refused.
 pkgname=eidolon-hwc2-compat
+# Renamed on 2026-12-20: pacman swaps the package of the old name (replaces) for this one.
+replaces=('op13-hwc2-compat')
+conflicts=('op13-hwc2-compat')
 pkgver=0.1
 pkgrel=1
 pkgdesc="Halium hwc2 compat layer with display mode calls, for the eidolon Android container (untested)"

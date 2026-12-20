@@ -2,6 +2,9 @@
 # container. NOT TESTED ON A PHONE YET. Not enabled: Waydroid has no
 # Android 16 images yet (survey run 49450562618, 2026-12-15).
 pkgname=eidolon-waydroid
+# Renamed on 2026-12-20: pacman swaps the package of the old name (replaces) for this one.
+replaces=('op13-waydroid')
+conflicts=('op13-waydroid')
 pkgver=0.1
 pkgrel=1
 pkgdesc="Binder devices for Waydroid next to the Halium container on the OnePlus 13 (untested)"

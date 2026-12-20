@@ -1,5 +1,8 @@
 # Loads the second-stage LineageOS kernel modules on the OnePlus 13.
 pkgname=eidolon-modules
+# Renamed on 2026-12-20: pacman swaps the package of the old name (replaces) for this one.
+replaces=('op13-modules')
+conflicts=('op13-modules')
 pkgver=0.1
 pkgrel=1
 pkgdesc="Load LineageOS's system_dlkm and vendor_dlkm kernel modules in LineageOS's order (OnePlus 13)"

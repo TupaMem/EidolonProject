@@ -9,6 +9,8 @@
 # pacman first, then pacman -U installs the result. Generic: any package
 # directory works, nothing here is about one phone.
 set -Eeuo pipefail
+# Settings and folders under the old names still work for now (scripts/lib/old-names.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # --fetch NAME: no build, only the copy of the phone's last build to the PC.
 fetch=0; [ "${1:-}" = --fetch ] && { fetch=1; shift; }

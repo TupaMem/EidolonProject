@@ -27,6 +27,8 @@ OLD_REPO = "TupaMem/oneplus13-headless-linux-sm8750"
 
 # Names that must stay as they are, with the reason.
 KEEP = [
+    "replaces=('op13-",   # PKGBUILD: the renamed package replaces the old one
+    "conflicts=('op13-",
     "op13runner",   # the user on the PC that the self-hosted runner is registered as
     "op13-aosp",    # that runner's label (halium-gsi-build.yml runs-on)
     "OP13LIVE",     # 16-byte magics inside images (stage 1 payload slot); format, not a name
@@ -43,6 +45,9 @@ TABLE = [
 ]
 
 SELF = "tools/eidolon-rename.py"
+# A file with this marker in its first lines keeps its name and text: the
+# transition shims that map the old names to the new ones.
+MARKER = b"eidolon-rename: keep"
 SKIP_SUFFIX = (".zip", ".png", ".gif", ".img", ".gz", ".xz", ".bin")
 
 
@@ -103,8 +108,17 @@ def main():
     root = git("rev-parse", "--show-toplevel", root=os.getcwd()).strip()
     files = [f for f in git("ls-files", "-z", root=root).split("\0") if f]
     changed = []
+    kept = set()
+    for f in files:
+        p = os.path.join(root, f)
+        if os.path.isfile(p) and not os.path.islink(p):
+            with open(p, "rb") as fh:
+                if MARKER in b"".join(fh.readlines()[:5]):
+                    kept.add(f)
 
     for f in files:
+        if f in kept:
+            continue
         if f == SELF or f.endswith(SKIP_SUFFIX):
             continue
         p = os.path.join(root, f)
@@ -129,7 +143,7 @@ def main():
 
     # Paths: deepest first so a directory is moved after its files.
     for f in sorted(files, key=lambda x: -x.count("/")):
-        if f == SELF:
+        if f == SELF or f in kept:
             continue
         nf = rename(f)
         if nf == f:

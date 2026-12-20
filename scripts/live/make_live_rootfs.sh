@@ -18,6 +18,8 @@
 # the live boot's busybox init stays PID 1 and starts sshd inside this root.
 # Runs as your normal user under fakeroot: no loop mounts, no sudo.
 set -Eeuo pipefail
+# Settings and folders under the old names still work for now (scripts/lib/old-names.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 
 die() {
     echo "[!] $*" >&2
@@ -134,7 +136,8 @@ EIDOLON_ROOT_BUILT=$(date -u +%FT%TZ)
 EIDOLON_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
 EIDOLON_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
 EIDOLON_ROOT_TRIMMED=$EIDOLON_ROOT_TRIM"
-export RELEASE_BUILD EIDOLON_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS
+OLD_NAMES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/old-names-root.sh"
+export RELEASE_BUILD EIDOLON_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS OLD_NAMES_ROOT
 export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR EIDOLON_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS EIDOLON_UI_BIN EIDOLON_LOCAL_PKGS
 
 fakeroot -- bash -Eeuo pipefail -c '
@@ -431,6 +434,7 @@ NetworkManager (eidolon-firstboot --status). Wi-Fi: eidolon-wifi, eidolon-wifi N
 Kernel log: /var/log/eidolon/kernel.log. Release: /etc/eidolon-release.
 With EIDOLON_SMMU=hold: eidolon-camera-on.
 MOTD
+    bash "$OLD_NAMES_ROOT" "$root"
     echo "[*] packing the root: mkfs.erofs $EROFS_OPTS ($(du -sm "$root" | cut -f1) MiB, a few minutes)"
     # shellcheck disable=SC2086
     mkfs.erofs --quiet $EROFS_OPTS "$OUT" "$root"

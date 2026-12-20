@@ -2,6 +2,9 @@
 # NOT TESTED ON A PHONE YET. Runs in the user's graphical session:
 #   systemctl --user enable eidolon-refreshd
 pkgname=eidolon-refreshd
+# Renamed on 2026-12-20: pacman swaps the package of the old name (replaces) for this one.
+replaces=('op13-refreshd')
+conflicts=('op13-refreshd')
 pkgver=0.1
 pkgrel=1
 pkgdesc="Lower the screen refresh rate while the user is idle, raise it on input (OnePlus 13, untested)"

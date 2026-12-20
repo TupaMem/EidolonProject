@@ -29,6 +29,8 @@
 # comes from this checkout too; only busybox and the other C tools in
 # ci/live need a live-lineage run.
 set -Eeuo pipefail
+# Settings and folders under the old names still work for now (scripts/lib/old-names.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 GH_REPO="${EIDOLON_GH_REPO:-TupaMem/oneplus13-headless-linux-sm8750}"
@@ -123,7 +125,12 @@ if [ -z "$RUN_ID" ]; then
 fi
 ART="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts" \
     --jq '[.artifacts[] | select(.name | startswith("eidolon-live-lineage-"))][0].name')"
-[ -n "$ART" ] && [ "$ART" != null ] || die "Run $RUN_ID has no eidolon-live-lineage artifact (they expire after 14 days)."
+if [ -z "$ART" ] || [ "$ART" = null ]; then
+    gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name' 2>/dev/null |
+        grep -q "^$(old_name eidolon-live-lineage-)" &&
+        die "Run $RUN_ID was built before the rename to Eidolon: run live-lineage.yml once, or give a newer RUN_ID."
+    die "Run $RUN_ID has no eidolon-live-lineage artifact (they expire after 14 days)."
+fi
 LIVE="$WORK/$ART"
 if [ ! -f "$LIVE/SHA256SUMS" ]; then
     say "downloading $ART (run $RUN_ID)"
@@ -204,8 +211,10 @@ case "$KERNEL_MODE" in
         fi
         KDIR="$WORK/kernel-$KRUN"
         if [ ! -f "$KDIR/SHA256SUMS" ]; then
+            # A run from before the rename to Eidolon names it with the old prefix;
+            # the kernel inside is the same.
             KART="$(gh api "repos/$GH_REPO/actions/runs/$KRUN/artifacts" \
-                --jq '[.artifacts[] | select(.name | startswith("eidolon-linux-kernel-")) | select(.expired | not)][0].name')"
+                --jq "[.artifacts[] | select(.name | startswith(\"eidolon-linux-kernel-\") or startswith(\"$(old_name eidolon-linux-kernel-)\")) | select(.expired | not)][0].name")"
             [ -n "$KART" ] && [ "$KART" != null ] || die "Kernel run $KRUN has no eidolon-linux-kernel artifact (they expire after 14 days)."
             say "downloading the rebuilt kernel $KART (run $KRUN)"
             rm -rf -- "$KDIR.part"

@@ -19,6 +19,8 @@
 #
 # Test hooks: EIDOLON_ADB, EIDOLON_FASTBOOT, EIDOLON_GH, EIDOLON_USB_SYSFS, EIDOLON_TTY_GLOB.
 set -Eeuo pipefail
+# Settings and folders under the old names still work for now (scripts/lib/old-names.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
