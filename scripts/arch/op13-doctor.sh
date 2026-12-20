@@ -86,6 +86,28 @@ for z in /sys/class/thermal/thermal_zone*; do
 done
 row thermal "$([ "$hv" -lt 70000 ] && echo ok || echo fail)" "hottest $hot $((hv / 1000)) C"
 
+if [ -r /proc/pressure/cpu ]; then
+    p_cpu="$(awk '/^some/{print $2}' /proc/pressure/cpu 2>/dev/null | cut -d= -f2)"
+    p_mem="$(awk '/^some/{print $2}' /proc/pressure/memory 2>/dev/null | cut -d= -f2)"
+    p_io="$(awk '/^some/{print $2}' /proc/pressure/io 2>/dev/null | cut -d= -f2)"
+    row pressure ok "cpu ${p_cpu:-?}% memory ${p_mem:-?}% io ${p_io:-?}% (some, 10 s)"
+else
+    row pressure none "no /proc/pressure"
+fi
+if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet systemd-oomd.service 2>/dev/null; then
+        if [ -r /sys/fs/cgroup/memory.pressure ]; then
+            row oomd ok "systemd-oomd active, cgroup PSI available"
+        else
+            row oomd warn "systemd-oomd active, but cgroup PSI is off (cgroup_disable=pressure): cannot kill"
+        fi
+    else
+        row oomd none "systemd-oomd not active"
+    fi
+else
+    row oomd none "no systemctl"
+fi
+
 [ -r /sys/kernel/debug/devices_deferred ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 nd="$(grep -c . /sys/kernel/debug/devices_deferred 2>/dev/null || echo "?")"
 row deferred "$([ "$nd" = 0 ] && echo ok || echo none)" "$nd devices still waiting for a driver"

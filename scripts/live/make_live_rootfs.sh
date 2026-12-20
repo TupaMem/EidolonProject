@@ -121,7 +121,8 @@ MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 OP13_SETUP="$ARCH_SCRIPTS/op13-setup.sh"
 for f in op13-setup.sh op13-coproc.sh op13-modem-start.sh op13-xfer.sh op13-pacman-init.sh \
-         op13-firstboot.sh op13-logs.sh op13-klog.sh op13-doctor.sh op13-netd.sh op13-wifi.sh; do
+         op13-firstboot.sh op13-logs.sh op13-klog.sh op13-doctor.sh op13-netd.sh op13-wifi.sh \
+         op13-diag.sh op13-app.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
 # Where this root came from, for /etc/op13-release (stage 2 adds the boot's
@@ -315,7 +316,7 @@ MARK
     install -D -m 0755 "$ARCH_SCRIPTS/op13-xfer.sh" "$root/usr/local/bin/op13-xfer"
     install -D -m 0755 "$ARCH_SCRIPTS/op13-pacman-init.sh" "$root/usr/local/bin/op13-pacman-init"
     # First setup, logs and the health check, the same under both inits.
-    for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi op13-installer op13-modem-auto op13-desktop; do
+    for t in op13-firstboot op13-logs op13-klog op13-doctor op13-netd op13-wifi op13-installer op13-modem-auto op13-desktop op13-diag op13-app; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
     mkdir -p "$root/var/log/op13" "$root/var/lib/op13" "$root/usr/lib/op13"
@@ -378,6 +379,23 @@ MARK
     ln -sf ../op13-firstboot.service "$u/multi-user.target.wants/op13-firstboot.service"
     ln -sf ../op13-klog.service "$u/multi-user.target.wants/op13-klog.service"
     printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n" > "$root/etc/systemd/journald.conf.d/op13.conf"
+    # Android-like resource control with upstream systemd: the user manager
+    # gets MemoryHigh/MemoryMax; oomd watches its memory pressure and kills
+    # the leaf cgroup (needs cgroup PSI; the stock kernel disables it via
+    # cgroup_disable=pressure); app/session slices get CPUWeight 200 vs 30
+    # background. Freezer and uclamp are per process (op13-app, op13-diag).
+    mkdir -p "$root/etc/systemd/system/multi-user.target.wants" \
+        "$root/etc/systemd/system/sockets.target.wants" \
+        "$root/etc/systemd/system/user@.service.d" \
+        "$root/etc/systemd/user/app.slice.d" \
+        "$root/etc/systemd/user/app-graphical.slice.d"
+    printf "[Service]\nManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=40%%\nManagedOOMMemoryPressureDurationSec=10s\nMemoryHigh=75%%\nMemoryMax=90%%\n" \
+        > "$root/etc/systemd/system/user@.service.d/50-op13-resources.conf"
+    printf "[Slice]\nCPUWeight=200\n" > "$root/etc/systemd/user/app.slice.d/50-op13.conf"
+    printf "[Slice]\nCPUWeight=200\n" > "$root/etc/systemd/user/app-graphical.slice.d/50-op13.conf"
+    ln -sf /usr/lib/systemd/system/systemd-oomd.service "$root/etc/systemd/system/multi-user.target.wants/systemd-oomd.service"
+    ln -sf /usr/lib/systemd/system/systemd-oomd.socket "$root/etc/systemd/system/sockets.target.wants/systemd-oomd.socket"
+    ln -sf /usr/lib/systemd/system/systemd-oomd.service "$root/etc/systemd/system/dbus-org.freedesktop.oom1.service"
     if [ -n "$QCOM_TOOLS" ]; then
         tar -xzf "$QCOM_TOOLS" -C "$root" --no-same-owner
         echo "[+] qcom tools: $(ls "$root/usr/local/bin" | tr "\n" " ")"
@@ -406,6 +424,8 @@ driver; its lines are in dmesg. The modem only by hand: op13-modem-start
 op13-dmesg: dmesg -w without the lines that repeat for ever.
 op13-doctor: what came up (USB, net, DSPs, battery, screen, touch, GPU, Wi-Fi).
 op13-logs: every log of this boot in one archive (the PC script pulls it).
+op13-diag [-w S] [-c S] -- CMD: run a diagnostic with wall/CPU limits and low uclamp.
+op13-app [--background] -- CMD: run an app in its own user scope (freeze/thaw, oomd).
 pacman sets itself up once there is internet: a full pacman -Syu plus
 NetworkManager (op13-firstboot --status). Wi-Fi: op13-wifi, op13-wifi NAME.
 Kernel log: /var/log/op13/kernel.log. Release: /etc/op13-release.

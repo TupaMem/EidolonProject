@@ -101,9 +101,9 @@ small but complete Arch with pacman, its first setup and its own logs.
 | Wi-Fi | `op13-wifi` | lists networks; `op13-wifi NAME` connects with `nmcli --ask`, the password typed on the phone; needs the modem's MAC (`op13-modem-start`). First connection by hand on 2026-12-18: wpa_supplicant + dhcpcd, lease from the home router |
 | Kernel log | `op13-klog` (respawn) | `dmesg -w` without known noise into `/var/log/op13/kernel.log`, rotated at 16 MiB |
 | System log | busybox `syslogd` (busybox init) / journald in RAM, 64 MiB (systemd) | `/var/log/messages` |
-| Log bundle | `op13-logs` | tar.gz of `/var/log`, `/run/op13-live`, dmesg, journal, `op13-doctor`, mounts, memory, processes, network; `op13-logs -` writes to stdout |
+| Log bundle | `op13-logs` | tar.gz of `/var/log`, `/run/op13-live`, dmesg, journal, `op13-doctor`, mounts, memory, PSI (`pressure.txt`), `oomctl`, `systemd-cgtop`, processes, network; `op13-logs -` writes to stdout |
 | Logs on the PC | `op13-live-arch.sh` | pulls `op13-logs -` every 5 minutes after internet sharing and once at exit into `op13-live-work/logs/` (`latest.tar.gz`, the one before is kept) |
-| Health check | `op13-doctor` (`--env` for KEY=VALUE) | release, init, USB, network, DSPs, modem, battery, display, touch, GPU, Wi-Fi, temperature, deferred probes, module failures, first setup; device facts at the top under `# profile:` (groundwork for hwprobe) |
+| Health check | `op13-doctor` (`--env` for KEY=VALUE) | release, init, USB, network, DSPs, modem, battery, display, touch, GPU, Wi-Fi, temperature, PSI pressure (`/proc/pressure`, 10 s `some`), systemd-oomd state, deferred probes, module failures, first setup; device facts at the top under `# profile:` (groundwork for hwprobe) |
 | Release | `/etc/op13-release` | build, tag, boot path, image commit, running kernel, init, root sha256 and source, plus what the root build recorded (`/usr/lib/op13/release.build`: commit, branch, date, Arch tarball, LineageOS kernel) |
 | Rescue | stage 2 | Volume-down held when stage 2 starts → USB serial shell only, no Arch root; skipped under QEMU |
 | SSH key | `op13-live-arch.sh` | the PC key is baked into the root (as before) |
@@ -293,6 +293,50 @@ Hyprland 0.57.2 ran on the phone on 2026-12-19, touch included; the panel
 needed three axes dropped (min == max): `ABS_PRESSURE`,
 `ABS_MT_WIDTH_MAJOR`, `ABS_MT_PRESSURE`.
 
+### Resource limits (Android-like, upstream systemd)
+
+The LineageOS kernel lacks `CONFIG_CFS_BANDWIDTH` and `CONFIG_CGROUP_PIDS`,
+so `CPUQuota=` and `TasksMax=` do not work. Its command line also carries
+`cgroup_disable=pressure` (built into `CONFIG_CMDLINE` and again in the
+vendor_boot DT/bootconfig), which removes the per-cgroup PSI files
+(`cpu.pressure`, `memory.pressure`, `io.pressure` are missing under
+`/sys/fs/cgroup`); system-wide `/proc/pressure` still works. The root uses
+only upstream mechanisms, no custom units:
+
+- **`systemd-oomd`** is enabled (`multi-user.target.wants` and
+  `sockets.target.wants` links, plus the D-Bus alias). Its drop-in
+  `/etc/systemd/system/user@.service.d/50-op13-resources.conf` sets
+  `ManagedOOMMemoryPressure=kill`, limit 40% for 10 s, `MemoryHigh=75%` and
+  `MemoryMax=90%` on the user manager. **On the current stock kernel oomd
+  cannot monitor or kill**: it watches `memory.pressure` files, which
+  `cgroup_disable=pressure` removes, so `oomctl` lists no monitored cgroups
+  and `op13-doctor` reports `oomd warn`. `MemoryHigh`/`MemoryMax` do work
+  now: the kernel reclaims under `MemoryHigh` (8.1 GiB) and its own OOM
+  killer enforces `MemoryMax` (9.7 GiB). Once a rebuilt kernel enables
+  cgroup PSI, oomd kills the leaf cgroup causing pressure (a `uwsm` /
+  `op13-app` scope), not the whole session.
+- **Slices**: `/etc/systemd/user/app.slice.d` and
+  `app-graphical.slice.d` set `CPUWeight=200` (background slices stay at
+  the upstream 30), so background tasks lose CPU contention without a
+  hard quota.
+- **Freezer**: `op13-app [--background] -- CMD` runs a program in its own
+  user scope (`op13-<name>.scope` in `app.slice`, or `background.slice`
+  with nice 10). `systemctl --user freeze op13-<name>.scope` /
+  `thaw` pauses it instead of killing it (verified on the phone:
+  `cgroup.freeze` 0 -> 1 -> 0).
+- **Diagnostics**: `op13-diag [-w S] [-c S] [-m UCLAMP_MAX] [-n NICE] -- CMD`
+  runs a command with a 120 s wall timeout, `RLIMIT_CPU` 60 s (hard kill
+  5 s later), nice 10 and, as root, `uclampset -M 200` so a stuck tool stays
+  on little cores. Non-root callers skip uclamp (needs `CAP_SYS_NICE`).
+- **Monitoring**: `op13-doctor` prints system-wide PSI (`some` avg10) and
+  oomd state (including the missing cgroup PSI warning); `op13-logs`
+  snapshots `/proc/pressure/*`, `/sys/fs/cgroup/memory.pressure`, `oomctl`
+  and `systemd-cgtop`.
+- **Not taken**: Android's `lmkd` and `task_profiles.json` (tied to Android
+  init/Binder/ActivityManager). No swap/zram is configured yet; without
+  swap oomd warns that pressure handling is degraded and reacts later, so
+  `MemoryHigh` throttling gives it time.
+
 ## Kernel: what one final rebuild would fix
 
 The stock kernel works; a single rebuild of LineageOS's kernel is acceptable
@@ -304,6 +348,12 @@ SM8750 PD mapper but was built from 6.6.144 while the phone runs
   and vendor_dlkm modules match;
 - keep `ci/linux/op13-linux.config` (systemd needs FHANDLE, DEVTMPFS,
   AUTOFS, namespaces; pacman's sandbox needs Landlock);
+- drop `cgroup_disable=pressure` (from `CONFIG_CMDLINE` and from the
+  vendor_boot bootargs the bootloader adds; a kexec boot with our own
+  command line or a small kernel patch can ignore the vendor_boot copy),
+  so per-cgroup PSI exists and `systemd-oomd` can monitor user slices;
+- add `CONFIG_CFS_BANDWIDTH=y` and `CONFIG_CGROUP_PIDS=y` to make
+  `CPUQuota=` and `TasksMax=` work;
 - add `EROFS_FS_ZIP_LZMA` (and `EROFS_FS_ZIP_DEFLATE`) for a smaller root.
 
 Image #40 crashed on kernel #4 when the DSPs started (2026-12-17), cause

@@ -421,7 +421,8 @@ class MicroSystemTests(unittest.TestCase):
 
     def test_scripts_parse(self) -> None:
         for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-pacman-init", "op13-xfer",
-                  "op13-coproc", "op13-modem-start", "op13-modem-auto", "op13-netd", "op13-wifi"):
+                  "op13-coproc", "op13-modem-start", "op13-modem-auto", "op13-netd", "op13-wifi",
+                  "op13-diag", "op13-app"):
             subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
 
     def test_wifi_password_is_never_in_the_image(self) -> None:
@@ -619,7 +620,8 @@ class MicroSystemTests(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         keys = [line.split("=")[0] for line in r.stdout.splitlines()]
-        for k in ("release", "init", "usb", "net", "adsp", "battery", "display", "firstboot"):
+        for k in ("release", "init", "usb", "net", "adsp", "battery", "display", "pressure", "oomd",
+                  "firstboot"):
             self.assertIn(k, keys)
 
     def test_network_stack_is_the_standard_one(self) -> None:
@@ -652,9 +654,10 @@ class MicroSystemTests(unittest.TestCase):
         arch = (ROOT / "scripts/live/op13-live-arch.sh").read_text()
         rs = arch[arch.index("RS_SHA="):arch.index("QCOM_TOOLS=")]
         for n in ("op13-firstboot", "op13-logs", "op13-klog", "op13-doctor", "op13-netd", "op13-wifi",
-                  "op13-xfer"):
+                  "op13-xfer", "op13-diag", "op13-app"):
             self.assertIn(f"scripts/arch/{n}.sh", rs)
         self.assertIn('install -D -m 0755 "$ARCH_SCRIPTS/op13-xfer.sh" "$root/usr/local/bin/op13-xfer"', s)
+        self.assertIn("op13-installer op13-modem-auto op13-desktop op13-diag op13-app", s)
         for want in ('--stage2 "$REPO/ci/live/stage2/init"', "op13-firstboot --now", "op13-logs -",
                      "max-download-size", "--no-coproc", '--root "$ROOT"'):
             self.assertIn(want, arch)
@@ -685,6 +688,110 @@ class MicroSystemTests(unittest.TestCase):
             out = subprocess.run(["bash", "-c", f'max="{raw}"\n{body}\nprintf %s "$max"'],
                                  capture_output=True, text=True, check=True).stdout
             self.assertEqual(out, want)
+
+
+class ResourceControlTests(unittest.TestCase):
+    """Android-like limits: oomd/slices in the root, op13-diag and op13-app."""
+
+    def fake_bin(self, d: Path) -> Path:
+        b = d / "bin"
+        b.mkdir()
+        logger = '#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "$*" >> "$LOG"\n'
+        for name in ("timeout", "systemd-run"):
+            (b / name).write_text(logger)
+            (b / name).chmod(0o755)
+        # systemctl --user is-active: report inactive so op13-app keeps the first name.
+        (b / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+        (b / "systemctl").chmod(0o755)
+        return b
+
+    def test_diag_limits_as_root_and_non_root(self) -> None:
+        script = ROOT / "scripts/arch/op13-diag.sh"
+        self.assertTrue(os.access(script, os.X_OK))
+        for uid, clamp in (("0", "uclampset -M 200"), ("1000", "")):
+            with tempfile.TemporaryDirectory() as t:
+                d = Path(t)
+                b = self.fake_bin(d)
+                (b / "id").write_text(f"#!/bin/sh\necho {uid}\n")
+                (b / "id").chmod(0o755)
+                log = d / "log"
+                env = dict(os.environ, PATH=f"{b}:{os.environ['PATH']}", LOG=str(log))
+                r = subprocess.run(["bash", str(script), "--", "sh", "-c", "echo hi"],
+                                   env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                want = "timeout --kill-after=5 120 prlimit --cpu=60:65"
+                if clamp:
+                    want += " " + clamp
+                want += " nice -n 10 sh -c echo hi"
+                self.assertEqual(log.read_text().strip(), want)
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            b = self.fake_bin(d)
+            (b / "id").write_text("#!/bin/sh\necho 0\n")
+            (b / "id").chmod(0o755)
+            log = d / "log"
+            env = dict(os.environ, PATH=f"{b}:{os.environ['PATH']}", LOG=str(log))
+            r = subprocess.run(["bash", str(script), "-w", "3", "-c", "2", "-m", "100", "-n", "5",
+                                "--", "cat"], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(log.read_text().strip(),
+                             "timeout --kill-after=5 3 prlimit --cpu=2:7 uclampset -M 100 nice -n 5 cat")
+        # A real timeout stops a hung diagnostic (124 = timeout).
+        r = subprocess.run(["bash", str(script), "-w", "1", "-c", "5", "--", "sleep", "10"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 124)
+        r = subprocess.run(["bash", str(script)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+
+    def test_app_runs_in_its_own_scope(self) -> None:
+        script = ROOT / "scripts/arch/op13-app.sh"
+        self.assertTrue(os.access(script, os.X_OK))
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            b = self.fake_bin(d)
+            log = d / "log"
+            env = dict(os.environ, PATH=f"{b}:{os.environ['PATH']}", LOG=str(log))
+            r = subprocess.run(["bash", str(script), "--", "sleep", "5"], env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(log.read_text().strip(),
+                             "systemd-run --user --scope --quiet --collect --slice=app.slice "
+                             "--description=op13-app: sleep --unit=op13-sleep.scope -- sleep 5")
+            log.unlink()
+            r = subprocess.run(["bash", str(script), "--background", "-n", "my app", "--", "sleep", "5"],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(log.read_text().strip(),
+                             "systemd-run --user --scope --quiet --collect --slice=background.slice "
+                             "--description=op13-app: sleep --unit=op13-my-app.scope -- nice -n 10 sleep 5")
+            r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2)
+
+    def test_root_configures_oomd_slices_and_helpers(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        self.assertIn("ManagedOOMMemoryPressure=kill", s)
+        self.assertIn("ManagedOOMMemoryPressureLimit=40%%", s)
+        self.assertIn("ManagedOOMMemoryPressureDurationSec=10s", s)
+        self.assertIn("MemoryHigh=75%%", s)
+        self.assertIn("MemoryMax=90%%", s)
+        self.assertIn("/etc/systemd/system/user@.service.d/50-op13-resources.conf", s)
+        self.assertIn("/etc/systemd/user/app.slice.d/50-op13.conf", s)
+        self.assertIn("/etc/systemd/user/app-graphical.slice.d/50-op13.conf", s)
+        self.assertIn("CPUWeight=200", s)
+        self.assertIn("multi-user.target.wants/systemd-oomd.service", s)
+        self.assertIn("sockets.target.wants/systemd-oomd.socket", s)
+        self.assertIn("dbus-org.freedesktop.oom1.service", s)
+        logs = (ROOT / "scripts/arch/op13-logs.sh").read_text()
+        self.assertIn("snap pressure.txt", logs)
+        self.assertIn("/sys/fs/cgroup/memory.pressure", logs)
+        self.assertIn("snap oomctl.txt oomctl", logs)
+        self.assertIn("snap cgtop.txt", logs)
+        doctor = (ROOT / "scripts/arch/op13-doctor.sh").read_text()
+        self.assertIn("/sys/fs/cgroup/memory.pressure", doctor)
+        self.assertIn("cgroup_disable=pressure", doctor)
+        docs = (ROOT / "docs/DIRECT_BOOT.md").read_text()
+        self.assertIn("cgroup_disable=pressure", docs)
+        self.assertIn("CONFIG_CFS_BANDWIDTH=y", docs)
 
 
 if __name__ == "__main__":

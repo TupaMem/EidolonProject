@@ -258,7 +258,8 @@ RS_SHA="$(cat "$REPO/scripts/live/make_live_rootfs.sh" "$REPO/scripts/arch/op13-
     "$REPO/scripts/arch/op13-doctor.sh" "$REPO/scripts/arch/op13-netd.sh" \
     "$REPO/scripts/arch/op13-wifi.sh" "$REPO/scripts/arch/op13-installer.sh" \
     "$REPO/scripts/arch/op13-modem-auto.sh" "$REPO/scripts/arch/install.profiles" \
-    "$REPO/scripts/arch/op13-desktop.sh" | sha256sum | cut -c1-8)"
+    "$REPO/scripts/arch/op13-desktop.sh" "$REPO/scripts/arch/op13-diag.sh" \
+    "$REPO/scripts/arch/op13-app.sh" | sha256sum | cut -c1-8)"
 # qrtr, pd-mapper, rmtfs, tqftpserv: built by the same live-lineage run.
 QCOM_TOOLS=""; QTAG=""
 if [ -f "$LIVE/op13-qcom-tools.tar.gz" ]; then

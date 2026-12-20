@@ -32,6 +32,9 @@ command -v op13-doctor >/dev/null && snap doctor.txt op13-doctor
 snap uname.txt uname -a
 snap mounts.txt cat /proc/mounts
 snap meminfo.txt cat /proc/meminfo
+snap pressure.txt sh -c 'cat /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io 2>/dev/null; echo "# /sys/fs/cgroup/memory.pressure"; cat /sys/fs/cgroup/memory.pressure 2>&1'
+command -v oomctl >/dev/null && snap oomctl.txt oomctl
+command -v systemd-cgtop >/dev/null && snap cgtop.txt systemd-cgtop -b -n 1 --depth=3
 snap ps.txt ps -eo pid,ppid,stat,etime,comm,args
 snap ip.txt ip -br addr
 [ -r /sys/kernel/debug/devices_deferred ] && snap deferred.txt cat /sys/kernel/debug/devices_deferred
