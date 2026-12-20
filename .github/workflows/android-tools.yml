@@ -7,6 +7,7 @@ on:
   push:
     paths:
       - packages/op13-android/aaudio-sink/**
+      - packages/op13-android/composer/**
       - .github/workflows/android-tools.yml
   workflow_dispatch:
 
@@ -49,6 +50,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
       - name: Fetch interfaces
         run: |
           url=https://android.googlesource.com/platform/hardware/interfaces
@@ -83,6 +87,19 @@ jobs:
           gen "$cm"; gen "$gc"; gen "$dr"; gen "$c3"
           find out/ndk -type f | wc -l
           find out/ndk -name '*.h' | head -n 20
+
+      - name: Build op13-composer
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          cxx="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
+          src=packages/op13-android/composer
+          mkdir -p out/bin
+          "$cxx" -std=c++17 -O2 -Wall -Wno-unused-parameter -DBINDER_STABILITY_SUPPORT \
+              -I "$src/include" -I out/ndk/include \
+              -o out/bin/op13-composer "$src/op13-composer.cpp" $(find out/ndk/src -name '*.cpp') \
+              -static-libstdc++ -lbinder_ndk -llog -ldl
+          file out/bin/op13-composer
+          (cd out/bin && sha256sum op13-composer > op13-composer.sha256)
 
       - name: Print the composer3 API (readable in the job log)
         run: |
