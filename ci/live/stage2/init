@@ -584,10 +584,13 @@ UNIT
     # udev's coldplug is off (systemd-udev-trigger masked), so the devices
     # that already exist need one trigger: net before NetworkManager can see
     # them (as eidolon-netd does under busybox), tty so dev-ttyGS0.device exists
-    # and serial-getty does not wait 90 s for it.
+    # and serial-getty does not wait 90 s for it, and the GPU, heap, input and
+    # backlight sysfs devices for the desktop user and compositor (the busybox
+    # udevd's triggers are lost across switch_root; 2026-12-20: kgsl-3d0 and
+    # input/event7 stayed root-only, backlight stayed 0).
     cat > "$u/eidolon-udev-trigger.service" <<'UNIT'
 [Unit]
-Description=Trigger udev for existing network and serial devices (eidolon live boot)
+Description=Trigger udev for existing devices (eidolon live boot)
 After=systemd-udevd.service
 Before=NetworkManager.service
 
@@ -595,6 +598,11 @@ Before=NetworkManager.service
 Type=oneshot
 ExecStart=/usr/bin/udevadm trigger --subsystem-match=net --action=add
 ExecStart=/usr/bin/udevadm trigger --subsystem-match=tty --action=add
+ExecStart=/usr/bin/udevadm trigger --subsystem-match=input --action=add
+ExecStart=/usr/bin/udevadm trigger --subsystem-match=drm --action=add
+ExecStart=/usr/bin/udevadm trigger --subsystem-match=dma_heap --action=add
+ExecStart=/usr/bin/udevadm trigger --subsystem-match=backlight --action=add
+ExecStart=/usr/bin/udevadm trigger --sysname-match=kgsl-3d0 --action=add
 ExecStart=/usr/bin/udevadm settle -t 20
 
 [Install]

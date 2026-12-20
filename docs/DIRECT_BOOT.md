@@ -273,10 +273,12 @@ GPU's dma-buf heap and the backlight, and on device `add` wake the
 backlight when it is left at 0 (add only, so the installer's write of 0
 for screen-off stays dark). Because the live boot masks udev coldplug,
 setup reloads the rules and triggers `add` for `kgsl-3d0`, `dma_heap`,
-`input` and `backlight`
-itself (`udevadm trigger` matches sysfs names, not `/dev` paths; 2026-12-20
-the GPU node stayed root-only so Hyprland's Zink failed, and `/dev/input/event7`
-stayed root-only so the touchpanel was missing). `eidolon-desktop run`
+`input` and `backlight` itself (`udevadm trigger` matches sysfs names, not
+`/dev` paths; 2026-12-20 the GPU node stayed root-only so Hyprland's Zink
+failed, and `/dev/input/event7` stayed root-only so the touchpanel was
+missing). Those busybox triggers do not survive the handover, so stage 2's
+`eidolon-udev-trigger.service` triggers the same subsystems (plus `drm` and
+`backlight`, and `kgsl-3d0`) once systemd's udevd is running. `eidolon-desktop run`
 and `COMPOSITOR=` in `/etc/eidolon/desktop` remain the manual helper.
 The set **hyprland** is always offered (it names no `eidolon-*` package).
 After its packages (`hyprland`, the shell's repository packages, `base-devel`)

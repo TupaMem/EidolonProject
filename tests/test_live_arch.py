@@ -967,6 +967,10 @@ class SystemdHandOverTests(unittest.TestCase):
             trigger = (u / "eidolon-udev-trigger.service").read_text()
             self.assertIn("udevadm trigger --subsystem-match=net", trigger)
             self.assertIn("udevadm trigger --subsystem-match=tty", trigger)
+            for match in ("--subsystem-match=input", "--subsystem-match=drm",
+                          "--subsystem-match=dma_heap", "--subsystem-match=backlight",
+                          "--sysname-match=kgsl-3d0"):
+                self.assertIn(f"udevadm trigger {match} --action=add", trigger)
             self.assertIn("--autologin root", (u / "serial-getty@ttyGS0.service.d/eidolon-live.conf").read_text())
             self.assertEqual(os.readlink(u / "systemd-udev-trigger.service"), "/dev/null")
             self.assertEqual(os.readlink(u / "systemd-firstboot.service"), "/dev/null")
