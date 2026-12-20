@@ -36,7 +36,7 @@ bash $S install ./eidolon-pkg ~/op13-backup/MANIFEST.txt --dry-run   # уста�
 Контейнера Android и полной системы тут нет.
 
 ```bash
-gh run download 49092647734 -R TupaMem/oneplus13-headless-linux-sm8750 -n eidolon-live-lineage-6-1 -D live
+gh run download 49092647734 -R TupaMem/EidolonProject -n eidolon-live-lineage-6-1 -D live
 cd live && sha256sum -c SHA256SUMS && cd ..
 adb reboot bootloader
 fastboot boot live/eidolon-live-lineage-shell.img      # boot, не flash
@@ -135,8 +135,8 @@ tar -C gsi -xjf gsi/halium-luneos-16.0-20261116-1-halium_arm64.tar.bz2
 GSI="$(find gsi -name 'system*.img' | head -n 1)"
 
 # Ядро и eidolon_seed из CI (артефакты хранятся 14 дней)
-gh run download 49102984576 -R TupaMem/oneplus13-headless-linux-sm8750 -n eidolon-linux-kernel-3-1 -D kernel
-gh run download <SEED_RUN_ID> -R TupaMem/oneplus13-headless-linux-sm8750 -D seed
+gh run download 49102984576 -R TupaMem/EidolonProject -n eidolon-linux-kernel-3-1 -D kernel
+gh run download <SEED_RUN_ID> -R TupaMem/EidolonProject -D seed
 SEED_IMG="$(find seed -name eidolon-seed.erofs)"; SEED_SUM="$(find seed -name eidolon-seed.sha256)"
 
 # boot, init_boot и vendor_boot собираются на ПК

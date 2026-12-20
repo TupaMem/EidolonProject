@@ -51,7 +51,7 @@ PANEL_SCALE="3"
 GPU_HEAP="system"
 # profile: the GitHub sources of eidolon-turnip-kgsl (packages/eidolon-turnip-kgsl);
 # setup fetches the branch recorded in release.build unless EIDOLON_GPU_SRC is set.
-GPU_REPO="${EIDOLON_GPU_REPO:-https://github.com/TupaMem/oneplus13-headless-linux-sm8750}"
+GPU_REPO="${EIDOLON_GPU_REPO:-https://github.com/TupaMem/EidolonProject}"
 # profile: hyprphone's archive with its install.sh and shell config.
 HYPRPHONE_URL="${EIDOLON_HYPRPHONE_URL:-https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz}"
 CONF=/etc/eidolon/desktop

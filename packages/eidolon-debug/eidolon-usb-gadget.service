@@ -1,6 +1,6 @@
 [Unit]
 Description=USB link to the PC (network 172.16.42.1 and a serial log console)
-Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+Documentation=https://github.com/TupaMem/EidolonProject
 # NOT TESTED ON A PHONE YET. Part of eidolon-debug, for trial runs.
 After=eidolon-load-modules.service sys-kernel-config.mount
 Wants=sys-kernel-config.mount systemd-networkd.service

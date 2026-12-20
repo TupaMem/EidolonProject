@@ -33,7 +33,7 @@ set -Eeuo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-GH_REPO="${EIDOLON_GH_REPO:-TupaMem/oneplus13-headless-linux-sm8750}"
+GH_REPO="${EIDOLON_GH_REPO:-TupaMem/EidolonProject}"
 WORK="${EIDOLON_WORK:-./eidolon-live-work}"
 SSH_PUBKEY="${SSH_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
 ALARM_KEY=68B3537F39A313B3E574D06777193F152BDBE6A6

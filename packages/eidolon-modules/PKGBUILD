@@ -7,7 +7,7 @@ pkgver=0.1
 pkgrel=1
 pkgdesc="Load LineageOS's system_dlkm and vendor_dlkm kernel modules in LineageOS's order (OnePlus 13)"
 arch=(any)
-url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
+url="https://github.com/TupaMem/EidolonProject"
 # The project has no licence file yet; the owner picks one.
 license=(unknown)
 depends=(kmod)

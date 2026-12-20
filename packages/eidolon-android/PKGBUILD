@@ -8,7 +8,7 @@ pkgver=0.1
 pkgrel=3
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(any)
-url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
+url="https://github.com/TupaMem/EidolonProject"
 # The project has no licence file yet; the owner picks one.
 license=(unknown)
 depends=(lxc device-mapper util-linux libarchive eidolon-lp)

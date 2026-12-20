@@ -12,7 +12,7 @@ pkgver=0.1
 pkgrel=1
 pkgdesc="USB network, SSH, serial log console and a log collector for eidolon trial runs (untested)"
 arch=(any)
-url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
+url="https://github.com/TupaMem/EidolonProject"
 # The project has no licence file yet; the owner picks one.
 license=(unknown)
 depends=(systemd openssh device-mapper eidolon-lp)

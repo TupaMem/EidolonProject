@@ -9,7 +9,7 @@ pkgver=0.1
 pkgrel=1
 pkgdesc="Lower the screen refresh rate while the user is idle, raise it on input (OnePlus 13, untested)"
 arch=(aarch64)
-url="https://github.com/TupaMem/oneplus13-headless-linux-sm8750"
+url="https://github.com/TupaMem/EidolonProject"
 # The project has no licence file yet; the owner picks one.
 license=(unknown)
 depends=(wayland systemd-libs)

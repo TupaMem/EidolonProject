@@ -63,8 +63,8 @@ On a Linux PC, with the phone's bootloader unlocked and the phone in the
 bootloader, or in Android with USB debugging:
 
 ```bash
-git clone https://github.com/TupaMem/oneplus13-headless-linux-sm8750
-cd oneplus13-headless-linux-sm8750
+git clone https://github.com/TupaMem/EidolonProject
+cd EidolonProject
 bash scripts/live/eidolon-live-arch.sh [RUN_ID]
 ```
 

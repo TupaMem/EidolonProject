@@ -625,7 +625,7 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn('dbus=(dbus-run-session --)', src)
         self.assertIn('exec "${dbus[@]}" start-hyprland -- "${args[@]}"', src)
         self.assertIn("--i-am-really-stupid", src)
-        self.assertIn("https://github.com/TupaMem/oneplus13-headless-linux-sm8750", src)
+        self.assertIn("https://github.com/TupaMem/EidolonProject", src)
         self.assertIn("https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz", src)
         self.assertIn("packages/eidolon-turnip-kgsl/PKGBUILD", src)
         self.assertIn("runuser -u eidolonbuild -- env SRCDEST=", src)

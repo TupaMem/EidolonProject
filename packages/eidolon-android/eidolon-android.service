@@ -1,6 +1,6 @@
 [Unit]
 Description=Android container (Halium GSI with LineageOS vendor)
-Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+Documentation=https://github.com/TupaMem/EidolonProject
 # NOT TESTED ON A PHONE YET.
 After=eidolon-load-modules.service local-fs.target
 Wants=eidolon-load-modules.service

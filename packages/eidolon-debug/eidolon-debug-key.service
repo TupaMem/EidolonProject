@@ -1,6 +1,6 @@
 [Unit]
 Description=SSH key for root from the installer package (eidolon_extra)
-Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+Documentation=https://github.com/TupaMem/EidolonProject
 # NOT TESTED ON A PHONE YET. Part of eidolon-debug, for trial runs.
 Before=sshd.service
 ConditionPathExists=!/root/.ssh/authorized_keys

@@ -1,6 +1,6 @@
 [Unit]
 Description=Binder devices for Waydroid (own context plus the Halium host's binder)
-Documentation=https://github.com/TupaMem/oneplus13-headless-linux-sm8750
+Documentation=https://github.com/TupaMem/EidolonProject
 # NOT TESTED ON A PHONE YET.
 Requires=eidolon-android.service
 After=eidolon-android.service

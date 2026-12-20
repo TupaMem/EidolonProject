@@ -30,7 +30,7 @@ GH="${EIDOLON_GH:-gh}"
 USBSYS="${EIDOLON_USB_SYSFS:-/sys/bus/usb/devices}"
 TTYGLOB="${EIDOLON_TTY_GLOB:-/dev/ttyACM*}"
 LOGDIR="${EIDOLON_LOGDIR:-./eidolon-test-logs}"
-GH_REPO="TupaMem/oneplus13-headless-linux-sm8750"
+GH_REPO="TupaMem/EidolonProject"
 
 die() { echo "[!] $*" >&2; exit 1; }
 say() { echo "[*] $*" >&2; }
