@@ -8,6 +8,9 @@ model = "OnePlus 13"
 codename = "dodge"
 soc = "sm8750"
 
+[fastboot]               # scripts/ci/image_check.py reads this (the image check)
+max_download_size = 805306368   # fastboot getvar max-download-size, 2026-12-18 (768 MiB)
+
 [input.rescue]           # ci/live/stage2/init: held at boot, rescue shell
 device = "gpio-keys"
 key = "KEY_VOLUMEDOWN"

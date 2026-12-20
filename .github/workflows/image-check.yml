@@ -1,0 +1,140 @@
+name: Image check (static + QEMU, no phone)
+
+# Builds the direct boot images the way scripts/live/eidolon-live-arch.sh builds
+# them on the PC (same script, EIDOLON_BUILD_ONLY=1, a throwaway SSH key), from
+# the newest live-lineage build, the LineageOS build it used and (for
+# "rebuilt") the newest linux-kernel-build run, then:
+#   - checks each image statically (scripts/ci/image_check.py);
+#   - boots the one with the root inside in QEMU aarch64 virt with the same
+#     kernel (scripts/ci/qemu_boot.py) up to sshd (busybox init) or
+#     multi-user.target (systemd), and keeps the console log.
+# Nothing is written to a phone; no image is uploaded, only reports and logs.
+# docs/IMAGE_CHECK.md says what this covers and what only the phone can show.
+
+on:
+  workflow_dispatch:
+    inputs:
+      live_run:
+        description: "live-lineage run id (empty = newest successful)"
+        required: false
+        default: ""
+      kernels:
+        description: "Kernels to check: lineage, rebuilt or both"
+        required: false
+        default: "both"
+        type: choice
+        options: [both, rebuilt, lineage]
+  push:
+    branches: [ci-image-check, installer-ui, main]
+    paths:
+      - ci/live/stage2/**
+      - scripts/arch/**
+      - scripts/live/**
+      - scripts/ci/**
+      - .github/workflows/image-check.yml
+
+permissions:
+  contents: read
+  actions: read   # other runs' artifacts (live-lineage, linux-kernel-build)
+
+concurrency:
+  group: image-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Shell, Python and host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y shellcheck device-tree-compiler libfdt-dev fakeroot
+
+      - name: shellcheck (errors only)
+        run: |
+          shellcheck -S error scripts/arch/*.sh scripts/live/*.sh scripts/host/*.sh scripts/ci/*.sh ci/live/*.sh
+          shellcheck -s sh -S error ci/live/stage2/init ci/live/stage2/eidolon-load-dlkm
+
+      - name: Python compiles
+        run: python3 -m py_compile scripts/ci/*.py scripts/live/*.py scripts/lineage/*.py
+
+      # Reported, not counted: on installer-ui some of them fail already
+      # (they expect root, 2026-12-20), and they are not about the image.
+      - name: Host tests (tests/run_tests.sh)
+        continue-on-error: true
+        run: bash tests/run_tests.sh
+
+  image:
+    name: Image ${{ matrix.kernel }} kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [lineage, rebuilt]
+    steps:
+      - name: Skip a kernel not asked for
+        id: want
+        env:
+          ASKED: ${{ inputs.kernels || 'both' }}
+          KERNEL: ${{ matrix.kernel }}
+        run: |
+          if [ "$ASKED" = both ] || [ "$ASKED" = "$KERNEL" ]; then echo run=1 >> "$GITHUB_OUTPUT"; else echo run=0 >> "$GITHUB_OUTPUT"; fi
+
+      - name: Checkout
+        if: steps.want.outputs.run == '1'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Room on the runner disk
+        if: steps.want.outputs.run == '1'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Install tools
+        if: steps.want.outputs.run == '1'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          # What eidolon-live-arch.sh checks for, QEMU, and the cross compiler
+          # it uses to build the screen (eidolon-ui) the way the PC does.
+          sudo apt-get install --no-install-recommends -y \
+            qemu-system-arm erofs-utils lz4 zstd fakeroot e2fsprogs mtools cpio file \
+            fastboot adb openssh-client gnupg iproute2 python3 \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross make cmake
+
+      - name: Build, check and boot in QEMU
+        if: steps.want.outputs.run == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EIDOLON_GH_REPO: ${{ github.repository }}
+          KERNEL: ${{ matrix.kernel }}
+          LIVE_RUN: ${{ inputs.live_run }}
+          WORK: ${{ runner.temp }}/work
+          OUT: ${{ runner.temp }}/report
+        run: |
+          set -o pipefail
+          rc=0
+          bash scripts/ci/image-check.sh || rc=$?
+          cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+          df -h /
+          exit $rc
+
+      - name: Upload reports and console logs
+        if: always() && steps.want.outputs.run == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: image-check-${{ matrix.kernel }}-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: warn
+          retention-days: 14

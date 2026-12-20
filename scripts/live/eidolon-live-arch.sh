@@ -419,6 +419,20 @@ esac
 build_image "$IMG" 0
 say "boot image $IMG (root $ROOT_SHA, served over USB)"
 
+# EIDOLON_BUILD_ONLY=1 (CI, scripts/ci/image-check.sh): stop here with both
+# images built, the one with the root inside too; no phone, no server. What
+# was built goes to $WORK/build-only.env (KEY=VALUE, read as data).
+if [ "${EIDOLON_BUILD_ONLY:-0}" = 1 ]; then
+    build_image "$IMG_MONO" 1
+    if [ "${KERNEL_ARGS[0]}" = --kernel ]; then ksrc="KERNEL_IMAGE=${KERNEL_ARGS[1]}"
+    else ksrc="STOCK_BOOT=${KERNEL_ARGS[1]}"; fi
+    printf '%s\n' "RUN_ID=$RUN_ID" "IMG=$IMG" "IMG_MONO=$IMG_MONO" "ROOT=$ROOT" "ROOT_SHA=$ROOT_SHA" \
+        "STOCK=$STOCK" "VENDOR_BOOT=$STOCK/images/vendor_boot.img" "$ksrc" "KERNEL_MODE=$KERNEL_MODE" \
+        "INIT=$INIT" "LINEAGE_FILE=$LINEAGE_FILE" > "$WORK/build-only.env"
+    say "EIDOLON_BUILD_ONLY: $IMG and $IMG_MONO built, nothing booted"
+    exit 0
+fi
+
 # still_in_fastboot: true if the phone is in fastboot 10 s after a boot.
 still_in_fastboot() {
     sleep "${EIDOLON_FASTBOOT_SETTLE:-10}"
