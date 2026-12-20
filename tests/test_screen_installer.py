@@ -51,16 +51,17 @@ class InstallerBackEndTests(unittest.TestCase):
             if not line or line.startswith("#"):
                 continue
             f = line.split("\t")
-            self.assertEqual(len(f), 5, line)  # the fifth: the English title
+            self.assertEqual(len(f), 6, line)  # the English title, the screen
             self.assertRegex(f[0], r"^[a-z0-9-]+$")
             self.assertRegex(f[4], r"^[ -~]+$")
+            self.assertIn(f[5], ("pkgs", "desktop"))
             self.assertIn(f[1], ("0", "1"))
             self.assertRegex(f[3], r"^[a-z0-9@._+-]+( [a-z0-9@._+-]+)*$")
             ids.append(f[0])
         self.assertIn("base", ids)
         src = {"EIDOLON_PKG_SRC": str(ROOT / "packages")}
         r = lib("packages_for base dev", src)
-        self.assertEqual(r.stdout.strip(), "sudo nano htop curl eidolon-turnip-kgsl base-devel git")
+        self.assertEqual(r.stdout.strip(), "sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils base-devel")
         for bad in ("nope", "../x", "a;b"):
             self.assertNotEqual(lib(f"packages_for '{bad}'", src).returncode, 0, bad)
 
@@ -173,7 +174,7 @@ class InstallerBackEndTests(unittest.TestCase):
         ru = lib("profiles", env).stdout.splitlines()
         en = lib("profiles", dict(env, EIDOLON_LANG="en")).stdout.splitlines()
         self.assertEqual(len(ru), len(en))
-        self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, GPU driver", en)
+        self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, GPU driver\tpkgs", en)
         self.assertNotEqual(ru, en)
 
     def test_modem_message_in_the_screens_language(self) -> None:
@@ -542,7 +543,7 @@ class UiBuildTests(unittest.TestCase):
             out = Path(t) / "eidolon-ui"
             subprocess.run(["bash", str(UI / "build.sh"), str(out), os.environ["EIDOLON_UI_WORK"]],
                            env=dict(os.environ, EIDOLON_UI_STATIC="0"), check=True, capture_output=True, timeout=900)
-            screens = ("welcome", "net", "netpass", "pkgs", "own", "ownlist", "rootpw", "install", "done")
+            screens = ("welcome", "net", "netpass", "pkgs", "de", "own", "ownlist", "rootpw", "install", "done")
             for lang in ("ru", "en"):
                 for screen in screens:
                     ppm = Path(t) / f"{lang}-{screen}.ppm"
@@ -567,28 +568,29 @@ class DesktopSetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             env = {"EIDOLON_LOCAL_PKGS": d, "EIDOLON_PKG_SRC": str(ROOT / "packages")}
             en = lib("profiles", dict(env, EIDOLON_LANG="en")).stdout
-            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, GPU driver", en)
-            self.assertIn("desktop\t0\tDesktop: sway", en)
-            self.assertIn("hyprland\t0\tHyprland, shell", en)
+            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, GPU driver\tpkgs", en)
+            self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", en)
+            self.assertIn("hyprland\t1\tHyprland: with the quickshell shell\tdesktop", en)
             r = lib("packages_for base", env)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("eidolon-turnip-kgsl", r.stdout.split())
-            # Both graphics sets rely on the base set's GPU driver.
+            for want in ("eidolon-turnip-kgsl", "git", "pipewire-audio", "pipewire-pulse", "pipewire-alsa",
+                         "wireplumber", "alsa-ucm-conf", "alsa-utils"):
+                self.assertIn(want, r.stdout.split())
+            # Both graphics sets rely on the base set's GPU driver and sound.
             r = lib("packages_for desktop", env)
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
-            for want in ("seatd", "uwsm", "pipewire-audio", "pipewire-pulse",
-                         "pipewire-alsa", "wireplumber", "alsa-ucm-conf", "alsa-utils"):
+            for want in ("sway", "seatd", "uwsm"):
                 self.assertIn(want, pkgs)
             self.assertNotIn("eidolon-turnip-kgsl", pkgs)
+            self.assertNotIn("pipewire", pkgs)
             r = lib("packages_for hyprland", env)
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
             for want in ("hyprland", "quickshell", "matugen", "ttf-material-symbols-variable",
-                         "seatd", "uwsm", "base-devel", "qt6-5compat", "pipewire-audio",
-                         "pipewire-pulse", "pipewire-alsa", "wireplumber",
-                         "alsa-ucm-conf", "alsa-utils"):
+                         "seatd", "uwsm", "base-devel", "qt6-5compat"):
                 self.assertIn(want, pkgs)
+            self.assertNotIn("pipewire", pkgs)
             self.assertNotIn("eidolon-turnip-kgsl", pkgs)
 
     def test_desktop_sets_always_show(self) -> None:
@@ -596,8 +598,8 @@ class DesktopSetTests(unittest.TestCase):
             env = {"EIDOLON_LOCAL_PKGS": d, "EIDOLON_PKG_SRC": str(Path(d) / "none")}
             en = lib("profiles", dict(env, EIDOLON_LANG="en")).stdout
             self.assertNotIn("base\t", en)
-            self.assertIn("desktop\t0\tDesktop: sway", en)
-            self.assertIn("hyprland\t0\tHyprland, shell", en)
+            self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", en)
+            self.assertIn("hyprland\t1\tHyprland: with the quickshell shell\tdesktop", en)
 
     def test_set_setup_runs_the_sets_tool(self) -> None:
         with tempfile.TemporaryDirectory() as d:

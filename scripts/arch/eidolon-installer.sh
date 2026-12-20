@@ -9,6 +9,9 @@
 #   eidolon-installer join SSID [SEC]  connect; the password comes on stdin (one
 #                                   line; nothing for an open network)
 #   eidolon-installer profiles         package sets: ID<TAB>DEFAULT<TAB>TITLE
+#                                   <TAB>SCREEN: "pkgs" (the screen of
+#                                   package sets, any number) or "desktop"
+#                                   (the next screen, at most one)
 #   eidolon-installer search WORDS     packages in the repositories for the
 #                                   picker of extra packages: a group of that
 #                                   name first, then NAME<TAB>REPO<TAB>VERSION
@@ -264,13 +267,15 @@ to_build() {
 
 profiles() {
     [ -r "$PROFILES" ] || die "no package sets ($PROFILES)"
-    local id def title pk en
-    # The fifth column is the English title (optional).
-    while IFS=$'\t' read -r id def title pk en; do
+    local id def title pk en grp
+    # The fifth column is the English title, the sixth the screen (both
+    # optional; no screen: pkgs).
+    while IFS=$'\t' read -r id def title pk en grp; do
         case "$id" in ''|'#'*) continue ;; esac
         [ -n "$pk" ] && set_available "$pk" || continue
         [ "${EIDOLON_LANG:-ru}" = en ] && [ -n "$en" ] && title="$en"
-        printf '%s\t%s\t%s\n' "$id" "$def" "$title"
+        [ "$grp" = desktop ] || grp=pkgs
+        printf '%s\t%s\t%s\t%s\n' "$id" "$def" "$title" "$grp"
     done < "$PROFILES"
 }
 
@@ -316,9 +321,14 @@ logv() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 
 # The packages of the chosen sets, or an error for a set that does not exist.
 packages_for() {
-    local id p pkgs=""
+    local id p pkgs="" de=""
     for id in "$@"; do
         case "$id" in *[!a-z0-9-]*|"") die "bad set name: $id" ;; esac
+        # One desktop at a time (the second screen offers them as a choice).
+        if [ "$(awk -F '\t' -v id="$id" '!/^#/ && $1 == id { print $6 }' "$PROFILES")" = desktop ]; then
+            [ -z "$de" ] || die "one desktop at a time: $de or $id"
+            de="$id"
+        fi
         p="$(packages_of "$id")"
         [ -n "$p" ] || die "no package set $id"
         set_available "$p" || die "package set $id needs a package this image does not carry"

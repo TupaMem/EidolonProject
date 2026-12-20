@@ -306,16 +306,36 @@ class InstallerBuildsTests(unittest.TestCase):
             env = {"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out),
                    "PATH": f"{p / 'bin'}:{os.environ['PATH']}", "EIDOLON_LANG": "en"}
             r = installer("profiles", env)
-            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, GPU driver", r.stdout)
-            self.assertIn("desktop\t0\tDesktop: sway", r.stdout)
-            self.assertIn("android\t0\tAndroid apps in windows (test)", r.stdout)
+            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, GPU driver\tpkgs", r.stdout)
+            self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", r.stdout)
+            self.assertIn("android\t0\tAndroid apps in windows (test)\tpkgs", r.stdout)
             r = installer("to_build $(packages_for base) sway eidolon-android eidolon-android-window", env)
             self.assertEqual(r.stdout.split(), ["eidolon-turnip-kgsl", "eidolon-android-window"])
             # No sources and no package: sets naming our packages are not offered.
             r = installer("profiles", dict(env, EIDOLON_PKG_SRC=str(p / "none")))
             self.assertNotIn("base\t", r.stdout)
-            self.assertIn("desktop\t0\tDesktop: sway", r.stdout)
+            self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", r.stdout)
             self.assertNotIn("android\t", r.stdout)  # eidolon-android-window has neither
+
+    def test_one_desktop_at_a_time(self) -> None:
+        env = {"EIDOLON_PKG_SRC": str(ROOT / "packages")}
+        r = installer("packages_for base hyprland", env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = installer("packages_for desktop hyprland", env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("one desktop at a time", r.stderr)
+
+    def test_sets_share_no_package(self) -> None:
+        seen = {}
+        for line in PROFILES.read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            f = line.split("\t")
+            if f[5] != "pkgs":
+                continue
+            for p in f[3].split():
+                self.assertNotIn(p, seen, f"{p} in {seen.get(p)} and {f[0]}")
+                seen[p] = f[0]
 
     def test_android_set_fetches_the_binaries(self) -> None:
         r = installer('echo "$SET_SETUP"', {})

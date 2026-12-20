@@ -1,15 +1,19 @@
 # Package sets of the on-screen installer (eidolon-installer profiles).
-# ID<TAB>ticked by default (1/0)<TAB>title on the screen<TAB>packages<TAB>English title
+# ID<TAB>ticked by default (1/0)<TAB>title on the screen<TAB>packages<TAB>English title<TAB>screen
+# screen: pkgs (the list of sets, any number of them) or desktop (the next
+# screen: one of them, or none). The pkgs sets share no package; what every
+# phone needs is in base.
 # NetworkManager, wpa_supplicant and iw always come (firstboot.pkgs).
 # profile: generic sets; a device profile may add its own lines later.
 # A set with one of our own packages (eidolon-*) shows when the image carries
-# the package or its sources; the phone builds it during the install
-# (eidolon-build). The android set also downloads the small Android's
-# binaries from the android-tools release (eidolon-android-fetch).
-base	1	Основа: sudo, nano, htop, curl, драйвер GPU	sudo nano htop curl eidolon-turnip-kgsl	Basics: sudo, nano, htop, curl, GPU driver
-dev	0	Разработка: base-devel, git	base-devel git	Development: base-devel, git
-screen	0	Терминал на экране: cage, foot	cage foot ttf-dejavu	Terminal on the screen: cage, foot
-modem	0	Модем: ModemManager, qmicli	modemmanager libqmi	Modem: ModemManager, qmicli
-desktop	0	Рабочий стол: sway	sway swaybg foot ttf-dejavu seatd uwsm pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils	Desktop: sway
-hyprland	0	Hyprland, оболочка	hyprland uwsm quickshell qt6-declarative qt6-svg qt6-wayland python jq qt6-5compat wtype brightnessctl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils networkmanager bluez bluez-utils libnotify polkit playerctl xdg-desktop-portal-hyprland xdg-desktop-portal-gtk wl-clipboard cliphist matugen ttf-material-symbols-variable noto-fonts-emoji foot ttf-dejavu seatd base-devel mesa	Hyprland, shell
-android	0	Android-приложения окнами (тест)	eidolon-android eidolon-android-window	Android apps in windows (test)
+# the package or its sources; the phone downloads the CI build of it or
+# builds it during the install (eidolon-build). The android set also
+# downloads the small Android's binaries from the android-tools release
+# (eidolon-android-fetch).
+base	1	Основа: sudo, nano, htop, curl, git, звук, драйвер GPU	sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils	Basics: sudo, nano, htop, curl, git, sound, GPU driver	pkgs
+dev	0	Разработка: base-devel	base-devel	Development: base-devel	pkgs
+modem	0	Модем: ModemManager, qmicli	modemmanager libqmi	Modem: ModemManager, qmicli	pkgs
+android	0	Android-приложения окнами (тест)	eidolon-android eidolon-android-window	Android apps in windows (test)	pkgs
+screen	0	Терминал: cage и foot на весь экран	cage foot ttf-dejavu	Terminal: cage and foot on the whole screen	desktop
+desktop	0	Sway: плиточный, лёгкий	sway swaybg foot ttf-dejavu seatd uwsm	Sway: tiling, light	desktop
+hyprland	1	Hyprland: с оболочкой quickshell	hyprland uwsm quickshell qt6-declarative qt6-svg qt6-wayland python jq qt6-5compat wtype brightnessctl bluez bluez-utils libnotify polkit playerctl xdg-desktop-portal-hyprland xdg-desktop-portal-gtk wl-clipboard cliphist matugen ttf-material-symbols-variable noto-fonts-emoji foot ttf-dejavu seatd base-devel mesa	Hyprland: with the quickshell shell	desktop

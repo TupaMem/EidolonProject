@@ -834,6 +834,7 @@ enum {
 #define I_CHIP "\xEE\x8C\xA2"
 #define I_SCREEN_OFF "\xEE\x88\x81"
 #define I_CLOCK "\xEE\xA2\xB5"
+#define I_ANDROID "\xEE\xA1\x99"
 
 static lv_font_t *f_disp, *f_head, *f_title, *f_tm, *f_body, *f_bodys, *f_label, *f_small,
     *f_key, *f_pop, *f_ip, *i_hero, *i_xl, *i_l, *i_m, *i_s, *i_key;
@@ -895,6 +896,13 @@ static const char *const TR[][2] = {
     {"Пакеты ставятся в оперативную память и живут до перезагрузки.",
      "Packages go into RAM and stay until a reboot."},
     {"Назад", "Back"},
+    {"Рабочий стол", "Desktop"},
+    {"Выберите одно окружение или оставьте без него. Поставить его можно и позже.",
+     "Pick one desktop or none. You can install one later too."},
+    {"Без рабочего стола", "No desktop"},
+    {"Только SSH и чёрный экран с адресом", "Only SSH and a black screen with the address"},
+    {"Рабочий стол ставится в оперативную память вместе с остальными пакетами.",
+     "The desktop goes into memory with the other packages."},
     {"Пароли не совпадают", "The passwords don't match"},
     {"Учётная запись", "Your account"},
     {"Ваш пользователь для SSH, sudo и рабочего стола. root входит только по ключу с ПК.",
@@ -1334,7 +1342,7 @@ static void sweep(lv_obj_t *t, int on)
 // --- screens: status bar on top, header, content, the Back/Next row
 
 #define TOP DP(66)  // below the status bar and the camera
-static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_own, *s_tz, *s_rootpw, *s_install, *s_done;
+static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_de, *s_own, *s_tz, *s_rootpw, *s_install, *s_done;
 
 static lv_obj_t *screen(int black)
 {
@@ -2013,6 +2021,10 @@ static char nets[40][2][64];
 static int n_nets, online, wlan_up, scanning, connecting;
 static char pkg_ids[16][32];
 static lv_obj_t *pkg_sw[16];
+// The desktop screen: one of the "desktop" sets, or none (row 0).
+static char de_ids[9][32];
+static lv_obj_t *de_mark[9];
+static int n_de = 1, de_pick;
 static char st_inst[16], st_ip[64], st_usb[64], st_ssid[128], st_sshpw[8], st_user[40];
 static int st_pct, ssh_clients;
 
@@ -2470,6 +2482,8 @@ static void open_own(lv_event_t *e);
 static void profiles_done(int rc, char *out);
 static void open_rootpw(lv_event_t *e);
 static void open_tz(lv_event_t *e);
+static void open_de(lv_event_t *e);
+static lv_obj_t *d_list;
 
 static const char *pkg_icon(const char *id)
 {
@@ -2477,10 +2491,14 @@ static const char *pkg_icon(const char *id)
         return I_BOX;
     if (!strcmp(id, "dev"))
         return I_CODE;
-    if (!strcmp(id, "screen"))
-        return I_DESKTOP;
     if (!strcmp(id, "modem"))
         return I_TOWER;
+    if (!strcmp(id, "android"))
+        return I_ANDROID;
+    if (!strcmp(id, "screen"))
+        return I_TERMINAL;
+    if (!strcmp(id, "desktop") || !strcmp(id, "hyprland"))
+        return I_DESKTOP;
     return I_DOWNLOAD;
 }
 
@@ -2519,11 +2537,64 @@ static lv_obj_t *m3_switch(lv_obj_t *p)
     return s;
 }
 
+// A Material radio button: a ring, and a dot inside while it is picked.
+static lv_obj_t *m3_radio(lv_obj_t *p)
+{
+    lv_obj_t *r = box(p);
+    lv_obj_set_size(r, DP(24), DP(24));
+    lv_obj_set_style_radius(r, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(r, DP(2), 0);
+    lv_obj_set_style_border_color(r, C(C_OUTLINE), 0);
+    lv_obj_set_style_border_color(r, C(C_PRIMARY), LV_STATE_CHECKED);
+    lv_obj_t *d = box(r);
+    lv_obj_set_size(d, DP(12), DP(12));
+    lv_obj_center(d);
+    lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(d, C(C_PRIMARY), 0);
+    lv_obj_set_hidden(d, true);
+    return r;
+}
+
+static void de_set(int pick)
+{
+    de_pick = pick >= 0 && pick < n_de ? pick : 0;
+    for (int i = 0; i < n_de; i++) {
+        lv_obj_set_state(de_mark[i], LV_STATE_CHECKED, i == de_pick);
+        lv_obj_set_hidden(lv_obj_get_child(de_mark[i], 0), i != de_pick);
+    }
+}
+
+static void de_click(lv_event_t *e) { de_set((int)(intptr_t)lv_event_get_user_data(e)); }
+
+// One row of the desktop screen; I: its place (0: no desktop).
+static void de_row(int i, const char *glyph, const char *title, const char *sub)
+{
+    lv_obj_t *r = row(d_list, DP(16));
+    lv_obj_add_style(r, &st_row, 0);
+    lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
+    lv_obj_set_clickable(r, true);
+    icon_circle(r, DP(42), C_SEC_CONT, C_ON_SEC_CONT, glyph, i_m);
+    lv_obj_t *tc = col(r, DP(2));
+    lv_obj_set_flex_grow(tc, 1);
+    text(tc, f_tm, C_ON_SURFACE, title);
+    if (sub)
+        text(tc, f_bodys, C_ON_SURFACE_VAR, sub);
+    de_mark[i] = m3_radio(r);
+    lv_obj_add_event_cb(r, de_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    enter(r, (uint32_t)i * 50);
+}
+
 static void profiles_done(int rc, char *out)
 {
     lv_obj_set_hidden(k_spin, true);
     lv_obj_clean(k_list);
+    lv_obj_clean(d_list);
     n_pkgs = 0;
+    n_de = 1;
+    int de_def = 0;
+    de_row(0, I_SCREEN_OFF, "Без рабочего стола", "Только SSH и чёрный экран с адресом");
+    de_ids[0][0] = 0;
     if (rc != 0) {
         snackbar(ru(short_err(out)));
         return;
@@ -2535,12 +2606,25 @@ static void profiles_done(int rc, char *out)
             continue;
         *t1 = 0;
         *t2 = 0;
-        snprintf(pkg_ids[n_pkgs], 32, "%s", l);
-        char *title = t2 + 1, *sub = strstr(title, ": ");
+        char *title = t2 + 1, *grp = strchr(title, '\t');
+        if (grp)
+            *grp++ = 0;
+        char *sub = strstr(title, ": ");
         if (sub) {
             *sub = 0;
             sub += 2;
         }
+        if (grp && !strcmp(grp, "desktop")) {  // the next screen, one of them
+            if (n_de >= 9)
+                continue;
+            snprintf(de_ids[n_de], 32, "%s", l);
+            if (t1[1] == '1' && !de_def)
+                de_def = n_de;
+            de_row(n_de, pkg_icon(l), title, sub);
+            n_de++;
+            continue;
+        }
+        snprintf(pkg_ids[n_pkgs], 32, "%s", l);
         lv_obj_t *r = row(k_list, DP(16));
         lv_obj_add_style(r, &st_row, 0);
         lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
@@ -2563,6 +2647,9 @@ static void profiles_done(int rc, char *out)
         lv_obj_set_style_radius(lv_obj_get_child(k_list, 0), DP(20), 0);
         lv_obj_set_style_radius(lv_obj_get_child(k_list, -1), DP(20), 0);
     }
+    lv_obj_set_style_radius(lv_obj_get_child(d_list, 0), DP(20), 0);
+    lv_obj_set_style_radius(lv_obj_get_child(d_list, -1), DP(20), 0);
+    de_set(de_def);
 }
 
 static void open_pkgs(lv_event_t *e)
@@ -2590,6 +2677,11 @@ static void build_pkgs(void)
            "Arch Linux ARM, NetworkManager и SSH обновятся в любом случае. Остальное по выбору.", NULL,
            NULL);
     lv_obj_t *c = grow(s_pkgs);
+    // More sets than the screen holds: this part scrolls.
+    lv_obj_set_height(c, 1);
+    lv_obj_set_scrollable(c, true);
+    lv_obj_set_scroll_dir(c, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(c, LV_SCROLLBAR_MODE_OFF);
     k_spin = spinner(c, DP(40), DP(4), C_PRIMARY);
     lv_obj_set_hidden(k_spin, true);
     k_list = col(c, DP(3));
@@ -2613,7 +2705,41 @@ static void build_pkgs(void)
     lv_obj_t *t = text(info, f_bodys, C_ON_SURFACE_VAR,
                        "Пакеты ставятся в оперативную память и живут до перезагрузки.");
     lv_obj_set_flex_grow(t, 1);
-    nav(s_pkgs, NULL, "Назад", pkgs_back, &k_next, "Далее", NULL, open_tz);
+    nav(s_pkgs, NULL, "Назад", pkgs_back, &k_next, "Далее", NULL, open_de);
+}
+
+// --- the desktop: one of the "desktop" sets, or none
+
+static void open_de(lv_event_t *e)
+{
+    (void)e;
+    go(s_de, 1);
+}
+
+static void de_back(lv_event_t *e)
+{
+    (void)e;
+    go(s_pkgs, 0);
+}
+
+static void build_de(void)
+{
+    s_de = screen(0);
+    header(s_de, I_DESKTOP, "Рабочий стол",
+           "Выберите одно окружение или оставьте без него. Поставить его можно и позже.", NULL, NULL);
+    lv_obj_t *c = grow(s_de);
+    lv_obj_set_height(c, 1);
+    lv_obj_set_scrollable(c, true);
+    lv_obj_set_scroll_dir(c, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(c, LV_SCROLLBAR_MODE_OFF);
+    d_list = col(c, DP(3));
+    lv_obj_t *info = row(c, DP(14));
+    lv_obj_set_style_pad_top(info, DP(16), 0);
+    icon(info, i_m, C_ON_SURFACE_VAR, I_INFO);
+    lv_obj_t *t = text(info, f_bodys, C_ON_SURFACE_VAR,
+                       "Рабочий стол ставится в оперативную память вместе с остальными пакетами.");
+    lv_obj_set_flex_grow(t, 1);
+    nav(s_de, NULL, "Назад", de_back, NULL, "Далее", NULL, open_tz);
 }
 
 // --- extra packages: search the repositories, tap to add (archinstall's
@@ -3196,7 +3322,7 @@ static void tz_back(lv_event_t *e)
 {
     (void)e;
     kb_detach();
-    go(s_pkgs, 0);
+    go(s_de, 0);
 }
 
 static void build_tz(void)
@@ -3363,6 +3489,8 @@ static void start_install(void)
     for (int i = 0; i < n_pkgs && n < 17; i++)
         if (lv_obj_has_state(pkg_sw[i], LV_STATE_CHECKED))
             a[n++] = pkg_ids[i];
+    if (de_pick > 0 && de_pick < n_de)  // the desktop picked on its own screen
+        a[n++] = de_ids[de_pick];
     if (n_own) {
         a[n++] = "--";
         for (int i = 0; i < n_own; i++)
@@ -3718,6 +3846,7 @@ static void build_ui(void)
     build_net();
     build_netpass();
     build_pkgs();
+    build_de();
     build_own();
     build_tz();
     build_rootpw();
@@ -4416,6 +4545,13 @@ static void dump(const char *file, const char *which)
         open_pkgs(NULL);
         step(5);
         wait_action();
+    } else if (!strcmp(which, "de")) {
+        open_pkgs(NULL);
+        step(5);
+        wait_action();
+        step(10);
+        open_de(NULL);
+        step(10);
     } else if (!strcmp(which, "own") || !strcmp(which, "ownlist")) {
         open_pkgs(NULL);
         step(5);
