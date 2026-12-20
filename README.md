@@ -145,7 +145,7 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 | `installer/`, `ci/boot/`, `ci/seed/` | The later installer and its boot images. Not tested on a phone. |
 | `ci/halium/`, `packages/` | Halium GSI check and our Arch packages, for the Android container later. |
 | `profiles/` | Facts about a chip and a phone (`soc/sm8750`, `device/oneplus-dodge`). |
-| `tools/eidolon-rename.py` | The rename to Eidolon as one pass, to run again on branches made before it. |
+| `tools/eidolon-rename.py`, `tools/eidolon-restack.sh` | The rename to Eidolon as one pass, and moving this branch onto a newer base with the rename made again. |
 | `tests/` | Host tests: `bash tests/run_tests.sh`. |
 
 More: [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md) (live mode in full, kexec path),
