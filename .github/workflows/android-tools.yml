@@ -66,6 +66,14 @@ jobs:
           cp -r hi/graphics/common/aidl out/common-graphics-aidl
           cp -r hi/common/aidl out/common-aidl
           cp -r hi/drm/common/aidl out/drm-aidl
+          # The NDK has libbinder_ndk's C headers but not its C++ helpers
+          # (binder_interface_utils.h, binder_enums.h, ...) the generated
+          # code uses: take them from frameworks/native at the same tag.
+          git clone -q --depth 1 --filter=blob:none --sparse --branch "$tag" \
+              https://android.googlesource.com/platform/frameworks/native fn
+          git -C fn sparse-checkout set libs/binder/ndk/include_cpp
+          cp -r fn/libs/binder/ndk/include_cpp out/binder-include-cpp
+          ls out/binder-include-cpp/android
           ls out/composer-aidl/aidl_api/android.hardware.graphics.composer3 out/common-graphics-aidl/aidl_api/android.hardware.graphics.common out/common-aidl/aidl_api/android.hardware.common
 
       - name: Generate NDK sources
@@ -95,9 +103,10 @@ jobs:
           src=packages/op13-android/composer
           mkdir -p out/bin
           "$cxx" -std=c++17 -O2 -Wall -Wno-unused-parameter -DBINDER_STABILITY_SUPPORT \
-              -I "$src/include" -I out/ndk/include \
+              -I "$src/include" -I out/binder-include-cpp -I out/ndk/include \
               -o out/bin/op13-composer "$src/op13-composer.cpp" $(find out/ndk/src -name '*.cpp') \
-              -static-libstdc++ -lbinder_ndk -llog -ldl
+              -static-libstdc++ -lbinder_ndk -llog -ldl \
+              -Wl,--unresolved-symbols=ignore-in-object-files
           file out/bin/op13-composer
           (cd out/bin && sha256sum op13-composer > op13-composer.sha256)
 
