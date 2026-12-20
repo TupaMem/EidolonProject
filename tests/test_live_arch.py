@@ -944,6 +944,33 @@ class CoprocTests(unittest.TestCase):
         self.assertLess(qtb, kick.rindex('echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe'))
 
 
+class GdscReprobeTests(unittest.TestCase):
+    def test_unbound_gdsc_is_probed_again_after_the_rails(self):
+        init = INIT.read_text()
+        self.assertLess(init.index("reprobe_gdsc() {"),
+                        init.index("\nreprobe_gdsc\n"))
+        self.assertLess(init.index('[ -n "$DEBUG_LATE_RAIL" ]'),
+                        init.index("\nreprobe_gdsc\n"))
+        self.assertLess(init.index("\nreprobe_gdsc\n"),
+                        init.index("\nreprobe_usb_chain\nsleep 2"))
+        a = init.index("reprobe_gdsc() {")
+        b = init.index("\n}\n", a) + 3
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            dev = t / "devices"
+            for n in ("177004.qcom,gdsc", "139004.qcom,gdsc"):
+                (dev / n).mkdir(parents=True)
+            (dev / "139004.qcom,gdsc/driver").mkdir()
+            probe = t / "drivers_probe"
+            body = init[a:b].replace("/sys/bus/platform/devices", str(dev)).replace(
+                "/sys/bus/platform/drivers_probe", str(probe))
+            out = subprocess.run(["sh", "-c", 'log() { echo "$*"; }\n' + body + "reprobe_gdsc\n"],
+                                 check=True, capture_output=True, text=True).stdout
+            self.assertEqual(probe.read_text(), "177004.qcom,gdsc\n")
+            self.assertIn("still unbound: 177004.qcom,gdsc", out)
+            self.assertNotIn("139004.qcom,gdsc", out)
+
+
 class EfsModulesTests(unittest.TestCase):
     def test_copy_efs_modules_takes_ufs_and_its_dependencies_only(self):
         init = INIT.read_text()
