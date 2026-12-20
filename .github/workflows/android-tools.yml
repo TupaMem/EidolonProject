@@ -55,13 +55,13 @@ jobs:
           tag="$(git ls-remote --tags "$url" 'refs/tags/android-16.0.0_r*' | sed -n 's#.*refs/tags/\(android-16\.0\.0_r[0-9]*\)$#\1#p' | sort -V | tail -n 1)"
           echo "tag: $tag"
           git clone -q --depth 1 --filter=blob:none --sparse --branch "$tag" "$url" hi
-          git -C hi sparse-checkout set graphics/composer/aidl graphics/common/aidl common/aidl drm/aidl
+          git -C hi sparse-checkout set graphics/composer/aidl graphics/common/aidl common/aidl drm/common/aidl
           mkdir -p out
           echo "$tag" > out/TAG
           cp -r hi/graphics/composer/aidl out/composer-aidl
           cp -r hi/graphics/common/aidl out/common-graphics-aidl
           cp -r hi/common/aidl out/common-aidl
-          cp -r hi/drm/aidl out/drm-aidl
+          cp -r hi/drm/common/aidl out/drm-aidl
           ls out/composer-aidl/aidl_api/android.hardware.graphics.composer3 out/common-graphics-aidl/aidl_api/android.hardware.graphics.common out/common-aidl/aidl_api/android.hardware.common
 
       - name: Generate NDK sources
@@ -72,7 +72,7 @@ jobs:
           c3="$(api out/composer-aidl/aidl_api/android.hardware.graphics.composer3)"
           gc="$(api out/common-graphics-aidl/aidl_api/android.hardware.graphics.common)"
           cm="$(api out/common-aidl/aidl_api/android.hardware.common)"
-          dr="$(api out/drm-aidl/aidl_api/android.hardware.drm)"
+          dr="$(api out/drm-aidl/aidl_api/android.hardware.drm.common)"
           echo "composer3 $c3, graphics.common $gc, common $cm, drm $dr" | tee out/VERSIONS
           gen() {  # DIR [NAME-PATTERN]: that frozen version's .aidl, the others as imports
               v="${1##*/}"; h="$(tail -n 1 "$1/.hash" 2>/dev/null || true)"
@@ -80,8 +80,7 @@ jobs:
               "$aidl" --lang=ndk --structured --stability=vintf -v "$v" ${h:+--hash "$h"} \
                   -I "$c3" -I "$gc" -I "$cm" -I "$dr" -o out/ndk/src -h out/ndk/include $(cat files.txt)
           }
-          # composer3 needs only drm's HdcpLevel(s) parcelables.
-          gen "$cm"; gen "$gc"; gen "$dr" 'HdcpLevel*'; gen "$c3"
+          gen "$cm"; gen "$gc"; gen "$dr"; gen "$c3"
           find out/ndk -type f | wc -l
           find out/ndk -name '*.h' | head -n 20
 
