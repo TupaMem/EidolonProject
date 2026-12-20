@@ -188,6 +188,13 @@ class PhoneBuildTests(unittest.TestCase):
         # The link of eidolon-lp's source points at a file that is there.
         self.assertTrue((ROOT / "packages/eidolon-lp/eidolon-lp.c").resolve().is_file())
 
+    def test_second_try_restarts_the_bootloader(self) -> None:
+        a = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
+        self.assertIn('ROOT_IN_IMAGE="${EIDOLON_ROOT_IN_IMAGE:-0}"', a)
+        i = a.index("booting the one without it")
+        self.assertLess(a.index("fresh_bootloader", i), a.index('fastboot boot "$IMG"', i))
+        self.assertIn("fastboot reboot bootloader", a[a.index("fresh_bootloader() {"):])
+
     def test_built_packages_come_back_to_the_pc(self) -> None:
         a = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
         self.assertIn("pull_pkgs()", a)

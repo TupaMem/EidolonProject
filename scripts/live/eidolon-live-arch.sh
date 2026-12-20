@@ -367,11 +367,14 @@ COPROC_MODE="${EIDOLON_COPROC:-1}"
 case "$COPROC_MODE" in 0|1) ;; *) die "EIDOLON_COPROC must be 0 or 1." ;; esac
 # EIDOLON_ROOT_IN_IMAGE (direct boot): the root inside the boot image itself,
 # one image with everything, so the phone needs no PC to start Arch.
-#   auto (default)  packed in when the image fits the bootloader's download
+#   0 (default)     always over USB from this PC
+#   auto            packed in when the image fits the bootloader's download
 #                   buffer (fastboot getvar max-download-size), else over USB
 #   1               packed in, or stop if it does not fit
-#   0               always over USB from this PC
-ROOT_IN_IMAGE="${EIDOLON_ROOT_IN_IMAGE:-auto}"
+# The OnePlus 13's bootloader takes a 455 MiB image with the root inside and
+# then stays in fastboot (2026-12-18 and 2026-12-20), so 0 is the default
+# until a smaller root or another phone shows the packed image starts.
+ROOT_IN_IMAGE="${EIDOLON_ROOT_IN_IMAGE:-0}"
 case "$ROOT_IN_IMAGE" in 0|1|auto) ;; *) die "EIDOLON_ROOT_IN_IMAGE must be 0, 1 or auto." ;; esac
 if [ "$BOOT_MODE" = kexec ]; then
     { [ "$COPROC_MODE" = 0 ] || [ "$ROOT_IN_IMAGE" = 1 ]; } &&
@@ -433,6 +436,20 @@ fi
 still_in_fastboot() {
     sleep "${EIDOLON_FASTBOOT_SETTLE:-10}"
     fastboot devices 2>/dev/null | grep -q .
+}
+# fresh_bootloader: restart the bootloader and wait for fastboot again. After
+# a boot it took but did not start, its next `fastboot boot` fails with
+# "Failed to load/authenticate boot image: Load Error" (2026-12-20), so the
+# second try needs a bootloader that starts clean.
+fresh_bootloader() {
+    local i=0
+    say "restarting the bootloader before the next try (fastboot reboot bootloader)"
+    fastboot reboot bootloader >/dev/null 2>&1 || fastboot reboot-bootloader >/dev/null 2>&1 || true
+    sleep 3
+    until fastboot devices 2>/dev/null | grep -q fastboot; do
+        i=$((i + 1)); [ "$i" -le 90 ] || die "the phone did not come back to fastboot after 90 s; hold Power + Volume down and run again"
+        sleep 1
+    done
 }
 
 # --- Boot ---------------------------------------------------------------------
@@ -552,7 +569,8 @@ if [ "$SKIP_BOOT" = 0 ]; then
             say "the phone is still in fastboot: the bootloader did not start the image with the root inside; booting the one without it (root over USB)"
             IMG="$IMG_USB"
             MONO=0
-            fastboot boot "$IMG"
+            fresh_bootloader
+            fastboot boot "$IMG" || die "fastboot boot of the image without the root failed too; run again with EIDOLON_ROOT_IN_IMAGE=0"
             still_in_fastboot && die "the phone is still in fastboot after fastboot boot; nothing was booted (screen shows the fastboot logo?)"
         else
             die "the phone is still in fastboot after fastboot boot; nothing was booted (screen shows the fastboot logo?)"

@@ -140,10 +140,15 @@ Direct boot is the default since 2026-12-18 (`EIDOLON_BOOT=direct`; the older
 stage 1 path is `EIDOLON_BOOT=kexec`). The two switches below need it.
 
 - `EIDOLON_ROOT_IN_IMAGE`: the root inside the boot image, one image with
-  everything and no USB download after boot. `auto` (default): the script
+  everything and no USB download after boot. `0` (default since
+  2026-12-20): always over USB. `auto`: the script
   reads `fastboot getvar max-download-size`, builds the image with the root
   and uses it when it fits, otherwise the root goes over USB as before.
-  `1`: stop if it does not fit or the value is unknown. `0`: always over
+  On the OnePlus 13 the bootloader took the 455 MiB image with the root and
+  stayed in fastboot (2026-12-18, 2026-12-20); its next `fastboot boot` then
+  failed with "Load Error" until the bootloader was restarted, so the script
+  now runs `fastboot reboot bootloader` before it tries the image without
+  the root. `1`: stop if it does not fit or the value is unknown. `0`: always over
   USB. The script prints the size of both. Not tested on a phone yet.
 - `EIDOLON_COPROC=0`: eidolon-coproc is not started at boot (to start the DSPs by
   hand one at a time, for example while the PC runs
@@ -367,8 +372,9 @@ SoCCP one at a time while the PC follows dmesg.
 - **Size of `fastboot boot`.** The test phone's bootloader takes up to
   805306368 bytes (768 MiB, `fastboot getvar max-download-size`,
   2026-12-18). The trimmed erofs root has not been measured yet (the
-  untrimmed root of 2026-12-16 was about 1.2 GiB); `EIDOLON_ROOT_IN_IMAGE=auto`
-  checks the fit on every run. If it does not fit, the first things to
+  untrimmed root of 2026-12-16 was about 1.2 GiB; the trimmed one of
+  2026-12-20 packs to a 455 MiB image, which fits but did not start);
+  `EIDOLON_ROOT_IN_IMAGE=auto` checks the fit on every run. If it does not fit, the first things to
   leave out are firmware the live system never loads (camera, video, NPU)
   and the modem partition's files, which the phone has on its own modem
   partition. squashfs is not an option: the stock kernel has no squashfs.

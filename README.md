@@ -39,7 +39,7 @@ yet**.
 | Modem | phone: starts from a copy of the phone's own EFS backup, kept in RAM and served read-only (`eidolon-modem-start`). No SIM, calls or mobile data yet. |
 | Wi-Fi | phone: `wlan0` with its real MAC from the modem, scan, WPA2 connection and internet, with wpa_supplicant and dhcpcd by hand. Through NetworkManager (`eidolon-wifi`): not on hardware yet. |
 | First setup, logs, health check | not on hardware yet: `eidolon-firstboot` (keyring, mirror, full `pacman -Syu`, NetworkManager), logs in `/var/log/eidolon` pulled to the PC, `eidolon-doctor`, `/etc/eidolon-release`, rescue shell with Volume down held. |
-| One image with the root inside | not on hardware yet: used when it fits the bootloader's buffer (768 MiB on the test phone), otherwise the root goes over USB (`EIDOLON_ROOT_IN_IMAGE`). |
+| One image with the root inside | phone: the bootloader takes the 455 MiB image and stays in fastboot (2026-12-18, 2026-12-20), so it is off by default; `EIDOLON_ROOT_IN_IMAGE=auto` tries it. |
 | Touch, buttons | not checked on this path yet. |
 | On-screen installer | not on hardware yet (branch installer-ui): `eidolon-ui` on the panel, Material You, like Android's first setup: welcome (Russian or English) → Wi-Fi list and password → package sets and any extra packages (search like archinstall) → your account (user, sudo) → install animation → black screen with the address for `ssh root@ADDRESS`, dark while someone is logged in. Own screen keyboard. The phone updates Arch in RAM from the mirrors itself. Back end `eidolon-installer`, the same steps over SSH. The screen and scripts update with a root rebuild on the PC, no CI ([DIRECT_BOOT.md](docs/DIRECT_BOOT.md#updating-the-screen-and-the-micro-system-without-ci)). |
 | Modem without the PC | not on hardware yet: `eidolon-modem-auto` reads the phone's own EFS partitions read-only into RAM at boot (`EIDOLON_EFS=1`, the default now), so Wi-Fi gets its MAC with no backup on the PC. |
@@ -102,7 +102,7 @@ Optional switches:
 | Variable | Meaning |
 | --- | --- |
 | `EIDOLON_BOOT` | `direct` (default) or `kexec` (the older stage 1 path) |
-| `EIDOLON_ROOT_IN_IMAGE` | `auto` (default), `1` or `0`: the root inside the image or over USB |
+| `EIDOLON_ROOT_IN_IMAGE` | `0` (default), `auto` or `1`: the root over USB or inside the image |
 | `EIDOLON_KERNEL=rebuilt` | the rebuilt kernel instead of LineageOS's (not tried with direct boot) |
 | `EIDOLON_COPROC=0` | do not start the DSPs at boot |
 | `EIDOLON_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |

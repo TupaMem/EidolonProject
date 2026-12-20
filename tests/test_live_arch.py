@@ -548,7 +548,7 @@ class MicroSystemTests(unittest.TestCase):
 
     def test_monolithic_image_is_the_default(self) -> None:
         arch = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
-        for want in ('BOOT_MODE="${EIDOLON_BOOT:-direct}"', 'ROOT_IN_IMAGE="${EIDOLON_ROOT_IN_IMAGE:-auto}"',
+        for want in ('BOOT_MODE="${EIDOLON_BOOT:-direct}"', 'ROOT_IN_IMAGE="${EIDOLON_ROOT_IN_IMAGE:-0}"',
                      'build_image "$IMG" 0', 'build_image "$IMG_MONO" 1',
                      'IMG="$IMG_MONO"; MONO=1', "the root goes over USB as before"):
             self.assertIn(want, arch)
