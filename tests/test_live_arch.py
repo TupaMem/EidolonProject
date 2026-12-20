@@ -350,7 +350,7 @@ class MicroSystemTests(unittest.TestCase):
         # rule must be in mdev.conf before the first scan (2026-12-20: makepkg as a
         # non-root user got "/dev/null: Permission denied" after a chmod that mdev undid).
         init = (ROOT / "ci/live/stage2/init").read_text()
-        want = r"printf '%s\n' '^(null|zero|full|random|urandom|tty|ptmx|kgsl-3d0|dma_heap/.*)$ 0:0 666' > /etc/mdev.conf"
+        want = r"printf '%s\n' '^(null|zero|full|random|urandom|tty|ptmx|kgsl-3d0|dma_heap/.*)$ 0:0 666' '^(card[0-9]+|renderD[0-9]+)$ 0:983 660' '^input/event[0-9]+$ 0:992 660' > /etc/mdev.conf"
         self.assertIn(want, init)
         self.assertLess(init.index(want), init.index("mdev -s"))
         self.assertLess(init.index("mdev -s"), init.index("mdev -d"))
