@@ -15,8 +15,7 @@
 #                             standard uwsm systemd user session in place of
 #                             the installer's screen at the next systemd
 #                             start; SET desktop: sway, SET hyprland:
-#                             Hyprland, eidolon-turnip-kgsl built from GitHub
-#                             sources, and the hyprphone shell from its
+#                             Hyprland and the hyprphone shell from its
 #                             GitHub installer
 #   eidolon-desktop backlight    panel light to half when it is off (the
 #                             installer's screen leaves it at 0)
@@ -49,9 +48,6 @@ PANEL_SCALE="3"
 # profile: the dma-buf heap Turnip on KGSL allocates shared buffers from
 # (a compositor and its clients run as a user, the heap is root-only).
 GPU_HEAP="system"
-# profile: the GitHub sources of eidolon-turnip-kgsl (packages/eidolon-turnip-kgsl);
-# setup fetches the branch recorded in release.build unless EIDOLON_GPU_SRC is set.
-GPU_REPO="${EIDOLON_GPU_REPO:-https://github.com/TupaMem/EidolonProject}"
 # profile: hyprphone's archive with its install.sh and shell config.
 HYPRPHONE_URL="${EIDOLON_HYPRPHONE_URL:-https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz}"
 CONF=/etc/eidolon/desktop
@@ -61,21 +57,6 @@ die() { echo "eidolon-desktop: $*" >&2; exit 1; }
 CLEANUP=()
 cleanup() { [ "${#CLEANUP[@]}" -eq 0 ] || rm -rf -- "${CLEANUP[@]}" 2>/dev/null || true; }
 trap cleanup EXIT
-
-# pacman 7.1 retries a stalled package on the next mirror but not its .sig;
-# a 10 s curl 28 on a signature fails the whole transaction. Files already
-# downloaded stay cached, and after 3 stalls the mirror is demoted so the
-# next try gets the file from another mirror.
-pacman_retry() {
-    local n=1 max="${EIDOLON_PACMAN_TRIES:-4}"
-    case "$max" in ''|*[!0-9]*|0) max=4 ;; esac
-    until "$@"; do
-        if [ "$n" -ge "$max" ]; then return 1; fi
-        echo "eidolon-desktop: pacman failed (try $n of $max); trying again" >&2
-        n=$((n + 1))
-        sleep 5
-    done
-}
 
 files() {
     local root="${1:?usage: eidolon-desktop files ROOT}" a q="" c rules=""
@@ -105,13 +86,6 @@ files() {
         "include /etc/sway/config" "exec foot" > "$root/usr/share/eidolon/sway.conf"
 }
 
-gpu_ref() {
-    local b
-    b="$(sed -n 's/^EIDOLON_ROOT_BRANCH=//p' /usr/lib/eidolon/release.build 2>/dev/null | head -n 1)"
-    case "$b" in ''|*[!A-Za-z0-9._/-]*) b=main ;; esac
-    printf '%s\n' "$b"
-}
-
 # The live boot masks udev's coldplug, so rules that arrive after boot and
 # default device permissions (such as the input group on /dev/input/event*)
 # only apply when triggered with action add. udevadm trigger needs a sysfs
@@ -125,58 +99,6 @@ udev_refresh() {
     udevadm trigger --action=add --subsystem-match=dma_heap 2>/dev/null || true
     udevadm trigger --action=add --subsystem-match=input 2>/dev/null || true
     udevadm trigger --action=add --subsystem-match=backlight 2>/dev/null || true
-}
-
-# eidolon-turnip-kgsl on the phone, from this repository's package sources on
-# GitHub (the root's branch), makepkg as the unprivileged eidolonbuild user.
-gpu_setup() {
-    if pacman -Q eidolon-turnip-kgsl >/dev/null 2>&1; then
-        echo "GPU driver already installed: $(pacman -Q eidolon-turnip-kgsl)"
-        return 0
-    fi
-    command -v pacman >/dev/null || die "no pacman here"
-    local tmp url inst src deps missing pkg log=/var/log/eidolon/gpu-build.log
-    tmp="$(mktemp -d /var/tmp/eidolon-desktop.XXXXXX)"
-    chmod 0755 "$tmp"
-    CLEANUP+=("$tmp")
-    url="${EIDOLON_GPU_SRC:-$GPU_REPO/archive/refs/heads/$(gpu_ref).tar.gz}"
-    echo "GPU driver sources: $url"
-    curl -fsSL --retry 3 --connect-timeout 15 -o "$tmp/src.tar.gz" "$url" ||
-        die "cannot download GPU driver sources: $url"
-    tar -xzf "$tmp/src.tar.gz" -C "$tmp" || die "cannot unpack GPU driver sources"
-    inst="$(find "$tmp" -path '*/packages/eidolon-turnip-kgsl/PKGBUILD' -type f -print -quit)"
-    [ -n "$inst" ] || die "no packages/eidolon-turnip-kgsl in $url"
-    src="$(dirname "$inst")"
-    if ! command -v makepkg >/dev/null || ! command -v fakeroot >/dev/null; then
-        pacman_retry pacman -S --needed --noconfirm base-devel >/dev/null ||
-            die "cannot install base-devel"
-    fi
-    id eidolonbuild >/dev/null 2>&1 ||
-        useradd -r -M -d /var/tmp/eidolon-build -s /usr/bin/nologin eidolonbuild
-    mkdir -p "$tmp/sources" "$(dirname "$log")"
-    cp -a "$src" "$tmp/eidolon-turnip-kgsl"
-    chown -R eidolonbuild: "$tmp/eidolon-turnip-kgsl" "$tmp/sources"
-    # shellcheck disable=SC2086
-    deps="$(cd "$tmp/eidolon-turnip-kgsl" && bash -c 'source ./PKGBUILD; printf "%s %s\n" "${depends[*]}" "${makedepends[*]}"')"
-    # shellcheck disable=SC2086
-    missing="$(pacman -T $deps 2>/dev/null || true)"
-    if [ -n "$missing" ]; then
-        # shellcheck disable=SC2086
-        pacman_retry pacman -S --needed --noconfirm --asdeps $missing >/dev/null ||
-            die "cannot install GPU driver dependencies"
-    fi
-    echo "building eidolon-turnip-kgsl on the phone (log: $log)"
-    if ! (cd "$tmp/eidolon-turnip-kgsl" &&
-        runuser -u eidolonbuild -- env SRCDEST="$tmp/sources" makepkg -f --noconfirm --nodeps) > "$log" 2>&1; then
-        tail -n 30 "$log" >&2
-        die "GPU driver build failed; log: $log"
-    fi
-    pkg="$(ls -t "$tmp/eidolon-turnip-kgsl"/eidolon-turnip-kgsl-*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | head -n 1 || true)"
-    [ -n "$pkg" ] || die "no built eidolon-turnip-kgsl package"
-    pacman -U --noconfirm "$pkg" >/dev/null || die "cannot install $(basename "$pkg")"
-    pacman -Q eidolon-turnip-kgsl >/dev/null || die "eidolon-turnip-kgsl is not installed"
-    udev_refresh
-    echo "GPU driver installed: $(basename "$pkg")"
 }
 
 # The shell is installed by hyprphone's own install.sh from GitHub, as the
@@ -235,7 +157,6 @@ setup() {
     getent group seat >/dev/null || groupadd -r seat
     getent group input >/dev/null || groupadd -r input
     if [ "$comp" = hyprland ]; then
-        gpu_setup
         hyprphone_setup "$user"
     fi
     mkdir -p /etc/eidolon

@@ -32,6 +32,19 @@ die() { say "$*"; exit 1; }
 
 valid_name() { case "$1" in ''|-*|*[!a-z0-9@._+-]*) return 1 ;; esac; }
 
+# pacman 7.1 does not fail a stalled .sig over to the next mirror; retry the
+# dependency installs (files already downloaded stay cached).
+pacman_retry() {
+    local n=1 max="${EIDOLON_PACMAN_TRIES:-4}"
+    case "$max" in ''|*[!0-9]*|0) max=4 ;; esac
+    until "$@"; do
+        if [ "$n" -ge "$max" ]; then return 1; fi
+        say "pacman failed (try $n of $max); trying again"
+        n=$((n + 1))
+        sleep 5
+    done
+}
+
 # NAME's PKGBUILD values, read in a subshell (a PKGBUILD is bash).
 pkg_field() {
     (cd "$SRC/$1" && bash -c 'source ./PKGBUILD >/dev/null 2>&1; eval "printf \"%s \" \"\${$0[@]}\""' "$2")
@@ -90,7 +103,7 @@ build_one() {
         return 0
     fi
     command -v makepkg >/dev/null && command -v fakeroot >/dev/null ||
-        { say "installing base-devel"; pacman -S --needed --noconfirm base-devel >/dev/null; }
+        { say "installing base-devel"; pacman_retry pacman -S --needed --noconfirm base-devel >/dev/null; }
     id "$BUILD_USER" >/dev/null 2>&1 || useradd -r -M -d "$B" -s /usr/bin/nologin "$BUILD_USER"
     mkdir -p "$B/sources" "$OUT" "$LOG_DIR"
     rm -rf -- "${B:?}/$name"
@@ -109,9 +122,9 @@ build_one() {
     done
     say "$name: dependencies:${repo_deps:- none}${own_deps:+ (ours:$own_deps)}"
     # shellcheck disable=SC2086
-    [ -z "$own_deps" ] || pacman -U --needed --noconfirm --asdeps $own_deps >/dev/null
+    [ -z "$own_deps" ] || pacman_retry pacman -U --needed --noconfirm --asdeps $own_deps >/dev/null
     # shellcheck disable=SC2086
-    [ -z "$repo_deps" ] || pacman -S --needed --noconfirm --asdeps $repo_deps >/dev/null
+    [ -z "$repo_deps" ] || pacman_retry pacman -S --needed --noconfirm --asdeps $repo_deps >/dev/null
     log="$LOG_DIR/$name.log"
     say "$name: makepkg (log: $log)"
     if ! (cd "$B/$name" && runuser -u "$BUILD_USER" -- env SRCDEST="$B/sources" \

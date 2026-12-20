@@ -249,8 +249,11 @@ package turns libdrm on and stops right after `meson setup` if it is off.
 build without building). `eidolon-live-arch.sh` puts them in the root
 (`/usr/lib/eidolon/pkgs`), and the installer serves them as the local
 repository `[eidolon]`. A set that names one of them (`eidolon-*`) shows only when
-the image carries it: the set **desktop** (`eidolon-turnip-kgsl sway swaybg
-foot ttf-dejavu seatd uwsm`, plus the PipeWire stack). After its install
+the image carries it: the set **base** (`sudo nano htop curl
+eidolon-turnip-kgsl`, ticked by default) includes the GPU driver, which the
+phone builds from `packages/eidolon-turnip-kgsl` through `eidolon-build` once
+for any desktop choice. The set **desktop** (`sway swaybg foot ttf-dejavu
+seatd uwsm`, plus the PipeWire stack); after its install
 `eidolon-desktop setup` enables seatd and the desktop for the user from the
 account screen (groups seat, video, input, audio) in place of the
 installer's screen. There is no custom desktop service or unit: setup leaves
@@ -280,14 +283,7 @@ stayed root-only so the touchpanel was missing). `eidolon-desktop run`
 and `COMPOSITOR=` in `/etc/eidolon/desktop` remain the manual helper.
 The set **hyprland** is always offered (it names no `eidolon-*` package).
 After its packages (`hyprland`, the shell's repository packages, `base-devel`)
-are installed, `eidolon-desktop setup hyprland` builds `eidolon-turnip-kgsl` on the
-phone from the repository's GitHub sources for the root's branch
-(`EIDOLON_GPU_SRC` overrides the archive URL; Mesa's tarball still comes from
-`archive.mesa3d.org` with its pinned sha256); its pacman installs of the
-GPU build dependencies make up to `EIDOLON_PACMAN_TRIES` attempts, because
-pacman 7.1 does not fail a stalled `.sig` over to the next mirror
-(2026-12-20: one 10 s stall on dk's `python-yaml.sig` aborted the whole
-setup). Then it downloads hyprphone from
+are installed, `eidolon-desktop setup hyprland` downloads hyprphone from
 `https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
 --no-packages --no-autologin --scale 3` as the account user. The install
 script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the

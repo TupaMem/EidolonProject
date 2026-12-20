@@ -305,7 +305,7 @@ case "${EIDOLON_UI:-auto}" in
 esac
 [ -n "$UI_BIN" ] && UTAG="-u$(sha256sum "$UI_BIN" | cut -c1-8)"
 # Packages built on the phone (eidolon-phone-makepkg.sh copies each one here):
-# the installer offers them, for example the GPU driver of the desktop set.
+# the installer offers them, for example the GPU driver in the base set.
 LOCAL_PKGS="${EIDOLON_PKGS:-$HOME/.cache/eidolon/pkgs}"; PTAG=""
 if ls "$LOCAL_PKGS"/*.pkg.tar.* >/dev/null 2>&1; then
     PTAG="-p$(cd "$LOCAL_PKGS" && ls -l -- *.pkg.tar.* | sha256sum | cut -c1-8)"

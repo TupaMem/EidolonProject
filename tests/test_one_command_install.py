@@ -113,6 +113,23 @@ class PhoneBuildTests(unittest.TestCase):
     def lib(self, code: str, env: dict) -> subprocess.CompletedProcess:
         return run(["bash", "-c", f'. "{BUILD}"\n{code}'], dict(env, EIDOLON_BUILD_LIB="1"))
 
+    def test_pacman_retry_tries_again_after_a_stall(self) -> None:
+        src = BUILD.read_text()
+        fn = src[src.index("pacman_retry() {"):src.index("\n}\n", src.index("pacman_retry() {")) + 3]
+        with tempfile.TemporaryDirectory() as t:
+            counter = Path(t) / "n"
+            fake = Path(t) / "pacman"
+            fake.write_text("#!/bin/sh\n"
+                            f"echo x >> {counter}\n"
+                            f'[ "$(wc -l < {counter})" -ge 3 ]\n')
+            fake.chmod(0o755)
+            script = ("set -Eeuo pipefail\nsay() { echo \"$*\" >&2; }\nsleep() { :; }\n" + fn +
+                      f"\nPATH={t}:$PATH\npacman_retry pacman try\n")
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            self.assertEqual(r.stderr.count("trying again"), 2)
+        self.assertIn("pacman_retry pacman -S --needed --noconfirm base-devel", src)
+        self.assertIn("pacman_retry pacman -S --needed --noconfirm --asdeps $repo_deps", src)
+
     def test_list_and_versions(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             src, out = Path(d) / "src", Path(d) / "out"
@@ -196,13 +213,15 @@ class InstallerBuildsTests(unittest.TestCase):
             env = {"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out),
                    "PATH": f"{p / 'bin'}:{os.environ['PATH']}", "EIDOLON_LANG": "en"}
             r = installer("profiles", env)
-            self.assertIn("desktop\t0\tDesktop: sway, GPU driver", r.stdout)
+            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, GPU driver", r.stdout)
+            self.assertIn("desktop\t0\tDesktop: sway", r.stdout)
             self.assertIn("android\t0\tAndroid apps in windows (test)", r.stdout)
-            r = installer("to_build eidolon-turnip-kgsl sway eidolon-android eidolon-android-window", env)
+            r = installer("to_build $(packages_for base) sway eidolon-android eidolon-android-window", env)
             self.assertEqual(r.stdout.split(), ["eidolon-turnip-kgsl", "eidolon-android-window"])
-            # No sources and no package: the set is not offered.
+            # No sources and no package: sets naming our packages are not offered.
             r = installer("profiles", dict(env, EIDOLON_PKG_SRC=str(p / "none")))
-            self.assertNotIn("desktop", r.stdout)
+            self.assertNotIn("base\t", r.stdout)
+            self.assertIn("desktop\t0\tDesktop: sway", r.stdout)
             self.assertNotIn("android\t", r.stdout)  # eidolon-android-window has neither
 
     def test_android_set_fetches_the_binaries(self) -> None:

@@ -58,10 +58,11 @@ class InstallerBackEndTests(unittest.TestCase):
             self.assertRegex(f[3], r"^[a-z0-9@._+-]+( [a-z0-9@._+-]+)*$")
             ids.append(f[0])
         self.assertIn("base", ids)
-        r = lib("packages_for base dev")
-        self.assertEqual(r.stdout.strip(), "sudo nano htop curl base-devel git")
+        src = {"EIDOLON_PKG_SRC": str(ROOT / "packages")}
+        r = lib("packages_for base dev", src)
+        self.assertEqual(r.stdout.strip(), "sudo nano htop curl eidolon-turnip-kgsl base-devel git")
         for bad in ("nope", "../x", "a;b"):
-            self.assertNotEqual(lib(f"packages_for '{bad}'").returncode, 0, bad)
+            self.assertNotEqual(lib(f"packages_for '{bad}'", src).returncode, 0, bad)
 
     def test_join_writes_a_private_key_file(self) -> None:
         with tempfile.TemporaryDirectory() as t:
@@ -168,10 +169,11 @@ class InstallerBackEndTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
 
     def test_profiles_in_english(self) -> None:
-        ru = lib("profiles").stdout.splitlines()
-        en = lib("profiles", {"EIDOLON_LANG": "en"}).stdout.splitlines()
+        env = {"EIDOLON_PKG_SRC": str(ROOT / "packages")}
+        ru = lib("profiles", env).stdout.splitlines()
+        en = lib("profiles", dict(env, EIDOLON_LANG="en")).stdout.splitlines()
         self.assertEqual(len(ru), len(en))
-        self.assertIn("base\t1\tBasics: sudo, nano, htop, curl", en)
+        self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, GPU driver", en)
         self.assertNotEqual(ru, en)
 
     def test_modem_message_in_the_screens_language(self) -> None:
@@ -558,31 +560,27 @@ if __name__ == "__main__":
 
 
 class DesktopSetTests(unittest.TestCase):
-    """The desktop set: shown only with the phone-built GPU driver, its system files."""
+    """The base set carries the GPU driver; desktop sets add the compositors."""
     DESKTOP = ROOT / "scripts/arch/eidolon-desktop.sh"
 
-    def test_desktop_set_needs_the_local_package(self) -> None:
+    def test_base_set_carries_the_gpu_driver(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            env = {"EIDOLON_LOCAL_PKGS": d}
-            self.assertNotIn("desktop", lib("profiles", env).stdout)
-            r = lib("packages_for desktop", env)
-            self.assertNotEqual(r.returncode, 0)
-            (Path(d) / "eidolon-turnip-kgsl-26.3.2-9-aarch64.pkg.tar.zst").write_bytes(b"")
-            self.assertIn("desktop\t0\tDesktop: sway, GPU driver",
-                          lib("profiles", dict(env, EIDOLON_LANG="en")).stdout)
+            env = {"EIDOLON_LOCAL_PKGS": d, "EIDOLON_PKG_SRC": str(ROOT / "packages")}
+            en = lib("profiles", dict(env, EIDOLON_LANG="en")).stdout
+            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, GPU driver", en)
+            self.assertIn("desktop\t0\tDesktop: sway", en)
+            self.assertIn("hyprland\t0\tHyprland, shell", en)
+            r = lib("packages_for base", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("eidolon-turnip-kgsl", r.stdout.split())
+            # Both graphics sets rely on the base set's GPU driver.
             r = lib("packages_for desktop", env)
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
-            for want in ("eidolon-turnip-kgsl", "seatd", "uwsm", "pipewire-audio",
-                         "pipewire-pulse", "pipewire-alsa", "wireplumber",
-                         "alsa-ucm-conf", "alsa-utils"):
+            for want in ("seatd", "uwsm", "pipewire-audio", "pipewire-pulse",
+                         "pipewire-alsa", "wireplumber", "alsa-ucm-conf", "alsa-utils"):
                 self.assertIn(want, pkgs)
-
-    def test_hyprland_set_does_not_need_the_local_package(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            env = {"EIDOLON_LOCAL_PKGS": d}
-            r = lib("profiles", dict(env, EIDOLON_LANG="en"))
-            self.assertIn("hyprland\t0\tHyprland, GPU driver, shell", r.stdout)
+            self.assertNotIn("eidolon-turnip-kgsl", pkgs)
             r = lib("packages_for hyprland", env)
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
@@ -592,6 +590,14 @@ class DesktopSetTests(unittest.TestCase):
                          "alsa-ucm-conf", "alsa-utils"):
                 self.assertIn(want, pkgs)
             self.assertNotIn("eidolon-turnip-kgsl", pkgs)
+
+    def test_desktop_sets_always_show(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            env = {"EIDOLON_LOCAL_PKGS": d, "EIDOLON_PKG_SRC": str(Path(d) / "none")}
+            en = lib("profiles", dict(env, EIDOLON_LANG="en")).stdout
+            self.assertNotIn("base\t", en)
+            self.assertIn("desktop\t0\tDesktop: sway", en)
+            self.assertIn("hyprland\t0\tHyprland, shell", en)
 
     def test_set_setup_runs_the_sets_tool(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -623,7 +629,7 @@ class DesktopSetTests(unittest.TestCase):
             self.assertFalse((Path(d) / "etc/systemd/user").exists())
             self.assertIn("exec foot", (Path(d) / "usr/share/eidolon/sway.conf").read_text())
         src = self.DESKTOP.read_text()
-        self.assertEqual(src.count("# profile:"), 7)
+        self.assertEqual(src.count("# profile:"), 6)
         self.assertNotIn("cat > \"$root/etc/systemd/user", src)
         self.assertNotIn("Description=Wayland desktop on the phone screen", src)
         self.assertNotIn("default.target.wants/$comp.service", src)
@@ -631,19 +637,13 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn('dbus=(dbus-run-session --)', src)
         self.assertIn('exec "${dbus[@]}" start-hyprland -- "${args[@]}"', src)
         self.assertIn("--i-am-really-stupid", src)
-        self.assertIn("https://github.com/TupaMem/EidolonProject", src)
         self.assertIn("https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz", src)
-        self.assertIn("packages/eidolon-turnip-kgsl/PKGBUILD", src)
-        self.assertIn("runuser -u eidolonbuild -- env SRCDEST=", src)
-        self.assertIn("makepkg -f --noconfirm --nodeps", src)
-        self.assertIn('pacman -U --noconfirm "$pkg"', src)
         self.assertIn('bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE"', src)
-        self.assertIn("gpu_setup\n        hyprphone_setup", src)
-        # 2026-12-20: a stalled .sig (no failover in pacman 7.1) aborted the
-        # GPU dependency install; downloaded packages stay cached for a retry.
-        self.assertIn("pacman_retry() {", src)
-        self.assertIn("pacman_retry pacman -S --needed --noconfirm base-devel", src)
-        self.assertIn("pacman_retry pacman -S --needed --noconfirm --asdeps $missing", src)
+        # The GPU driver is built with the base set (eidolon-build), not here.
+        self.assertNotIn("gpu_setup", src)
+        self.assertNotIn("GPU_REPO", src)
+        self.assertNotIn("pacman_retry", src)
+        self.assertIn("hyprphone_setup \"$user\"", src)
         self.assertIn("udev_refresh() {", src)
         self.assertIn("udevadm control --reload-rules", src)
         self.assertIn("udevadm trigger --action=add --sysname-match=kgsl-3d0", src)
@@ -670,22 +670,6 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("printf '%s\\n' '-- Your ~/.config/hypr/hyprland.lua replaces this file.'", src)
         subprocess.run(["bash", "-n", str(self.DESKTOP)], check=True)
         self.assertTrue(os.access(self.DESKTOP, os.X_OK))
-
-    def test_desktop_pacman_retry_tries_again_after_a_stall(self) -> None:
-        src = self.DESKTOP.read_text()
-        fn = src[src.index("pacman_retry() {"):src.index("\n}\n", src.index("pacman_retry() {")) + 3]
-        with tempfile.TemporaryDirectory() as t:
-            counter = Path(t) / "n"
-            fake = Path(t) / "pacman"
-            fake.write_text("#!/bin/sh\n"
-                            f"echo x >> {counter}\n"
-                            f'[ "$(wc -l < {counter})" -ge 3 ]\n')
-            fake.chmod(0o755)
-            script = ("set -Eeuo pipefail\nsleep() { :; }\n" + fn +
-                      f"\nPATH={t}:$PATH\npacman_retry pacman try\n")
-            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
-            self.assertEqual(r.stderr.count("trying again"), 2)
-        subprocess.run(["bash", "-n", str(self.DESKTOP)], check=True)
 
     def test_udev_refresh_triggers_gpu_heap_input_backlight(self) -> None:
         # 2026-12-20: the live root has udev coldplug masked; the GPU package
