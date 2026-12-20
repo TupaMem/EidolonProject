@@ -84,6 +84,14 @@ jobs:
           find out/ndk -type f | wc -l
           find out/ndk -name '*.h' | head -n 20
 
+      - name: Print the composer3 API (readable in the job log)
+        run: |
+          c3="$(ls -d out/composer-aidl/aidl_api/android.hardware.graphics.composer3/[0-9]* | sort -V | tail -n 1)"
+          for f in $(find "$c3" -name '*.aidl' | sort); do
+              echo "===== ${f#$c3/}"
+              sed -e '/^\/\/\/\/\/\//d' -e '/^ *\/\/ /d' -e '/^$/d' "$f" | grep -v '^\(/\*\| \*\)'
+          done
+
       - name: Upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
