@@ -175,6 +175,48 @@ class PhoneBuildTests(unittest.TestCase):
             r = run(["bash", str(BUILD), "eidolon-android"], env)
             self.assertIn("built already", r.stderr)
 
+    def test_jobs_and_temperatures(self) -> None:
+        r = self.lib("build_jobs", {"EIDOLON_BUILD_JOBS": "3"})
+        self.assertEqual(r.stdout.strip(), "3")
+        want = max(1, (os.cpu_count() or 1) - (2 if (os.cpu_count() or 1) > 4 else 1))
+        r = self.lib("build_jobs", {"EIDOLON_BUILD_JOBS": ""})
+        self.assertEqual(r.stdout.strip(), str(want))
+        with tempfile.TemporaryDirectory() as d:
+            for i, (typ, t) in enumerate((("cpu-0-0-0", "71500"), ("cpuss-1", "83000"), ("battery", "39100"),
+                                          ("pm8550-tz", "95000"), ("bogus", "-5"))):
+                z = Path(d) / f"thermal_zone{i}"
+                z.mkdir()
+                (z / "type").write_text(typ + "\n")
+                (z / "temp").write_text(t + "\n")
+            r = self.lib("zone_temps", {"EIDOLON_THERMAL": d})
+            self.assertEqual(r.stdout.split(), ["83", "39"])
+
+    def test_heat_stops_and_resumes_the_build(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            z = Path(d) / "thermal_zone0"
+            z.mkdir()
+            (z / "type").write_text("cpu-0-0-0\n")
+            (z / "temp").write_text("90000\n")
+            log = Path(d) / "log"
+            code = ('setsid sleep 30 & g=$!\n'
+                    'thermal_guard "$g" "$LOG" & t=$!\n'
+                    'sleep 1; ps -o stat= -p "$g"\n'
+                    'echo 50000 > "$Z/temp"; sleep 1.5; ps -o stat= -p "$g"\n'
+                    'kill "$g"; wait "$t"\n')
+            r = self.lib(code, {"EIDOLON_THERMAL": d, "LOG": str(log), "Z": str(z),
+                                "EIDOLON_BUILD_TEMP_EVERY": "0.3"})
+            states = r.stdout.split()
+            self.assertTrue(states[0].startswith("T"), r.stdout + r.stderr)
+            self.assertFalse(states[1].startswith("T"), r.stdout)
+            self.assertIn("build paused", log.read_text())
+            self.assertIn("build goes on", log.read_text())
+
+    def test_makepkg_runs_niced_in_its_own_group(self) -> None:
+        s = BUILD.read_text()
+        self.assertIn("setsid nice -n 19 ionice -c 3 runuser", s)
+        self.assertIn('NINJA="$B/.bin/ninja"', s)
+        self.assertIn('MAKEFLAGS="-j$jobs"', s)
+
     def test_it_refuses_odd_names_and_needs_root(self) -> None:
         r = run(["bash", str(BUILD), "../x"], {"EIDOLON_PKG_SRC": "/nonexistent"})
         self.assertNotEqual(r.returncode, 0)

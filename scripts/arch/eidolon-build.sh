@@ -27,6 +27,15 @@ B="${EIDOLON_BUILD_DIR:-/var/tmp/eidolon-build}"
 BUILD_USER="${EIDOLON_BUILD_USER:-eidolonbuild}"
 LOG_DIR="${EIDOLON_BUILD_LOGS:-/var/log/eidolon/build}"
 
+# Load and heat. The phone has no Android thermal service in the live
+# system, so the build keeps itself in bounds: EIDOLON_BUILD_JOBS jobs (all
+# cores but two), nice 19 and idle I/O, and a pause (SIGSTOP of the whole
+# build) while a CPU zone is at EIDOLON_BUILD_CPU_HOT °C or the battery at
+# EIDOLON_BUILD_BATT_HOT °C, until they are back at the _COOL values.
+THERMAL="${EIDOLON_THERMAL:-/sys/class/thermal}"
+CPU_HOT="${EIDOLON_BUILD_CPU_HOT:-80}" CPU_COOL="${EIDOLON_BUILD_CPU_COOL:-65}"
+BATT_HOT="${EIDOLON_BUILD_BATT_HOT:-42}" BATT_COOL="${EIDOLON_BUILD_BATT_COOL:-38}"
+
 say() { echo "eidolon-build: $*" >&2; }
 die() { say "$*"; exit 1; }
 
@@ -43,6 +52,54 @@ pacman_retry() {
         n=$((n + 1))
         sleep 5
     done
+}
+
+# Jobs for the compiler: every online core but two (the screen, SSH and the
+# DSP daemons keep some room), at least one.
+build_jobs() {
+    local n="${EIDOLON_BUILD_JOBS:-}"
+    case "$n" in ''|*[!0-9]*|0) n="$(nproc 2>/dev/null || echo 1)"; n=$((n > 4 ? n - 2 : (n > 1 ? n - 1 : 1))) ;; esac
+    echo "$n"
+}
+
+# "CPU BATTERY": the hottest CPU zone and the battery in whole °C (0: none).
+zone_temps() {
+    local z t typ cpu=0 bat=0
+    for z in "$THERMAL"/thermal_zone*; do
+        typ="$(cat "$z/type" 2>/dev/null)" || continue
+        t="$(cat "$z/temp" 2>/dev/null)" || continue
+        case "$t" in ''|*[!0-9]*) continue ;; esac
+        t=$((t / 1000))
+        [ "$t" -gt 0 ] && [ "$t" -lt 150 ] || continue
+        case "$typ" in
+            cpu*|*cpuss*|*-cpu-*) [ "$t" -le "$cpu" ] || cpu=$t ;;
+            battery|*batt*) [ "$t" -le "$bat" ] || bat=$t ;;
+        esac
+    done
+    echo "$cpu $bat"
+}
+
+# thermal_guard PGID LOG: stop the build's process group while it is too
+# hot, go on when it has cooled; ends with the group.
+thermal_guard() {
+    local g="$1" log="$2" paused=0 cpu bat i=0
+    # The group exists once setsid has run in the child.
+    until kill -0 -- "-$g" 2>/dev/null; do
+        kill -0 "$g" 2>/dev/null && [ "$i" -lt 100 ] || return 0
+        i=$((i + 1)); sleep 0.1
+    done
+    while kill -0 -- "-$g" 2>/dev/null; do
+        read -r cpu bat <<< "$(zone_temps)"
+        if [ "$paused" = 0 ] && { [ "$cpu" -ge "$CPU_HOT" ] || [ "$bat" -ge "$BATT_HOT" ]; }; then
+            kill -STOP -- "-$g" 2>/dev/null && paused=1 &&
+                echo "eidolon-build: $(date -u +%T) too hot (CPU ${cpu} °C, battery ${bat} °C): build paused" >> "$log"
+        elif [ "$paused" = 1 ] && [ "$cpu" -le "$CPU_COOL" ] && [ "$bat" -le "$BATT_COOL" ]; then
+            kill -CONT -- "-$g" 2>/dev/null; paused=0
+            echo "eidolon-build: $(date -u +%T) cooled (CPU ${cpu} °C, battery ${bat} °C): build goes on" >> "$log"
+        fi
+        sleep "${EIDOLON_BUILD_TEMP_EVERY:-5}"
+    done
+    [ "$paused" = 0 ] || kill -CONT -- "-$g" 2>/dev/null || true
 }
 
 # NAME's PKGBUILD values, read in a subshell (a PKGBUILD is bash).
@@ -126,9 +183,26 @@ build_one() {
     # shellcheck disable=SC2086
     [ -z "$repo_deps" ] || pacman_retry pacman -S --needed --noconfirm --asdeps $repo_deps >/dev/null
     log="$LOG_DIR/$name.log"
-    say "$name: makepkg (log: $log)"
-    if ! (cd "$B/$name" && runuser -u "$BUILD_USER" -- env SRCDEST="$B/sources" \
-            makepkg -f --noconfirm --nodeps > "$log" 2>&1); then
+    local jobs gpid rc=0 t0
+    jobs="$(build_jobs)"
+    # ninja (meson) reads no MAKEFLAGS: meson runs $NINJA, a wrapper with the
+    # same job count and a load limit.
+    mkdir -p "$B/.bin"
+    printf '#!/bin/sh\nexec /usr/bin/ninja -j %s -l %s "$@"\n' "$jobs" "$jobs" > "$B/.bin/ninja"
+    chmod 0755 "$B/.bin/ninja"
+    read -r cpu_t bat_t <<< "$(zone_temps)"
+    say "$name: makepkg with $jobs of $(nproc 2>/dev/null || echo '?') cores, nice 19, pause at CPU $CPU_HOT °C or battery $BATT_HOT °C (now ${cpu_t} and ${bat_t}; log: $log)"
+    t0="$(date +%s)"
+    # Its own process group (setsid), so the heat guard can stop all of it.
+    (cd "$B/$name" && exec setsid nice -n 19 ionice -c 3 runuser -u "$BUILD_USER" -- \
+        env SRCDEST="$B/sources" MAKEFLAGS="-j$jobs" NINJA="$B/.bin/ninja" PATH="$B/.bin:$PATH" \
+        makepkg -f --noconfirm --nodeps) > "$log" 2>&1 &
+    gpid=$!
+    thermal_guard "$gpid" "$log" &
+    wait "$gpid" || rc=$?
+    wait $! 2>/dev/null || true
+    say "$name: makepkg took $(( $(date +%s) - t0 )) s"
+    if [ "$rc" != 0 ]; then
         tail -n 30 "$log" >&2
         die "$name: makepkg failed; whole log: $log"
     fi
