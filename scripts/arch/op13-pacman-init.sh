@@ -54,7 +54,7 @@ resolves() { getent hosts "$1" >/dev/null 2>&1; }
 probe_mirror() {
     local h="$1"
     command -v curl >/dev/null || return 1
-    timeout 8 curl -fsS --max-time 6 -r 0-131071 -o /dev/null \
+    timeout 12 curl -fsSL --connect-timeout 5 --max-time 10 -r 0-131071 -o /dev/null \
         -w '%{speed_download}' "http://$h/aarch64/core/core.db" 2>/dev/null |
         awk '{ if ($1 > 0) printf "%.0f\n", $1; else exit 1 }'
 }
@@ -166,6 +166,15 @@ ranked="$( { cat "$probe_dir"/* 2>/dev/null || true; } | sort -nr -k1,1 |
     awk '!seen[$2]++ { print $2 }' | head -n 3 | tr '\n' ' ' )"
 rm -rf -- "$probe_dir"
 ranked="${ranked% }"
+# A boot-time probe can catch only one mirror (2026-12-20: de3 alone was
+# kept, then held package downloads at 16 KB/s). Keep known fallbacks after
+# the winners so one stalled server cannot stop pacman.
+if [ -n "$ranked" ]; then
+    for h in de4.$GEO dk.$GEO fr.$GEO; do
+        case " $ranked " in *" $h "*) continue ;; esac
+        ranked="$ranked $h"
+    done
+fi
 if [ -n "$ranked" ]; then
     tmp="$(mktemp)"
     {

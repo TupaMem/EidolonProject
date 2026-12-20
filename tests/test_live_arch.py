@@ -359,6 +359,7 @@ class MicroSystemTests(unittest.TestCase):
         s = (ROOT / "scripts/arch/op13-pacman-init.sh").read_text()
         probe = s[s.index("probe_mirror() {"):s.index("\n}\n", s.index("probe_mirror() {")) + 3]
         self.assertIn("-r 0-131071", probe)
+        self.assertIn("-fsSL", probe)
         self.assertIn("%{speed_download}", probe)
         self.assertNotIn("/dev/tcp", probe)
         block = s[s.index("# 2. Mirrors."):s.index("# 0, online:")]
@@ -388,6 +389,9 @@ class MicroSystemTests(unittest.TestCase):
                 "Server = http://de3.mirror.archlinuxarm.org/$arch/$repo",
                 "Server = http://sg.mirror.archlinuxarm.org/$arch/$repo",
                 "Server = http://de.mirror.archlinuxarm.org/$arch/$repo",
+                "Server = http://de4.mirror.archlinuxarm.org/$arch/$repo",
+                "Server = http://dk.mirror.archlinuxarm.org/$arch/$repo",
+                "Server = http://fr.mirror.archlinuxarm.org/$arch/$repo",
                 "Server = http://mirror.archlinuxarm.org/$arch/$repo",
             ])
             subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
