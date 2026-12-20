@@ -170,9 +170,18 @@ setup() {
         : > "/var/lib/systemd/linger/$user"
         chmod 0644 "/var/lib/systemd/linger/$user"
     fi
+    # uwsm's preloader gets the login session from `uwsm start`'s runtime
+    # files or deduces it from logind on a VT. A lingering user has no login
+    # session and this kernel has no VT (no tty0): prepare-env fails. Supply
+    # the two runtime files it expects; upstream user-tmpfiles copies them
+    # into /run/user/UID/uwsm when the user manager starts.
+    printf 'XDG_SEAT=seat0\000XDG_SESSION_ID=1' > /etc/eidolon/uwsm-env-login
+    printf 'XDG_SEAT=seat0\nXDG_SESSION_ID=1\n' > /etc/eidolon/uwsm-env-session.conf
+    chmod 0644 /etc/eidolon/uwsm-env-login /etc/eidolon/uwsm-env-session.conf
     ud="$home/.config/systemd/user"
-    dirs=("$home/.config" "$ud" "$ud/default.target.wants" "$ud/sockets.target.wants" \
-        "$ud/pipewire.service.wants" "$home/.config/uwsm")
+    dirs=("$home/.config" "$ud" "$ud/default.target.wants" "$ud/basic.target.wants" \
+        "$ud/sockets.target.wants" "$ud/pipewire.service.wants" \
+        "$home/.config/uwsm" "$home/.config/user-tmpfiles.d")
     if [ -n "$uid" ]; then
         install -d -m 0755 -o "$user" -g "$gid" "${dirs[@]}"
     else
@@ -186,6 +195,7 @@ setup() {
         "default.target.wants/wayland-session@$comp.desktop.target|/usr/lib/systemd/user/wayland-session@.target"
         "default.target.wants/pipewire.service|/usr/lib/systemd/user/pipewire.service"
         "default.target.wants/pipewire-pulse.service|/usr/lib/systemd/user/pipewire-pulse.service"
+        "basic.target.wants/systemd-tmpfiles-setup.service|/usr/lib/systemd/user/systemd-tmpfiles-setup.service"
         "sockets.target.wants/pipewire.socket|/usr/lib/systemd/user/pipewire.socket"
         "sockets.target.wants/pipewire-pulse.socket|/usr/lib/systemd/user/pipewire-pulse.socket"
         "pipewire.service.wants/wireplumber.service|/usr/lib/systemd/user/wireplumber.service"
@@ -195,6 +205,12 @@ setup() {
         ln -sfn "${l#*|}" "$ud/${l%%|*}"
         if [ -n "$uid" ]; then chown -h "$user:$gid" "$ud/${l%%|*}"; fi
     done
+    cat > "$home/.config/user-tmpfiles.d/eidolon-desktop.conf" <<'TMPFILES'
+d %t/uwsm 0700 - - -
+C %t/uwsm/env_login 0600 - - - /etc/eidolon/uwsm-env-login
+C %t/uwsm/env_session.conf 0600 - - - /etc/eidolon/uwsm-env-session.conf
+TMPFILES
+    if [ -n "$uid" ]; then chown "$user:$gid" "$home/.config/user-tmpfiles.d/eidolon-desktop.conf"; fi
     # Drop the custom units of earlier live images: standard units only.
     rm -f "$ud/default.target.wants/sway.service" "$ud/default.target.wants/hyprland.service" \
         /etc/systemd/user/sway.service /etc/systemd/user/hyprland.service \

@@ -270,7 +270,12 @@ PipeWire's own service and socket units. At boot systemd-logind starts
 `user@UID.service`; uwsm runs the compositor's standard `wayland-sessions`
 desktop entry from that session, and PipeWire brings up audio. uwsm's
 environment preloader reads `~/.config/uwsm/env` for the profile's DRM card
-and the no-VT libseat backend.
+and the no-VT libseat backend. A lingering user has no logind login session
+and this kernel has no VT, so uwsm's preloader cannot deduce the session from
+`tty0`; setup also enables systemd's own `systemd-tmpfiles-setup.service`
+for the user, whose `~/.config/user-tmpfiles.d` entry puts the
+`XDG_SEAT`/`XDG_SESSION_ID` files uwsm expects into `/run/user/UID/uwsm`
+when the user manager starts.
 
 `eidolon-desktop files` (run while the root is built) adds what any compositor
 needs from the system, as profile data: a libinput quirk that drops the

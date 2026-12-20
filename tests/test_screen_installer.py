@@ -661,6 +661,14 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn("default.target.wants/pipewire.service|/usr/lib/systemd/user/pipewire.service", src)
         self.assertIn("pipewire.service.wants/wireplumber.service|/usr/lib/systemd/user/wireplumber.service", src)
         self.assertIn("$home/.config/uwsm/env", src)
+        # No VT and no logind session for a lingering user: user-tmpfiles
+        # supplies the session context uwsm's preloader would otherwise
+        # deduce from tty0/logind.
+        self.assertIn("basic.target.wants/systemd-tmpfiles-setup.service|/usr/lib/systemd/user/systemd-tmpfiles-setup.service", src)
+        self.assertIn('printf \'XDG_SEAT=seat0\\000XDG_SESSION_ID=1\' > /etc/eidolon/uwsm-env-login', src)
+        self.assertIn('printf \'XDG_SEAT=seat0\\nXDG_SESSION_ID=1\\n\' > /etc/eidolon/uwsm-env-session.conf', src)
+        self.assertIn("C %t/uwsm/env_login 0600 - - - /etc/eidolon/uwsm-env-login", src)
+        self.assertIn("C %t/uwsm/env_session.conf 0600 - - - /etc/eidolon/uwsm-env-session.conf", src)
         self.assertIn("WLR_DRM_DEVICES=", src)
         self.assertIn("udevadm trigger --action=add --subsystem-match=backlight", src)
         self.assertIn("[ -S /run/seatd.sock ] && [ -e /sys/class/tty/tty0 ]", src)
