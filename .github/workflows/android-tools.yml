@@ -40,3 +40,51 @@ jobs:
           name: op13 Android tools
           path: out/
           retention-days: 14
+
+  aosp-aidl:
+    # The graphics HAL interfaces (composer3, graphics.common, common) of the
+    # newest Android 16 tag in AOSP, as .aidl and as NDK C++ made by the SDK's
+    # aidl: for the windowed-app compositor (op13 composer3 service).
+    name: AOSP graphics AIDL (NDK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch interfaces
+        run: |
+          url=https://android.googlesource.com/platform/hardware/interfaces
+          tag="$(git ls-remote --tags "$url" 'refs/tags/android-16.0.0_r*' | sed -n 's#.*refs/tags/\(android-16\.0\.0_r[0-9]*\)$#\1#p' | sort -V | tail -n 1)"
+          echo "tag: $tag"
+          git clone -q --depth 1 --filter=blob:none --sparse --branch "$tag" "$url" hi
+          git -C hi sparse-checkout set graphics/composer/aidl graphics/common/aidl common/aidl
+          mkdir -p out
+          echo "$tag" > out/TAG
+          cp -r hi/graphics/composer/aidl out/composer-aidl
+          cp -r hi/graphics/common/aidl out/common-graphics-aidl
+          cp -r hi/common/aidl out/common-aidl
+          ls out/composer-aidl/aidl_api/android.hardware.graphics.composer3 out/common-graphics-aidl/aidl_api/android.hardware.graphics.common out/common-aidl/aidl_api/android.hardware.common
+
+      - name: Generate NDK sources
+        run: |
+          aidl="$(ls -d "$ANDROID_HOME"/build-tools/*/aidl | sort -V | tail -n 1)"
+          echo "aidl: $aidl"; "$aidl" --version || true
+          api() { ls -d "$1"/[0-9]* | sort -V | tail -n 1; }
+          c3="$(api out/composer-aidl/aidl_api/android.hardware.graphics.composer3)"
+          gc="$(api out/common-graphics-aidl/aidl_api/android.hardware.graphics.common)"
+          cm="$(api out/common-aidl/aidl_api/android.hardware.common)"
+          echo "composer3 $c3, graphics.common $gc, common $cm" | tee out/VERSIONS
+          gen() {  # DIR (one frozen version): its .aidl, with the others as imports
+              v="${1##*/}"; h="$(tail -n 1 "$1/.hash" 2>/dev/null || true)"
+              find "$1" -name '*.aidl' | sort > files.txt
+              "$aidl" --lang=ndk --structured --stability=vintf -v "$v" ${h:+--hash "$h"} \
+                  -I "$c3" -I "$gc" -I "$cm" -o out/ndk/src -h out/ndk/include $(cat files.txt)
+          }
+          gen "$cm"; gen "$gc"; gen "$c3"
+          find out/ndk -type f | wc -l
+          find out/ndk -name '*.h' | head -n 20
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aosp-graphics-aidl
+          path: out/
+          retention-days: 14
