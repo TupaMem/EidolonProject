@@ -77,6 +77,8 @@ static void *zalloc(size_t n)
     return p;
 }
 
+static int spr_apply(int fd, uint32_t crtc);
+
 // Connector, mode and CRTC as eidolon-drm-test picks them: the first connected
 // DSI connector, its 60 Hz mode if there is one.
 static int drm_setup(const char *dev)
@@ -180,7 +182,92 @@ static int drm_setup(const char *dev)
     if (xioctl(DRM_IOCTL_MODE_SETCRTC, &set))
         return -1;
     printf("eidolon-ui: %ux%u %s, connector %u, CRTC %u\n", drm.w, drm.h, drm.mode.name, drm.conn, drm.crtc);
+    spr_apply(drm.fd, drm.crtc);
     return 0;
+}
+
+// ---------------------------------------------------------------- SPR ---
+//
+// Sub-pixel rendering for a PenTile panel that runs "SPR in AP" (the panel's
+// own on-command says so): the display controller's DSPP SPR block packs RGB
+// into the panel's sub-pixel layout. The bootloader sets that block up for
+// the splash, so the first frames look right; the first time the screen goes
+// off the display controller loses power and the block comes back empty. The
+// kernel puts back only what was set through the CRTC property
+// SDE_SPR_INIT_CFG_V<n> (Android's display HAL sets it), so without it the
+// panel gets plain RGB and every colour shifts to green (2026-12-21: orange
+// UI turned green at the first screen off; the block at DSPP0 + 0x15400
+// read 00281127 ... before, zeros after).
+//
+// The layout is struct drm_msm_spr_init_cfg of the msm display driver
+// (include/uapi/display/drm/msm_drm_pp.h); the kernel checks the size.
+struct eidolon_spr_init_cfg {
+    uint64_t flags;
+    uint16_t cfg0, cfg1, cfg2, cfg3, cfg4, cfg5, cfg6, cfg7, cfg8, cfg9;
+    uint32_t cfg10;
+    uint16_t cfg11[4], cfg12[4], cfg13[4], cfg14[5], cfg15[32];
+    int32_t cfg16[16], cfg17[24];
+    uint16_t cfg18_en;
+    uint8_t cfg18[7];
+};
+_Static_assert(sizeof(struct eidolon_spr_init_cfg) == 304, "drm_msm_spr_init_cfg is 304 bytes on arm64");
+
+// profile: (device oneplus-dodge, panel AA569 P 3 A0019) the bootloader's SPR
+// set-up, read back from the registers (config 0x00281127, cfg17 at +0x24,
+// cfg16 at +0x34) and turned into the driver's fields
+// (reg_dmav1_setup_spr_init_common / _kickoff). EIDOLON_UI_SPR=0 leaves the
+// block alone.
+static const struct eidolon_spr_init_cfg spr_dodge = {
+    .cfg0 = 1, .cfg1 = 1, .cfg2 = 1, .cfg5 = 8, .cfg6 = 2, .cfg7 = 2,
+    .cfg11 = {1, 0, 1, 0},
+    .cfg16 = {0x80, 0x100, 0x80, 0, 0x56, 0xf1, 0xa4, 0x15,
+              0x34, 0xcc, 0xcc, 0x34, 0x15, 0xa4, 0xf1, 0x56},
+    .cfg17 = {30, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              2, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+};
+
+// Sets SDE_SPR_INIT_CFG_V<n> on the CRTC once; the driver keeps it in the
+// CRTC's state and writes the block again after every power collapse.
+// Returns 1 when set, 0 when the CRTC has no such property, -1 on errors.
+static int spr_apply(int fd, uint32_t crtc)
+{
+    const char *e = getenv("EIDOLON_UI_SPR");
+    if (e && !strcmp(e, "0")) {
+        printf("eidolon-ui: EIDOLON_UI_SPR=0: SPR left as it is\n");
+        return 0;
+    }
+    uint32_t props[128];
+    uint64_t vals[128];
+    struct drm_mode_obj_get_properties gp = {.props_ptr = (uintptr_t)props,
+                                             .prop_values_ptr = (uintptr_t)vals,
+                                             .count_props = 128, .obj_id = crtc,
+                                             .obj_type = DRM_MODE_OBJECT_CRTC};
+    if (ioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp)) {
+        fprintf(stderr, "eidolon-ui: CRTC %u properties: %s\n", crtc, strerror(errno));
+        return -1;
+    }
+    uint32_t prop = 0;
+    for (uint32_t i = 0; i < gp.count_props && i < 128 && !prop; i++) {
+        struct drm_mode_get_property p = {.prop_id = props[i]};
+        if (ioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &p) == 0 &&
+            !strncmp(p.name, "SDE_SPR_INIT_CFG_V", 18))
+            prop = props[i];
+    }
+    if (!prop)
+        return 0;
+    struct drm_mode_create_blob b = {.data = (uintptr_t)&spr_dodge, .length = sizeof(spr_dodge)};
+    if (ioctl(fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &b)) {
+        fprintf(stderr, "eidolon-ui: SPR blob: %s\n", strerror(errno));
+        return -1;
+    }
+    struct drm_mode_obj_set_property s = {.value = b.blob_id, .prop_id = prop, .obj_id = crtc,
+                                          .obj_type = DRM_MODE_OBJECT_CRTC};
+    if (ioctl(fd, DRM_IOCTL_MODE_OBJ_SETPROPERTY, &s)) {
+        fprintf(stderr, "eidolon-ui: SPR on CRTC %u: %s\n", crtc, strerror(errno));
+        return -1;
+    }
+    printf("eidolon-ui: SPR set on CRTC %u (blob %u, %zu bytes)\n", crtc, b.blob_id, sizeof(spr_dodge));
+    return 1;
 }
 
 // The panel is a command-mode DSI panel: it shows a frame when the display

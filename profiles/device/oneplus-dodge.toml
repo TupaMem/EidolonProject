@@ -35,6 +35,12 @@ connector = "DSI-1"
 size = "1440x3168"
 scale = 3
 
+[panel.spr]              # eidolon-ui (spr_dodge): DSPP sub-pixel rendering, set through the CRTC property SDE_SPR_INIT_CFG_V2
+# The panel runs "SPR in AP": without this the colours turn green after the first screen off (2026-12-21).
+config = 0x00281127      # DSPP0 + 0x15400 + 0x04, as the bootloader leaves it
+cfg16 = [0x80, 0x100, 0x80, 0, 0x56, 0xf1, 0xa4, 0x15, 0x34, 0xcc, 0xcc, 0x34, 0x15, 0xa4, 0xf1, 0x56]
+cfg17 = [30, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
 [modem.efs]              # eidolon-modem-start: rmtfs name = partition (read-only copies in RAM)
 modem_fs1 = "modemst1"
 modem_fs2 = "modemst2"
