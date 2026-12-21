@@ -621,6 +621,9 @@ class AndroidMiniTests(unittest.TestCase):
         # binderfs makes its devices root-only; Android's init.rc opens them.
         self.assertIn('chmod 0666 "$N/dev/binderfs/$b"', s)
         self.assertIn('mount -t binder binder "$N/dev/binderfs"', s)
+        # The window side runs as the desktop user, outside root-only /run/eidolon.
+        self.assertIn("chmod 1777 /run/eidolon-android-sock", s)
+        self.assertIn('mount --bind "$LIVE/run/eidolon-android-sock" "$N/mnt/eidolon/sock"', s)
         self.assertIn("perform_apex_config", s)
         # init setns()es back into its bootstrap namespace, which resets its
         # root to that namespace's own root (mnt_ns->root). Start the namespace

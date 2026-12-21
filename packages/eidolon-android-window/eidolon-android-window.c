@@ -4,7 +4,7 @@
  * display over a unix socket; this shows every display in its own Wayland
  * window (xdg-shell), so Hyprland places it like any other app.
  *
- *   eidolon-android-window [SOCKET]   (default /run/eidolon/android/sock/display)
+ *   eidolon-android-window [SOCKET]   (default /run/eidolon-android-sock/display)
  *
  * First version: the frame (a gralloc dma-buf) is copied by the CPU into
  * wl_shm. Input back to Android is not done yet.
@@ -205,7 +205,7 @@ static void frame(int conn)
 
 int main(int argc, char **argv)
 {
-    const char *path = argc > 1 ? argv[1] : "/run/eidolon/android/sock/display";
+    const char *path = argc > 1 ? argv[1] : "/run/eidolon-android-sock/display";
     if (getenv("EIDOLON_WINDOW_SCALE")) scale = atoi(getenv("EIDOLON_WINDOW_SCALE"));
     if (scale < 1) scale = 1;
     dpy = wl_display_connect(NULL);

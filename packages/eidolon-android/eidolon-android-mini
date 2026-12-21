@@ -170,8 +170,10 @@ start() {
     # The service's own copy of the bootconfig, with our init.rc.
     { cat /proc/bootconfig 2>/dev/null; echo 'androidboot.init_rc = "/mnt/eidolon/init.rc"'; sku_line; } > "$W/bootconfig"
     for n in $OPEN_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
-    mkdir -p /dev/socket /dev/__properties__ /dev/binderfs /run/eidolon/android/sock
-    chmod 0755 /run/eidolon/android/sock
+    # Outside /run/eidolon (root-only): eidolon-android-window runs as the
+    # desktop user and binds the socket here. Sticky so only its owner unlinks.
+    mkdir -p /dev/socket /dev/__properties__ /dev/binderfs /run/eidolon-android-sock
+    chmod 1777 /run/eidolon-android-sock
     # This kernel has binder only as binderfs (no /dev/binder). The
     # container mounts its own binderfs on /dev/binderfs; the links, made in
     # the shared /dev, point nowhere outside it and go at stop.
@@ -230,7 +232,7 @@ done
 mount -t tmpfs -o mode=0755 mnt "$N/mnt"
 mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
 # Where eidolon-android-window (Arch) listens for the frames of eidolon-composer.
-mount --bind "$LIVE/run/eidolon/android/sock" "$N/mnt/eidolon/sock"
+mount --bind "$LIVE/run/eidolon-android-sock" "$N/mnt/eidolon/sock"
 cp "$W/init.rc" "$N/mnt/eidolon/init.rc"
 cp -r "$W/rc" "$N/mnt/eidolon/rc"
 cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/eidolon/"
