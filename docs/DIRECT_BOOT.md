@@ -291,7 +291,12 @@ setup). Then it downloads hyprphone from
 `https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
 --no-packages --no-autologin --scale 3` as the account user. The install
 script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the
-hyprphone config; `eidolon-desktop` enables `hyprland.desktop` through uwsm as
+hyprphone config, builds its on-screen keyboard, touch gestures and rescue
+picker with `cargo` (hence `rust` in the set) and clones the repository with
+`git` into `~/.local/share/hyprphone/source` for its updater (Settings > About >
+Shell Update, or `hyprphone-update`); the gesture daemon reads touches through
+the `input` group that `eidolon-desktop` gives the account, and its battery icon
+reads `upower` (in the set; D-Bus starts it on demand); `eidolon-desktop` enables `hyprland.desktop` through uwsm as
 for sway. Both desktop sets include `pipewire-audio`, `pipewire-pulse`,
 `pipewire-alsa`, `wireplumber`, `alsa-ucm-conf` and `alsa-utils`; their
 upstream user units are enabled for the account alongside the session.

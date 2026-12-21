@@ -587,7 +587,12 @@ class DesktopSetTests(unittest.TestCase):
             for want in ("hyprland", "quickshell", "matugen", "ttf-material-symbols-variable",
                          "seatd", "uwsm", "base-devel", "qt6-5compat", "pipewire-audio",
                          "pipewire-pulse", "pipewire-alsa", "wireplumber",
-                         "alsa-ucm-conf", "alsa-utils"):
+                         "alsa-ucm-conf", "alsa-utils",
+                         # hyprphone's install.sh builds its keyboard, gestures and
+                         # rescue picker with cargo and keeps a git checkout to update from
+                         "rust", "git",
+                         # the status bar battery icon (D-Bus starts upowerd on demand)
+                         "upower"):
                 self.assertIn(want, pkgs)
             self.assertNotIn("eidolon-turnip-kgsl", pkgs)
 
