@@ -124,6 +124,8 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
     # and SurfaceFlinger.
     {
         echo "on property:eidolon.graphics=1"
+        # eidolon-android-window copies frames on the CPU; UBWC is compressed.
+        echo "    setprop vendor.gralloc.disable_ubwc 1"
         for f in "$W"/rc/*allocator*.rc; do
             [ -f "$f" ] && awk '/^service /{print "    start " $2}' "$f"
         done

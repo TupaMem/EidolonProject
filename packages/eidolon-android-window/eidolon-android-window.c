@@ -194,6 +194,11 @@ static void frame(int conn)
         if (nints > 3 && (uint32_t)ints[0] == QTI_MAGIC) { /* magic, flags, width, height */
             stride = ints[2];
             rows = ints[3];
+        } else if (nints >= 16 && ints[0] == 0 && ints[1] == 1 && /* QTI SnapHandle (Android 16+) */
+                   ints[6] == (int)f.width && ints[7] == (int)f.height &&
+                   ints[4] >= ints[6] && ints[5] >= ints[7]) {
+            stride = ints[4]; /* aligned width in pixels */
+            rows = ints[5];
         }
         struct win *win = window_for(f.display, f.width, f.height);
         if (win && nfd > 0) show(win, fds[0], stride, rows);

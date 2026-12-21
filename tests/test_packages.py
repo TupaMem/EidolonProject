@@ -624,6 +624,8 @@ class AndroidMiniTests(unittest.TestCase):
         # The window side runs as the desktop user, outside root-only /run/eidolon.
         self.assertIn("chmod 1777 /run/eidolon-android-sock", s)
         self.assertIn('mount --bind "$LIVE/run/eidolon-android-sock" "$N/mnt/eidolon/sock"', s)
+        # eidolon-android-window copies client-target dma-bufs on the CPU.
+        self.assertIn('echo "    setprop vendor.gralloc.disable_ubwc 1"', s)
         self.assertIn("perform_apex_config", s)
         # init setns()es back into its bootstrap namespace, which resets its
         # root to that namespace's own root (mnt_ns->root). Start the namespace
