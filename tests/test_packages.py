@@ -629,7 +629,7 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertIn('chroot /proc/1/root /usr/bin/unshare -m -p -f', s)
         self.assertIn('chroot /proc/1/root /bin/busybox unshare -m -p -f', s)
         self.assertRegex(s, r'cd "\$N"\nmount --move \. /\n')
-        self.assertIn('exec /bin/chroot . /system/bin/init second_stage', s)
+        self.assertIn('exec chroot . /system/bin/init second_stage', s)
         self.assertNotRegex(s, r"mkfs|\bdd\b|-o rw")
 
     def test_init_rc(self):

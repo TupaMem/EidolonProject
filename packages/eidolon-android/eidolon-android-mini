@@ -191,6 +191,7 @@ start() {
     # moved onto that namespace root.
     cat > "$W/ns.sh" <<'EOF'
 set -eu
+PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
 R="$4$1"; W="$4$2"; LIVE="$4"; N="$W/root"
 mkdir -p "$N"
 mount -t tmpfs -o mode=0755 root "$N"
@@ -236,7 +237,7 @@ cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/eidolon/"
 echo 0 > "$N/mnt/eidolon/deny_unknown"
 cd "$N"
 mount --move . /
-exec /bin/chroot . /system/bin/init second_stage
+exec chroot . /system/bin/init second_stage
 EOF
     if [ -d "/proc/1/root$BASE/rootfs" ]; then
         setsid chroot /proc/1/root /usr/bin/unshare -m -p -f --propagation private \
