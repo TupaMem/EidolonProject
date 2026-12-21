@@ -21,6 +21,9 @@ import /system/etc/init/audioserver.rc
 # vendor's graphics allocator, our display HAL and SurfaceFlinger. The
 # vendor composer is not imported: it takes DRM, which Arch owns.
 import /vendor/etc/init/vendor.qti.hardware.display.allocator-service.rc
+# Its post-fs-data script sets the gralloc properties (SnapAlloc, dma-buf
+# heaps) by SoC; without them the allocator and mapper disagree on handles.
+import /vendor/etc/init/init.qti.display_boot.rc
 import /system/etc/init/surfaceflinger.rc
 import /mnt/eidolon/rc/eidolon-graphics.rc
 

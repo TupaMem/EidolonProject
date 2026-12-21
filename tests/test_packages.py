@@ -635,7 +635,7 @@ class AndroidMiniTests(unittest.TestCase):
     def test_init_rc(self):
         rc = (self.PKG / "init.eidolon.rc").read_text()
         for imp in ("servicemanager.rc", "android.system.suspend-service.rc", "audiohalservice_qti.rc", "audioserver.rc",
-                    "vendor.qti.audio-adsprpc-service.rc"):
+                    "vendor.qti.audio-adsprpc-service.rc", "init.qti.display_boot.rc"):
             self.assertIn(imp, rc)
         self.assertIn("setprop ro.cold_boot_done true", rc)
         self.assertIn("setprop sys.use_memfd true", rc)
