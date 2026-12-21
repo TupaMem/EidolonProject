@@ -309,6 +309,10 @@ session() {
     # udevadm trigger does nothing in this chroot ("Running in chroot"); a kernel add
     # event makes udevd tag the touch panel, or Hyprland skips it as unconfigured.
     for u in /sys/class/input/event*/uevent; do echo add > "$u" 2>/dev/null || true; done
+    # The stage 2 mdev rule can miss a node that appears late: card0 once came up root:root,
+    # and Hyprland failed to open it five times. The desktop user needs the video and input groups.
+    [ -e "$DRM_CARD" ] && chgrp video "$DRM_CARD" && chmod 0660 "$DRM_CARD" || true
+    for e in /dev/input/event*; do [ -e "$e" ] && chgrp input "$e" && chmod 0660 "$e" || true; done
     sleep 1
     if [ -z "$user" ] || [ "$user" = root ] || ! id "$user" >/dev/null 2>&1; then
         HOME=/root exec "$0" run
