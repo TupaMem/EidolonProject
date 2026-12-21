@@ -182,58 +182,71 @@ start() {
     # The Lineage root is read-only and lacks dirs that init needs
     # (/bootstrap-apex since Android 15, /tmp), so the container's / is a
     # tmpfs: the root's dirs bound in, its links copied, ours made.
-    setsid unshare -m -p -f --propagation private sh -c '
-        set -eu
-        R="$1"; W="$2"; RC="$3"; N="$W/root"
-        mkdir -p "$N"
-        mount -t tmpfs -o mode=0755 root "$N"
-        OWN="dev proc sys apex bootstrap-apex linkerconfig data mnt tmp"
-        for e in "$R"/* "$R"/.[!.]*; do
-            [ -e "$e" ] || [ -L "$e" ] || continue
-            b="${e##*/}"
-            case " $OWN " in *" $b "*) continue ;; esac
-            if [ -L "$e" ]; then cp -P "$e" "$N/$b"
-            elif [ -d "$e" ]; then mkdir "$N/$b"; mount --rbind "$e" "$N/$b"
-            else : > "$N/$b"; mount --bind "$e" "$N/$b"; fi
-        done
-        for d in $OWN; do mkdir -p "$N/$d"; done
-        mount --rbind /dev "$N/dev"
-        mount -t tmpfs -o mode=0755 socket "$N/dev/socket"
-        mount -t tmpfs -o mode=0755 props "$N/dev/__properties__"
-        # As in Android init.rc: binderfs makes its devices 0600 root.
-        mount -t binder binder "$N/dev/binderfs"
-        chmod 0755 "$N/dev/binderfs"
-        for b in binder hwbinder vndbinder; do chmod 0666 "$N/dev/binderfs/$b"; done
-        mount -t proc proc "$N/proc"
-        mount --bind "$W/bootconfig" "$N/proc/bootconfig"
-        mount --rbind /sys "$N/sys"
-        # init must start with SELinux off (an empty dir here): with selinuxfs
-        # in view its property checks fail, as no policy is loaded. The
-        # services get the real selinuxfs later, from init.eidolon.rc.
-        mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"
-        mount -t tmpfs -o mode=0755 linkerconfig "$N/linkerconfig"
-        mount -t tmpfs -o mode=0771 data "$N/data"
-        # Our own Android binaries (eidolon-binder-stub, eidolon-aaudio-sink),
-        # where Android runs binaries that are not part of the system.
-        mkdir -p "$N/data/local/tmp"
-        for b in /usr/lib/eidolon/android/eidolon-*; do
-            [ -x "$b" ] && [ -f "$b" ] && cp "$b" "$N/data/local/tmp/"
-        done
-        mount -t tmpfs -o mode=0755 mnt "$N/mnt"
-        mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
-        # Where eidolon-android-window (Arch) listens for the frames of eidolon-composer.
-        mount --bind /run/eidolon/android/sock "$N/mnt/eidolon/sock"
-        cp "$W/init.rc" "$N/mnt/eidolon/init.rc"
-        cp -r "$W/rc" "$N/mnt/eidolon/rc"
-        cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/eidolon/"
-        echo 0 > "$N/mnt/eidolon/deny_unknown"
-        # chroot alone is not enough: init setns()es back into this
-        # namespace, which resets its root to the namespace top, where there
-        # is no /bootstrap-apex. So $N goes on top of /, as switch_root does.
-        cd "$N"
-        mount --move . /
-        exec chroot . /system/bin/init second_stage
-    ' eidolon-android-mini "$R" "$W" "$RC" >> "$LOG" 2>&1 < /dev/null &
+    #
+    # Android's init setns()es back to the bootstrap namespace in
+    # SetupMountNamespaces(), which resets its root to that namespace's own
+    # root (mnt_ns->root), not a chroot below it. So the namespace starts at
+    # PID 1's root: the installed system's root, or in a live boot the
+    # initramfs root with the live root at /newroot. The tmpfs root is then
+    # moved onto that namespace root.
+    cat > "$W/ns.sh" <<'EOF'
+set -eu
+R="$4$1"; W="$4$2"; LIVE="$4"; N="$W/root"
+mkdir -p "$N"
+mount -t tmpfs -o mode=0755 root "$N"
+OWN="dev proc sys apex bootstrap-apex linkerconfig data mnt tmp"
+for e in "$R"/* "$R"/.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    b="${e##*/}"
+    case " $OWN " in *" $b "*) continue ;; esac
+    if [ -L "$e" ]; then cp -P "$e" "$N/$b"
+    elif [ -d "$e" ]; then mkdir "$N/$b"; mount --rbind "$e" "$N/$b"
+    else : > "$N/$b"; mount --bind "$e" "$N/$b"; fi
+done
+for d in $OWN; do mkdir -p "$N/$d"; done
+mount --rbind "$LIVE/dev" "$N/dev"
+mount -t tmpfs -o mode=0755 socket "$N/dev/socket"
+mount -t tmpfs -o mode=0755 props "$N/dev/__properties__"
+# As in Android init.rc: binderfs makes its devices 0600 root.
+mount -t binder binder "$N/dev/binderfs"
+chmod 0755 "$N/dev/binderfs"
+for b in binder hwbinder vndbinder; do chmod 0666 "$N/dev/binderfs/$b"; done
+mount -t proc proc "$N/proc"
+mount --bind "$W/bootconfig" "$N/proc/bootconfig"
+mount --rbind "$LIVE/sys" "$N/sys"
+# init must start with SELinux off (an empty dir here): with selinuxfs
+# in view its property checks fail, as no policy is loaded. The
+# services get the real selinuxfs later, from init.eidolon.rc.
+mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"
+mount -t tmpfs -o mode=0755 linkerconfig "$N/linkerconfig"
+mount -t tmpfs -o mode=0771 data "$N/data"
+# Our own Android binaries (eidolon-binder-stub, eidolon-aaudio-sink),
+# where Android runs binaries that are not part of the system.
+mkdir -p "$N/data/local/tmp"
+for b in "$LIVE"/usr/lib/eidolon/android/eidolon-*; do
+    [ -x "$b" ] && [ -f "$b" ] && cp "$b" "$N/data/local/tmp/"
+done
+mount -t tmpfs -o mode=0755 mnt "$N/mnt"
+mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
+# Where eidolon-android-window (Arch) listens for the frames of eidolon-composer.
+mount --bind "$LIVE/run/eidolon/android/sock" "$N/mnt/eidolon/sock"
+cp "$W/init.rc" "$N/mnt/eidolon/init.rc"
+cp -r "$W/rc" "$N/mnt/eidolon/rc"
+cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/eidolon/"
+echo 0 > "$N/mnt/eidolon/deny_unknown"
+cd "$N"
+mount --move . /
+exec /bin/chroot . /system/bin/init second_stage
+EOF
+    if [ -d "/proc/1/root$BASE/rootfs" ]; then
+        setsid chroot /proc/1/root /usr/bin/unshare -m -p -f --propagation private \
+            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "$RC" "" >> "$LOG" 2>&1 < /dev/null &
+    elif [ -d "/proc/1/root/newroot$BASE/rootfs" ]; then
+        PATH=/bin:/sbin:/usr/bin:/usr/sbin setsid chroot /proc/1/root /bin/busybox unshare -m -p -f --propagation private \
+            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "$RC" /newroot >> "$LOG" 2>&1 < /dev/null &
+    else
+        die "cannot find $BASE/rootfs under /proc/1/root or /proc/1/root/newroot"
+    fi
     echo $! > "$W/pid"
     sleep 2
     running || die "init stopped at once, see $LOG"

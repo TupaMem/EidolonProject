@@ -622,9 +622,14 @@ class AndroidMiniTests(unittest.TestCase):
         self.assertIn('chmod 0666 "$N/dev/binderfs/$b"', s)
         self.assertIn('mount -t binder binder "$N/dev/binderfs"', s)
         self.assertIn("perform_apex_config", s)
-        # init setns()es back into its namespace, which resets its root to
-        # the namespace top: $N must be moved onto /, not only chrooted.
-        self.assertRegex(s, r'cd "\$N"\n\s+mount --move \. /\n\s+exec chroot \. /system/bin/init second_stage')
+        # init setns()es back into its bootstrap namespace, which resets its
+        # root to that namespace's own root (mnt_ns->root). Start the namespace
+        # at PID 1's root, then move $N onto /: chroot alone leaves the
+        # namespace root at the old root (no /bootstrap-apex).
+        self.assertIn('chroot /proc/1/root /usr/bin/unshare -m -p -f', s)
+        self.assertIn('chroot /proc/1/root /bin/busybox unshare -m -p -f', s)
+        self.assertRegex(s, r'cd "\$N"\nmount --move \. /\n')
+        self.assertIn('exec /bin/chroot . /system/bin/init second_stage', s)
         self.assertNotRegex(s, r"mkfs|\bdd\b|-o rw")
 
     def test_init_rc(self):
