@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -142,8 +143,11 @@ class Client : public c3::BnComposerClient {
   public:
     Client(int32_t w, int32_t h, int32_t dpi) {
         displays_[0] = Display{w, h, dpi, {}, {}, -1, {}, false};
-        // Lives as long as the process: one client (SurfaceFlinger) per run.
-        std::thread([this] { vsyncLoop(); }).detach();
+        vsync_ = std::thread([this] { vsyncLoop(); });
+    }
+    ~Client() override {
+        stop_ = true;
+        if (vsync_.joinable()) vsync_.join();
     }
 
     ScopedAStatus registerCallback(const std::shared_ptr<c3::IComposerCallback>& cb) override {
@@ -154,10 +158,10 @@ class Client : public c3::BnComposerClient {
         int32_t v = 1;
         cb->getInterfaceVersion(&v);
         LOG("callback registered (version %d); primary display connected", v);
-        std::thread([cb, v] {
-            if (v >= 3) cb->onHotplugEvent(0, gc::DisplayHotplugEvent::CONNECTED);
-            else cb->onHotplug(0, true);
-        }).detach();
+        // SurfaceFlinger checks for a connected display as soon as
+        // registerCallback returns, so send the hotplug before returning.
+        if (v >= 3) cb->onHotplugEvent(0, gc::DisplayHotplugEvent::CONNECTED);
+        else cb->onHotplug(0, true);
         return ScopedAStatus::ok();
     }
 
@@ -333,7 +337,7 @@ class Client : public c3::BnComposerClient {
 
     void vsyncLoop() {
         int64_t next = now_ns();
-        for (;;) {
+        while (!stop_) {
             next += kVsync;
             timespec ts{time_t(next / 1000000000), long(next % 1000000000)};
             clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
@@ -353,6 +357,8 @@ class Client : public c3::BnComposerClient {
     std::mutex mu_;
     std::map<int64_t, Display> displays_;
     std::shared_ptr<c3::IComposerCallback> cb_;
+    std::thread vsync_;
+    std::atomic<bool> stop_{false};
     int64_t next_layer_ = 0;
     Window window_;
 };
