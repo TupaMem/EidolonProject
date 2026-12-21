@@ -15,9 +15,17 @@
 #                             standard uwsm systemd user session in place of
 #                             the installer's screen at the next systemd
 #                             start; SET desktop: sway, SET hyprland:
-#                             Hyprland, eidolon-turnip-kgsl built from GitHub
-#                             sources, and the hyprphone shell from its
+#                             Hyprland and the hyprphone shell from its
 #                             GitHub installer
+#                             SET screen: cage with foot on the whole
+#                             screen. Every set also marks the desktop to
+#                             start by itself (AUTOSTART=1 in
+#                             /etc/eidolon/desktop): screen-run starts it in
+#                             place of the installer's screen, under busybox
+#                             (the LineageOS kernel) too
+#   eidolon-desktop session      (screen-run, as root) the chosen desktop as
+#                             the account's user, at most five tries in a row,
+#                             then the installer's screen comes back
 #   eidolon-desktop backlight    panel light to half when it is off (the
 #                             installer's screen leaves it at 0)
 #   eidolon-desktop run          the compositor by hand (the user session starts
@@ -49,33 +57,15 @@ PANEL_SCALE="3"
 # profile: the dma-buf heap Turnip on KGSL allocates shared buffers from
 # (a compositor and its clients run as a user, the heap is root-only).
 GPU_HEAP="system"
-# profile: the GitHub sources of eidolon-turnip-kgsl (packages/eidolon-turnip-kgsl);
-# setup fetches the branch recorded in release.build unless EIDOLON_GPU_SRC is set.
-GPU_REPO="${EIDOLON_GPU_REPO:-https://github.com/TupaMem/EidolonProject}"
 # profile: hyprphone's archive with its install.sh and shell config.
 HYPRPHONE_URL="${EIDOLON_HYPRPHONE_URL:-https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz}"
-CONF=/etc/eidolon/desktop
+CONF="${EIDOLON_DESKTOP_CONF:-/etc/eidolon/desktop}"
 
 die() { echo "eidolon-desktop: $*" >&2; exit 1; }
 
 CLEANUP=()
 cleanup() { [ "${#CLEANUP[@]}" -eq 0 ] || rm -rf -- "${CLEANUP[@]}" 2>/dev/null || true; }
 trap cleanup EXIT
-
-# pacman 7.1 retries a stalled package on the next mirror but not its .sig;
-# a 10 s curl 28 on a signature fails the whole transaction. Files already
-# downloaded stay cached, and after 3 stalls the mirror is demoted so the
-# next try gets the file from another mirror.
-pacman_retry() {
-    local n=1 max="${EIDOLON_PACMAN_TRIES:-4}"
-    case "$max" in ''|*[!0-9]*|0) max=4 ;; esac
-    until "$@"; do
-        if [ "$n" -ge "$max" ]; then return 1; fi
-        echo "eidolon-desktop: pacman failed (try $n of $max); trying again" >&2
-        n=$((n + 1))
-        sleep 5
-    done
-}
 
 files() {
     local root="${1:?usage: eidolon-desktop files ROOT}" a q="" c rules=""
@@ -105,13 +95,6 @@ files() {
         "include /etc/sway/config" "exec foot" > "$root/usr/share/eidolon/sway.conf"
 }
 
-gpu_ref() {
-    local b
-    b="$(sed -n 's/^EIDOLON_ROOT_BRANCH=//p' /usr/lib/eidolon/release.build 2>/dev/null | head -n 1)"
-    case "$b" in ''|*[!A-Za-z0-9._/-]*) b=main ;; esac
-    printf '%s\n' "$b"
-}
-
 # The live boot masks udev's coldplug, so rules that arrive after boot and
 # default device permissions (such as the input group on /dev/input/event*)
 # only apply when triggered with action add. udevadm trigger needs a sysfs
@@ -125,58 +108,6 @@ udev_refresh() {
     udevadm trigger --action=add --subsystem-match=dma_heap 2>/dev/null || true
     udevadm trigger --action=add --subsystem-match=input 2>/dev/null || true
     udevadm trigger --action=add --subsystem-match=backlight 2>/dev/null || true
-}
-
-# eidolon-turnip-kgsl on the phone, from this repository's package sources on
-# GitHub (the root's branch), makepkg as the unprivileged eidolonbuild user.
-gpu_setup() {
-    if pacman -Q eidolon-turnip-kgsl >/dev/null 2>&1; then
-        echo "GPU driver already installed: $(pacman -Q eidolon-turnip-kgsl)"
-        return 0
-    fi
-    command -v pacman >/dev/null || die "no pacman here"
-    local tmp url inst src deps missing pkg log=/var/log/eidolon/gpu-build.log
-    tmp="$(mktemp -d /var/tmp/eidolon-desktop.XXXXXX)"
-    chmod 0755 "$tmp"
-    CLEANUP+=("$tmp")
-    url="${EIDOLON_GPU_SRC:-$GPU_REPO/archive/refs/heads/$(gpu_ref).tar.gz}"
-    echo "GPU driver sources: $url"
-    curl -fsSL --retry 3 --connect-timeout 15 -o "$tmp/src.tar.gz" "$url" ||
-        die "cannot download GPU driver sources: $url"
-    tar -xzf "$tmp/src.tar.gz" -C "$tmp" || die "cannot unpack GPU driver sources"
-    inst="$(find "$tmp" -path '*/packages/eidolon-turnip-kgsl/PKGBUILD' -type f -print -quit)"
-    [ -n "$inst" ] || die "no packages/eidolon-turnip-kgsl in $url"
-    src="$(dirname "$inst")"
-    if ! command -v makepkg >/dev/null || ! command -v fakeroot >/dev/null; then
-        pacman_retry pacman -S --needed --noconfirm base-devel >/dev/null ||
-            die "cannot install base-devel"
-    fi
-    id eidolonbuild >/dev/null 2>&1 ||
-        useradd -r -M -d /var/tmp/eidolon-build -s /usr/bin/nologin eidolonbuild
-    mkdir -p "$tmp/sources" "$(dirname "$log")"
-    cp -a "$src" "$tmp/eidolon-turnip-kgsl"
-    chown -R eidolonbuild: "$tmp/eidolon-turnip-kgsl" "$tmp/sources"
-    # shellcheck disable=SC2086
-    deps="$(cd "$tmp/eidolon-turnip-kgsl" && bash -c 'source ./PKGBUILD; printf "%s %s\n" "${depends[*]}" "${makedepends[*]}"')"
-    # shellcheck disable=SC2086
-    missing="$(pacman -T $deps 2>/dev/null || true)"
-    if [ -n "$missing" ]; then
-        # shellcheck disable=SC2086
-        pacman_retry pacman -S --needed --noconfirm --asdeps $missing >/dev/null ||
-            die "cannot install GPU driver dependencies"
-    fi
-    echo "building eidolon-turnip-kgsl on the phone (log: $log)"
-    if ! (cd "$tmp/eidolon-turnip-kgsl" &&
-        runuser -u eidolonbuild -- env SRCDEST="$tmp/sources" makepkg -f --noconfirm --nodeps) > "$log" 2>&1; then
-        tail -n 30 "$log" >&2
-        die "GPU driver build failed; log: $log"
-    fi
-    pkg="$(ls -t "$tmp/eidolon-turnip-kgsl"/eidolon-turnip-kgsl-*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | head -n 1 || true)"
-    [ -n "$pkg" ] || die "no built eidolon-turnip-kgsl package"
-    pacman -U --noconfirm "$pkg" >/dev/null || die "cannot install $(basename "$pkg")"
-    pacman -Q eidolon-turnip-kgsl >/dev/null || die "eidolon-turnip-kgsl is not installed"
-    udev_refresh
-    echo "GPU driver installed: $(basename "$pkg")"
 }
 
 # The shell is installed by hyprphone's own install.sh from GitHub, as the
@@ -208,6 +139,13 @@ hyprphone_setup() {
     fi
     [ -d "$home/.config/quickshell/nandoroid" ] && [ -f "$home/.config/hypr/hyprland.lua" ] ||
         die "hyprphone files are missing in $home"
+    # quickshell's PipeWire client loads libpipewire-module-rt, which sets RLIMIT_RTTIME=0 on the shell;
+    # the kernel then SIGKILLs it when a panel opens. No PipeWire daemon runs on the phone: leave the module out.
+    [ -r /usr/share/pipewire/client.conf ] || die "pipewire is not installed: no /usr/share/pipewire/client.conf"
+    mkdir -p "$home/.config/pipewire"
+    sed '/{ name = libpipewire-module-rt/,/^    }$/d' /usr/share/pipewire/client.conf > "$home/.config/pipewire/client.conf" ||
+        die "cannot write $home/.config/pipewire/client.conf"
+    [ -z "$user" ] || [ "$user" = root ] || chown -R "$user" "$home/.config/pipewire"
     echo "hyprphone installed for ${user:-root}"
 }
 
@@ -218,6 +156,7 @@ setup() {
     case "$set" in
         desktop) comp=sway ;;
         hyprland) comp=hyprland; command -v start-hyprland >/dev/null || die "Hyprland is not installed" ;;
+        screen) screen_setup "$user"; return ;;
         *) die "no desktop set $set" ;;
     esac
     command -v seatd >/dev/null || die "seatd is not installed"
@@ -235,7 +174,6 @@ setup() {
     getent group seat >/dev/null || groupadd -r seat
     getent group input >/dev/null || groupadd -r input
     if [ "$comp" = hyprland ]; then
-        gpu_setup
         hyprphone_setup "$user"
     fi
     mkdir -p /etc/eidolon
@@ -249,9 +187,18 @@ setup() {
         : > "/var/lib/systemd/linger/$user"
         chmod 0644 "/var/lib/systemd/linger/$user"
     fi
+    # uwsm's preloader gets the login session from `uwsm start`'s runtime
+    # files or deduces it from logind on a VT. A lingering user has no login
+    # session and this kernel has no VT (no tty0): prepare-env fails. Supply
+    # the two runtime files it expects; upstream user-tmpfiles copies them
+    # into /run/user/UID/uwsm when the user manager starts.
+    printf 'XDG_SEAT=seat0\000XDG_SESSION_ID=1' > /etc/eidolon/uwsm-env-login
+    printf 'XDG_SEAT=seat0\nXDG_SESSION_ID=1\n' > /etc/eidolon/uwsm-env-session.conf
+    chmod 0644 /etc/eidolon/uwsm-env-login /etc/eidolon/uwsm-env-session.conf
     ud="$home/.config/systemd/user"
-    dirs=("$home/.config" "$ud" "$ud/default.target.wants" "$ud/sockets.target.wants" \
-        "$ud/pipewire.service.wants" "$home/.config/uwsm")
+    dirs=("$home/.config" "$ud" "$ud/default.target.wants" "$ud/basic.target.wants" \
+        "$ud/sockets.target.wants" "$ud/pipewire.service.wants" \
+        "$home/.config/uwsm" "$home/.config/user-tmpfiles.d")
     if [ -n "$uid" ]; then
         install -d -m 0755 -o "$user" -g "$gid" "${dirs[@]}"
     else
@@ -265,6 +212,7 @@ setup() {
         "default.target.wants/wayland-session@$comp.desktop.target|/usr/lib/systemd/user/wayland-session@.target"
         "default.target.wants/pipewire.service|/usr/lib/systemd/user/pipewire.service"
         "default.target.wants/pipewire-pulse.service|/usr/lib/systemd/user/pipewire-pulse.service"
+        "basic.target.wants/systemd-tmpfiles-setup.service|/usr/lib/systemd/user/systemd-tmpfiles-setup.service"
         "sockets.target.wants/pipewire.socket|/usr/lib/systemd/user/pipewire.socket"
         "sockets.target.wants/pipewire-pulse.socket|/usr/lib/systemd/user/pipewire-pulse.socket"
         "pipewire.service.wants/wireplumber.service|/usr/lib/systemd/user/wireplumber.service"
@@ -274,6 +222,12 @@ setup() {
         ln -sfn "${l#*|}" "$ud/${l%%|*}"
         if [ -n "$uid" ]; then chown -h "$user:$gid" "$ud/${l%%|*}"; fi
     done
+    cat > "$home/.config/user-tmpfiles.d/eidolon-desktop.conf" <<'TMPFILES'
+d %t/uwsm 0700 - - -
+C %t/uwsm/env_login 0600 - - - /etc/eidolon/uwsm-env-login
+C %t/uwsm/env_session.conf 0600 - - - /etc/eidolon/uwsm-env-session.conf
+TMPFILES
+    if [ -n "$uid" ]; then chown "$user:$gid" "$home/.config/user-tmpfiles.d/eidolon-desktop.conf"; fi
     # Drop the custom units of earlier live images: standard units only.
     rm -f "$ud/default.target.wants/sway.service" "$ud/default.target.wants/hyprland.service" \
         /etc/systemd/user/sway.service /etc/systemd/user/hyprland.service \
@@ -304,7 +258,7 @@ ENV
     # Apply the GPU, dma-buf heap and backlight rules at once (the live boot
     # masks coldplug); the user session can start right after setup.
     udev_refresh
-    printf 'COMPOSITOR=%s\n' "$comp" > "$CONF"
+    printf 'COMPOSITOR=%s\nAUTOSTART=1\n' "$comp" > "$CONF"
     # Hyprland 0.57 reads Lua: its own example, then the phone's panel and
     # a terminal at start (tried on the phone on 2026-12-19).
     if [ "$comp" = hyprland ] && [ -f /usr/share/hypr/hyprland.lua ]; then
@@ -322,6 +276,63 @@ ENV
     rm -f /etc/systemd/system/multi-user.target.wants/eidolon-screen.service \
         /etc/systemd/system/multi-user.target.wants/eidolon-desktop.service
     echo "desktop on for ${user:-root}: wayland-session@$comp.desktop.target (uwsm, systemd user session)"
+}
+
+# The terminal set: cage runs foot on the whole screen; no session manager.
+screen_setup() {
+    local user="${1:-}"
+    command -v cage >/dev/null && command -v foot >/dev/null || die "cage or foot is not installed"
+    if [ -n "$user" ] && [ "$user" != root ]; then
+        id "$user" >/dev/null 2>&1 || die "no user $user"
+        getent group seat >/dev/null || groupadd -r seat
+        getent group input >/dev/null || groupadd -r input
+        usermod -a -G seat,video,input,audio "$user"
+    fi
+    udev_refresh
+    mkdir -p /etc/eidolon
+    printf 'COMPOSITOR=%s\nAUTOSTART=1\n' "cage -- foot" > "$CONF"
+    echo "terminal on for ${user:-root}: cage and foot in place of the installer's screen"
+}
+
+# The desktop as the account's user, from screen-run (root, busybox or
+# eidolon-screen.service). Exit 3: nothing to start, or five failed starts
+# in a row; screen-run then shows the installer's screen. Any other exit is
+# the desktop's own: screen-run ends and is started again (another try).
+session() {
+    local user uid gid home rt tries n
+    grep -q '^AUTOSTART=1' "$CONF" 2>/dev/null || exit 3
+    user="${EIDOLON_DESKTOP_USER:-$(head -n 1 /etc/eidolon/user 2>/dev/null || true)}"
+    tries="${EIDOLON_DESKTOP_TRIES:-/run/eidolon-desktop.tries}"
+    n="$(cat "$tries" 2>/dev/null || echo 0)"
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    if [ "$n" -ge 5 ]; then
+        echo "eidolon-desktop: the desktop failed 5 times; the installer's screen again (rm $tries to retry)" >&2
+        exit 3
+    fi
+    echo $((n + 1)) > "$tries"
+    # A start that lasts a minute counts as working: the tries start over.
+    ( sleep 60; kill -0 "$$" 2>/dev/null && echo 0 > "$tries" ) &
+    backlight
+    # udevadm trigger does nothing in this chroot ("Running in chroot"); a kernel add
+    # event makes udevd tag the touch panel, or Hyprland skips it as unconfigured.
+    for u in /sys/class/input/event*/uevent; do echo add > "$u" 2>/dev/null || true; done
+    # The stage 2 mdev rule can miss a node that appears late: card0 once came up root:root,
+    # and Hyprland failed to open it five times. The desktop user needs the video and input groups.
+    [ -e "$DRM_CARD" ] && chgrp video "$DRM_CARD" && chmod 0660 "$DRM_CARD" || true
+    for e in /dev/input/event*; do [ -e "$e" ] && chgrp input "$e" && chmod 0660 "$e" || true; done
+    sleep 1
+    if [ -z "$user" ] || [ "$user" = root ] || ! id "$user" >/dev/null 2>&1; then
+        HOME=/root exec "$0" run
+    fi
+    uid="$(id -u "$user")"; gid="$(id -g "$user")"
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    rt="/run/user/$uid"
+    install -d -m 0755 /run/user
+    install -d -m 0700 -o "$uid" -g "$gid" "$rt"
+    echo "eidolon-desktop: starting $(sed -n 's/^COMPOSITOR=//p' "$CONF" | head -n 1) for $user (try $((n + 1)))" >&2
+    exec runuser -u "$user" -- env -i PATH="$PATH" HOME="$home" USER="$user" LOGNAME="$user" \
+        SHELL="$(getent passwd "$user" | cut -d: -f7)" XDG_RUNTIME_DIR="$rt" LANG="${LANG:-C.UTF-8}" \
+        XDG_SEAT=seat0 "$0" run
 }
 
 backlight() {
@@ -386,5 +397,6 @@ case "${1:-}" in
     setup) shift; setup "$@" ;;
     backlight) backlight ;;
     run) run ;;
-    *) echo "usage: eidolon-desktop files ROOT|setup [USER]|backlight|run" >&2; exit 2 ;;
+    session) session ;;
+    *) echo "usage: eidolon-desktop files ROOT|setup [SET]|session|backlight|run" >&2; exit 2 ;;
 esac

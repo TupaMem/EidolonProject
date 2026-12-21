@@ -144,10 +144,10 @@ mount -t tmpfs -o mode=0755 tmpfs /run
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
 if ! grep -qw devtmpfs /proc/filesystems; then
+    # mdev resets nodes to 0660 root: /dev/null (makepkg), and the GPU, display and input nodes
+    # the desktop user opens (rootfs ids: video 983, input 992).
+    printf '%s\n' '^(null|zero|full|random|urandom|tty|ptmx|kgsl-3d0|dma_heap/.*)$ 0:0 666' '^(card[0-9]+|renderD[0-9]+)$ 0:983 660' '^input/event[0-9]+$ 0:992 660' > /etc/mdev.conf
     mdev -s
-    # mdev makes the standard nodes 0660 root:root; a non-root SSH user needs
-    # /dev/null, /dev/tty and friends (ssh kitten failed on /dev/null).
-    chmod 0666 /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/tty /dev/ptmx 2>/dev/null || true
     mdev -d 2>/dev/null || echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
 fi
 cmdline="$(cat /proc/cmdline)"
@@ -1060,6 +1060,18 @@ force_device_role() {
         echo device > "$r" 2>/dev/null && log "usb role ${r%/role} set to device"
     done
 }
+# GDSC regulators probe before the slow rpmh-regulator rails are bound and
+# fail with -EPROBE_DEFER, and are not always retried (2026-12-20:
+# gcc_ufs_phy_gdsc stayed unbound, UFS got no vdd-hba and no disk appeared).
+# Once every rail is in, probe the unbound ones again.
+reprobe_gdsc() {
+    for d in /sys/bus/platform/devices/*.qcom,gdsc; do
+        [ -e "$d" ] || continue
+        [ -e "$d/driver" ] && continue
+        echo "${d##*/}" > /sys/bus/platform/drivers_probe 2>/dev/null
+        if [ -e "$d/driver" ]; then log "probed again: ${d##*/}"; else log "still unbound: ${d##*/}"; fi
+    done
+}
 # The kernel's answer to binding the late rail, for the USB code: builds 23
 # and 24 showed it still unbound afterwards.
 : > /run/eidolon-late-rail.err
@@ -1074,6 +1086,7 @@ if [ -n "$DEBUG_LATE_RAIL" ]; then
     done
     sleep 5
 fi
+reprobe_gdsc
 # The EUD's probe failed for good if it ran before the PDC came up; with
 # everything loaded, give the USB chain's unbound devices another go, in
 # order, so each finds what the one before it registered.

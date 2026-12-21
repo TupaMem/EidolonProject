@@ -39,8 +39,9 @@ yet**.
 | Modem | phone: starts from a copy of the phone's own EFS backup, kept in RAM and served read-only (`eidolon-modem-start`). No SIM, calls or mobile data yet. |
 | Wi-Fi | phone: `wlan0` with its real MAC from the modem, scan, WPA2 connection and internet, with wpa_supplicant and dhcpcd by hand. Through NetworkManager (`eidolon-wifi`): not on hardware yet. |
 | First setup, logs, health check | not on hardware yet: `eidolon-firstboot` (keyring, mirror, full `pacman -Syu`, NetworkManager), logs in `/var/log/eidolon` pulled to the PC, `eidolon-doctor`, `/etc/eidolon-release`, rescue shell with Volume down held. |
-| One image with the root inside | not on hardware yet: used when it fits the bootloader's buffer (768 MiB on the test phone), otherwise the root goes over USB (`EIDOLON_ROOT_IN_IMAGE`). |
+| One image with the root inside | phone: the bootloader takes the 455 MiB image and stays in fastboot (2026-12-18, 2026-12-20), so it is off by default; `EIDOLON_ROOT_IN_IMAGE=auto` tries it. |
 | Touch, buttons | not checked on this path yet. |
+| Panel colours | phone (2026-12-21): the panel needs sub-pixel rendering from the display controller; `eidolon-ui` sets it, so colours stay right after the screen goes off ([DISPLAY_SPR.md](docs/DISPLAY_SPR.md)). |
 | On-screen installer | not on hardware yet (branch installer-ui): `eidolon-ui` on the panel, Material You, like Android's first setup: welcome (Russian or English) → Wi-Fi list and password → package sets and any extra packages (search like archinstall) → your account (user, sudo) → install animation → black screen with the address for `ssh root@ADDRESS`, dark while someone is logged in. Own screen keyboard. The phone updates Arch in RAM from the mirrors itself. Back end `eidolon-installer`, the same steps over SSH. The screen and scripts update with a root rebuild on the PC, no CI ([DIRECT_BOOT.md](docs/DIRECT_BOOT.md#updating-the-screen-and-the-micro-system-without-ci)). |
 | Modem without the PC | not on hardware yet: `eidolon-modem-auto` reads the phone's own EFS partitions read-only into RAM at boot (`EIDOLON_EFS=1`, the default now), so Wi-Fi gets its MAC with no backup on the PC. |
 
@@ -65,25 +66,44 @@ bootloader, or in Android with USB debugging:
 ```bash
 git clone https://github.com/TupaMem/EidolonProject
 cd EidolonProject
-bash scripts/live/eidolon-live-arch.sh [RUN_ID]
+./install.sh
 ```
 
-`RUN_ID` is a run of the `live-lineage.yml` workflow (the newest successful
-one without it). The Arch root comes from that run's `eidolon-arch-base.tar.gz`:
-the signed Arch Linux ARM tarball, checked and brought up to date with
-NetworkManager by the run. A tarball of your own still works as the first
-argument (with its `.sig` next to it), but it has no NetworkManager, so no
-Wi-Fi from the screen. The script checks every download, builds the Arch
-root on the PC with your SSH key, builds the boot image, `fastboot boot`s it
-and opens SSH. It asks before it shares the PC's internet with the phone or
-opens a firewall port.
+That is the whole install. `./install.sh` finds out which phone is plugged
+in, takes its profile from [`profiles/device/`](profiles/device/) and runs
+that profile's boot engine (for the OnePlus 13,
+`scripts/live/eidolon-live-arch.sh`). The engine takes the newest successful
+`live-lineage.yml` run, checks every download, builds the Arch root on the
+PC with your SSH key, builds the boot image, `fastboot boot`s it and opens
+SSH. It asks before it shares the PC's internet with the phone or opens a
+firewall port. `./install.sh --help` lists its switches: `--device NAME`,
+`--kernel lineage|rebuilt|RUN_ID`, `--run RUN_ID`, `--build-only`.
+
+Everything else happens on the phone, in the installer on its screen: Wi-Fi,
+package sets, your account. The phone downloads Arch packages from the
+mirrors itself. Our own packages (the GPU driver `eidolon-turnip-kgsl`,
+`eidolon-android`, `eidolon-android-window` and the rest of
+[`packages/`](packages/)) travel in the root as sources: when a chosen set
+needs one, the phone builds it itself after its `pacman -Syu`
+(`eidolon-build`, also by hand over SSH). The Android set also downloads the
+small Android's binaries (`eidolon-composer`, `eidolon-binder-stub`,
+`eidolon-aaudio-sink`) from this repository's release
+[`android-tools`](https://github.com/TupaMem/EidolonProject/releases/tag/android-tools),
+which `android-tools.yml` publishes (`eidolon-android-fetch`). What the phone
+built comes back to the PC's `~/.cache/eidolon/pkgs` while the script runs,
+so the next root carries it and the phone does not build it again.
+
+The engine still runs by itself (`bash scripts/live/eidolon-live-arch.sh
+[RUN_ID]`, or with a signed Arch Linux ARM tarball of your own as the first
+argument). The older manual steps (`scripts/live/eidolon-phone-makepkg.sh`,
+`scripts/host/eidolon-build-aaudio-sink.sh`) still work.
 
 Optional switches:
 
 | Variable | Meaning |
 | --- | --- |
 | `EIDOLON_BOOT` | `direct` (default) or `kexec` (the older stage 1 path) |
-| `EIDOLON_ROOT_IN_IMAGE` | `auto` (default), `1` or `0`: the root inside the image or over USB |
+| `EIDOLON_ROOT_IN_IMAGE` | `0` (default), `auto` or `1`: the root over USB or inside the image |
 | `EIDOLON_KERNEL=rebuilt` | the rebuilt kernel instead of LineageOS's (not tried with direct boot) |
 | `EIDOLON_COPROC=0` | do not start the DSPs at boot |
 | `EIDOLON_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |
@@ -136,9 +156,10 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 
 | Path | What it is |
 | --- | --- |
-| `scripts/live/` | PC side: `eidolon-live-arch.sh`, the root builder, the image patcher. |
+| `install.sh` | The install in one command: finds the phone and its profile, runs its engine. |
+| `scripts/live/` | PC side: `eidolon-live-arch.sh` (the engine), the root builder, the image patcher. |
 | `ci/live/` | The live ramdisk: busybox, stage 2 (`ci/live/stage2/init`), the QEMU checks. |
-| `scripts/arch/` | Scripts inside the Arch root (`eidolon-*`). |
+| `scripts/arch/` | Scripts inside the Arch root (`eidolon-*`), with `eidolon-build` (our packages built on the phone) and `eidolon-android-fetch`. |
 | `scripts/lineage/` | Download and take apart the official LineageOS build. |
 | `scripts/host/` | Read-only backup of the phone's partitions, test helpers. |
 | `ci/linux/` | The rebuilt LineageOS kernel (optional path). |

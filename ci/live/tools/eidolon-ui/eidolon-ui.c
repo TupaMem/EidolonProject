@@ -50,9 +50,11 @@ static struct {
     uint32_t crtc, conn, fb[2], pitch, w, h;
     uint8_t *map[2];
     size_t size;
-    int cur, flip, flip_fails;
+    int cur, flip, flip_fails, flipped;
     struct drm_mode_modeinfo mode;
 } drm = {.fd = -1, .flip = 1};
+// EIDOLON_UI_FLIP=0 (screen-run reads /etc/eidolon/ui.env): a mode set per
+// frame, never a page flip (a check for colours that change once flips start).
 
 static uint8_t *shadow;  // what LVGL draws into, copied to the panel per frame
 
@@ -74,6 +76,8 @@ static void *zalloc(size_t n)
     }
     return p;
 }
+
+static int spr_apply(int fd, uint32_t crtc);
 
 // Connector, mode and CRTC as eidolon-drm-test picks them: the first connected
 // DSI connector, its 60 Hz mode if there is one.
@@ -178,7 +182,92 @@ static int drm_setup(const char *dev)
     if (xioctl(DRM_IOCTL_MODE_SETCRTC, &set))
         return -1;
     printf("eidolon-ui: %ux%u %s, connector %u, CRTC %u\n", drm.w, drm.h, drm.mode.name, drm.conn, drm.crtc);
+    spr_apply(drm.fd, drm.crtc);
     return 0;
+}
+
+// ---------------------------------------------------------------- SPR ---
+//
+// Sub-pixel rendering for a PenTile panel that runs "SPR in AP" (the panel's
+// own on-command says so): the display controller's DSPP SPR block packs RGB
+// into the panel's sub-pixel layout. The bootloader sets that block up for
+// the splash, so the first frames look right; the first time the screen goes
+// off the display controller loses power and the block comes back empty. The
+// kernel puts back only what was set through the CRTC property
+// SDE_SPR_INIT_CFG_V<n> (Android's display HAL sets it), so without it the
+// panel gets plain RGB and every colour shifts to green (2026-12-21: orange
+// UI turned green at the first screen off; the block at DSPP0 + 0x15400
+// read 00281127 ... before, zeros after).
+//
+// The layout is struct drm_msm_spr_init_cfg of the msm display driver
+// (include/uapi/display/drm/msm_drm_pp.h); the kernel checks the size.
+struct eidolon_spr_init_cfg {
+    uint64_t flags;
+    uint16_t cfg0, cfg1, cfg2, cfg3, cfg4, cfg5, cfg6, cfg7, cfg8, cfg9;
+    uint32_t cfg10;
+    uint16_t cfg11[4], cfg12[4], cfg13[4], cfg14[5], cfg15[32];
+    int32_t cfg16[16], cfg17[24];
+    uint16_t cfg18_en;
+    uint8_t cfg18[7];
+};
+_Static_assert(sizeof(struct eidolon_spr_init_cfg) == 304, "drm_msm_spr_init_cfg is 304 bytes on arm64");
+
+// profile: (device oneplus-dodge, panel AA569 P 3 A0019) the bootloader's SPR
+// set-up, read back from the registers (config 0x00281127, cfg17 at +0x24,
+// cfg16 at +0x34) and turned into the driver's fields
+// (reg_dmav1_setup_spr_init_common / _kickoff). EIDOLON_UI_SPR=0 leaves the
+// block alone.
+static const struct eidolon_spr_init_cfg spr_dodge = {
+    .cfg0 = 1, .cfg1 = 1, .cfg2 = 1, .cfg5 = 8, .cfg6 = 2, .cfg7 = 2,
+    .cfg11 = {1, 0, 1, 0},
+    .cfg16 = {0x80, 0x100, 0x80, 0, 0x56, 0xf1, 0xa4, 0x15,
+              0x34, 0xcc, 0xcc, 0x34, 0x15, 0xa4, 0xf1, 0x56},
+    .cfg17 = {30, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              2, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+};
+
+// Sets SDE_SPR_INIT_CFG_V<n> on the CRTC once; the driver keeps it in the
+// CRTC's state and writes the block again after every power collapse.
+// Returns 1 when set, 0 when the CRTC has no such property, -1 on errors.
+static int spr_apply(int fd, uint32_t crtc)
+{
+    const char *e = getenv("EIDOLON_UI_SPR");
+    if (e && !strcmp(e, "0")) {
+        printf("eidolon-ui: EIDOLON_UI_SPR=0: SPR left as it is\n");
+        return 0;
+    }
+    uint32_t props[128];
+    uint64_t vals[128];
+    struct drm_mode_obj_get_properties gp = {.props_ptr = (uintptr_t)props,
+                                             .prop_values_ptr = (uintptr_t)vals,
+                                             .count_props = 128, .obj_id = crtc,
+                                             .obj_type = DRM_MODE_OBJECT_CRTC};
+    if (ioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp)) {
+        fprintf(stderr, "eidolon-ui: CRTC %u properties: %s\n", crtc, strerror(errno));
+        return -1;
+    }
+    uint32_t prop = 0;
+    for (uint32_t i = 0; i < gp.count_props && i < 128 && !prop; i++) {
+        struct drm_mode_get_property p = {.prop_id = props[i]};
+        if (ioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &p) == 0 &&
+            !strncmp(p.name, "SDE_SPR_INIT_CFG_V", 18))
+            prop = props[i];
+    }
+    if (!prop)
+        return 0;
+    struct drm_mode_create_blob b = {.data = (uintptr_t)&spr_dodge, .length = sizeof(spr_dodge)};
+    if (ioctl(fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &b)) {
+        fprintf(stderr, "eidolon-ui: SPR blob: %s\n", strerror(errno));
+        return -1;
+    }
+    struct drm_mode_obj_set_property s = {.value = b.blob_id, .prop_id = prop, .obj_id = crtc,
+                                          .obj_type = DRM_MODE_OBJECT_CRTC};
+    if (ioctl(fd, DRM_IOCTL_MODE_OBJ_SETPROPERTY, &s)) {
+        fprintf(stderr, "eidolon-ui: SPR on CRTC %u: %s\n", crtc, strerror(errno));
+        return -1;
+    }
+    printf("eidolon-ui: SPR set on CRTC %u (blob %u, %zu bytes)\n", crtc, b.blob_id, sizeof(spr_dodge));
+    return 1;
 }
 
 // The panel is a command-mode DSI panel: it shows a frame when the display
@@ -228,6 +317,10 @@ static void drm_present(void)
             if (poll(&p, 1, 200) > 0)
                 (void)!read(drm.fd, ev, sizeof(ev));
             drm.cur = back;
+            if (!drm.flipped) {  // when the panel first goes from mode sets to flips
+                printf("eidolon-ui: first page flip at frame %d\n", frame);
+                drm.flipped = 1;
+            }
             drm.flip_fails = 0;
             goto next;
         }
@@ -834,6 +927,7 @@ enum {
 #define I_CHIP "\xEE\x8C\xA2"
 #define I_SCREEN_OFF "\xEE\x88\x81"
 #define I_CLOCK "\xEE\xA2\xB5"
+#define I_ANDROID "\xEE\xA1\x99"
 
 static lv_font_t *f_disp, *f_head, *f_title, *f_tm, *f_body, *f_bodys, *f_label, *f_small,
     *f_key, *f_pop, *f_ip, *i_hero, *i_xl, *i_l, *i_m, *i_s, *i_key;
@@ -895,6 +989,13 @@ static const char *const TR[][2] = {
     {"Пакеты ставятся в оперативную память и живут до перезагрузки.",
      "Packages go into RAM and stay until a reboot."},
     {"Назад", "Back"},
+    {"Рабочий стол", "Desktop"},
+    {"Выберите одно окружение или оставьте без него. Поставить его можно и позже.",
+     "Pick one desktop or none. You can install one later too."},
+    {"Без рабочего стола", "No desktop"},
+    {"Только SSH и чёрный экран с адресом", "Only SSH and a black screen with the address"},
+    {"Рабочий стол ставится в оперативную память вместе с остальными пакетами.",
+     "The desktop goes into memory with the other packages."},
     {"Пароли не совпадают", "The passwords don't match"},
     {"Учётная запись", "Your account"},
     {"Ваш пользователь для SSH, sudo и рабочего стола. root входит только по ключу с ПК.",
@@ -1334,7 +1435,7 @@ static void sweep(lv_obj_t *t, int on)
 // --- screens: status bar on top, header, content, the Back/Next row
 
 #define TOP DP(66)  // below the status bar and the camera
-static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_own, *s_tz, *s_rootpw, *s_install, *s_done;
+static lv_obj_t *s_welcome, *s_net, *s_netpass, *s_pkgs, *s_de, *s_own, *s_tz, *s_rootpw, *s_install, *s_done;
 
 static lv_obj_t *screen(int black)
 {
@@ -2013,6 +2114,10 @@ static char nets[40][2][64];
 static int n_nets, online, wlan_up, scanning, connecting;
 static char pkg_ids[16][32];
 static lv_obj_t *pkg_sw[16];
+// The desktop screen: one of the "desktop" sets, or none (row 0).
+static char de_ids[9][32];
+static lv_obj_t *de_mark[9];
+static int n_de = 1, de_pick;
 static char st_inst[16], st_ip[64], st_usb[64], st_ssid[128], st_sshpw[8], st_user[40];
 static int st_pct, ssh_clients;
 
@@ -2470,6 +2575,8 @@ static void open_own(lv_event_t *e);
 static void profiles_done(int rc, char *out);
 static void open_rootpw(lv_event_t *e);
 static void open_tz(lv_event_t *e);
+static void open_de(lv_event_t *e);
+static lv_obj_t *d_list;
 
 static const char *pkg_icon(const char *id)
 {
@@ -2477,10 +2584,14 @@ static const char *pkg_icon(const char *id)
         return I_BOX;
     if (!strcmp(id, "dev"))
         return I_CODE;
-    if (!strcmp(id, "screen"))
-        return I_DESKTOP;
     if (!strcmp(id, "modem"))
         return I_TOWER;
+    if (!strcmp(id, "android"))
+        return I_ANDROID;
+    if (!strcmp(id, "screen"))
+        return I_TERMINAL;
+    if (!strcmp(id, "desktop") || !strcmp(id, "hyprland"))
+        return I_DESKTOP;
     return I_DOWNLOAD;
 }
 
@@ -2519,11 +2630,64 @@ static lv_obj_t *m3_switch(lv_obj_t *p)
     return s;
 }
 
+// A Material radio button: a ring, and a dot inside while it is picked.
+static lv_obj_t *m3_radio(lv_obj_t *p)
+{
+    lv_obj_t *r = box(p);
+    lv_obj_set_size(r, DP(24), DP(24));
+    lv_obj_set_style_radius(r, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(r, DP(2), 0);
+    lv_obj_set_style_border_color(r, C(C_OUTLINE), 0);
+    lv_obj_set_style_border_color(r, C(C_PRIMARY), LV_STATE_CHECKED);
+    lv_obj_t *d = box(r);
+    lv_obj_set_size(d, DP(12), DP(12));
+    lv_obj_center(d);
+    lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(d, C(C_PRIMARY), 0);
+    lv_obj_set_hidden(d, true);
+    return r;
+}
+
+static void de_set(int pick)
+{
+    de_pick = pick >= 0 && pick < n_de ? pick : 0;
+    for (int i = 0; i < n_de; i++) {
+        lv_obj_set_state(de_mark[i], LV_STATE_CHECKED, i == de_pick);
+        lv_obj_set_hidden(lv_obj_get_child(de_mark[i], 0), i != de_pick);
+    }
+}
+
+static void de_click(lv_event_t *e) { de_set((int)(intptr_t)lv_event_get_user_data(e)); }
+
+// One row of the desktop screen; I: its place (0: no desktop).
+static void de_row(int i, const char *glyph, const char *title, const char *sub)
+{
+    lv_obj_t *r = row(d_list, DP(16));
+    lv_obj_add_style(r, &st_row, 0);
+    lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
+    lv_obj_set_clickable(r, true);
+    icon_circle(r, DP(42), C_SEC_CONT, C_ON_SEC_CONT, glyph, i_m);
+    lv_obj_t *tc = col(r, DP(2));
+    lv_obj_set_flex_grow(tc, 1);
+    text(tc, f_tm, C_ON_SURFACE, title);
+    if (sub)
+        text(tc, f_bodys, C_ON_SURFACE_VAR, sub);
+    de_mark[i] = m3_radio(r);
+    lv_obj_add_event_cb(r, de_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    enter(r, (uint32_t)i * 50);
+}
+
 static void profiles_done(int rc, char *out)
 {
     lv_obj_set_hidden(k_spin, true);
     lv_obj_clean(k_list);
+    lv_obj_clean(d_list);
     n_pkgs = 0;
+    n_de = 1;
+    int de_def = 0;
+    de_row(0, I_SCREEN_OFF, "Без рабочего стола", "Только SSH и чёрный экран с адресом");
+    de_ids[0][0] = 0;
     if (rc != 0) {
         snackbar(ru(short_err(out)));
         return;
@@ -2535,12 +2699,25 @@ static void profiles_done(int rc, char *out)
             continue;
         *t1 = 0;
         *t2 = 0;
-        snprintf(pkg_ids[n_pkgs], 32, "%s", l);
-        char *title = t2 + 1, *sub = strstr(title, ": ");
+        char *title = t2 + 1, *grp = strchr(title, '\t');
+        if (grp)
+            *grp++ = 0;
+        char *sub = strstr(title, ": ");
         if (sub) {
             *sub = 0;
             sub += 2;
         }
+        if (grp && !strcmp(grp, "desktop")) {  // the next screen, one of them
+            if (n_de >= 9)
+                continue;
+            snprintf(de_ids[n_de], 32, "%s", l);
+            if (t1[1] == '1' && !de_def)
+                de_def = n_de;
+            de_row(n_de, pkg_icon(l), title, sub);
+            n_de++;
+            continue;
+        }
+        snprintf(pkg_ids[n_pkgs], 32, "%s", l);
         lv_obj_t *r = row(k_list, DP(16));
         lv_obj_add_style(r, &st_row, 0);
         lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
@@ -2563,6 +2740,9 @@ static void profiles_done(int rc, char *out)
         lv_obj_set_style_radius(lv_obj_get_child(k_list, 0), DP(20), 0);
         lv_obj_set_style_radius(lv_obj_get_child(k_list, -1), DP(20), 0);
     }
+    lv_obj_set_style_radius(lv_obj_get_child(d_list, 0), DP(20), 0);
+    lv_obj_set_style_radius(lv_obj_get_child(d_list, -1), DP(20), 0);
+    de_set(de_def);
 }
 
 static void open_pkgs(lv_event_t *e)
@@ -2590,6 +2770,11 @@ static void build_pkgs(void)
            "Arch Linux ARM, NetworkManager и SSH обновятся в любом случае. Остальное по выбору.", NULL,
            NULL);
     lv_obj_t *c = grow(s_pkgs);
+    // More sets than the screen holds: this part scrolls.
+    lv_obj_set_height(c, 1);
+    lv_obj_set_scrollable(c, true);
+    lv_obj_set_scroll_dir(c, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(c, LV_SCROLLBAR_MODE_OFF);
     k_spin = spinner(c, DP(40), DP(4), C_PRIMARY);
     lv_obj_set_hidden(k_spin, true);
     k_list = col(c, DP(3));
@@ -2613,7 +2798,41 @@ static void build_pkgs(void)
     lv_obj_t *t = text(info, f_bodys, C_ON_SURFACE_VAR,
                        "Пакеты ставятся в оперативную память и живут до перезагрузки.");
     lv_obj_set_flex_grow(t, 1);
-    nav(s_pkgs, NULL, "Назад", pkgs_back, &k_next, "Далее", NULL, open_tz);
+    nav(s_pkgs, NULL, "Назад", pkgs_back, &k_next, "Далее", NULL, open_de);
+}
+
+// --- the desktop: one of the "desktop" sets, or none
+
+static void open_de(lv_event_t *e)
+{
+    (void)e;
+    go(s_de, 1);
+}
+
+static void de_back(lv_event_t *e)
+{
+    (void)e;
+    go(s_pkgs, 0);
+}
+
+static void build_de(void)
+{
+    s_de = screen(0);
+    header(s_de, I_DESKTOP, "Рабочий стол",
+           "Выберите одно окружение или оставьте без него. Поставить его можно и позже.", NULL, NULL);
+    lv_obj_t *c = grow(s_de);
+    lv_obj_set_height(c, 1);
+    lv_obj_set_scrollable(c, true);
+    lv_obj_set_scroll_dir(c, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(c, LV_SCROLLBAR_MODE_OFF);
+    d_list = col(c, DP(3));
+    lv_obj_t *info = row(c, DP(14));
+    lv_obj_set_style_pad_top(info, DP(16), 0);
+    icon(info, i_m, C_ON_SURFACE_VAR, I_INFO);
+    lv_obj_t *t = text(info, f_bodys, C_ON_SURFACE_VAR,
+                       "Рабочий стол ставится в оперативную память вместе с остальными пакетами.");
+    lv_obj_set_flex_grow(t, 1);
+    nav(s_de, NULL, "Назад", de_back, NULL, "Далее", NULL, open_tz);
 }
 
 // --- extra packages: search the repositories, tap to add (archinstall's
@@ -3196,7 +3415,7 @@ static void tz_back(lv_event_t *e)
 {
     (void)e;
     kb_detach();
-    go(s_pkgs, 0);
+    go(s_de, 0);
 }
 
 static void build_tz(void)
@@ -3363,6 +3582,8 @@ static void start_install(void)
     for (int i = 0; i < n_pkgs && n < 17; i++)
         if (lv_obj_has_state(pkg_sw[i], LV_STATE_CHECKED))
             a[n++] = pkg_ids[i];
+    if (de_pick > 0 && de_pick < n_de)  // the desktop picked on its own screen
+        a[n++] = de_ids[de_pick];
     if (n_own) {
         a[n++] = "--";
         for (int i = 0; i < n_own; i++)
@@ -3718,6 +3939,7 @@ static void build_ui(void)
     build_net();
     build_netpass();
     build_pkgs();
+    build_de();
     build_own();
     build_tz();
     build_rootpw();
@@ -4416,6 +4638,13 @@ static void dump(const char *file, const char *which)
         open_pkgs(NULL);
         step(5);
         wait_action();
+    } else if (!strcmp(which, "de")) {
+        open_pkgs(NULL);
+        step(5);
+        wait_action();
+        step(10);
+        open_de(NULL);
+        step(10);
     } else if (!strcmp(which, "own") || !strcmp(which, "ownlist")) {
         open_pkgs(NULL);
         step(5);
@@ -4508,6 +4737,31 @@ int main(int argc, char **argv)
         sleep(2);
     }
     shadow = zalloc((size_t)drm.w * drm.h * 4);
+    const char *fe = getenv("EIDOLON_UI_FLIP");
+    if (fe && !strcmp(fe, "0")) {
+        drm.flip = 0;
+        printf("eidolon-ui: EIDOLON_UI_FLIP=0: mode set per frame\n");
+    }
+    // EIDOLON_UI_BARS=1: colour bars through the same path as the screen
+    // (white, yellow, cyan, green, magenta, red, blue, grey), a frame a
+    // second, to see whether the panel's colours change after a while.
+    const char *be = getenv("EIDOLON_UI_BARS");
+    if (be && !strcmp(be, "1") && !dump_mode) {
+        static const uint32_t bars[8] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00,
+                                         0xff00ff, 0xff0000, 0x0000ff, 0x808080};
+        uint32_t *px = (uint32_t *)shadow;
+        for (uint32_t y = 0; y < drm.h; y++)
+            for (uint32_t x = 0; x < drm.w; x++)
+                px[(size_t)y * drm.w + x] = bars[x * 8 / drm.w];
+        printf("eidolon-ui: EIDOLON_UI_BARS=1: colour bars, one frame a second\n");
+        for (int n = 0;; n++) {
+            full[frame & 1] = 1;
+            drm_present();
+            if (n % 10 == 0)
+                printf("eidolon-ui: bars frame %d%s\n", n, drm.flipped ? " (page flips)" : "");
+            sleep(1);
+        }
+    }
 
     lv_init();
     lv_tick_set_cb(tick_ms);

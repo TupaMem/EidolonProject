@@ -249,123 +249,9 @@ class RootfsQuotingTests(unittest.TestCase):
         b = s.index("\n'", a)
         self.assertNotIn("'", s[a:b])
         self.assertIn("DisableSandbox", s[a:b])
-        self.assertIn("XferCommand = /usr/local/bin/eidolon-xfer %o %u", s[a:b])
+        self.assertIn('sed -i "/^XferCommand/d"', s[a:b])
+        self.assertIn("ParallelDownloads = 5", s[a:b])
         self.assertIn('s/^DownloadUser/#&/', s[a:b])
-
-
-class XferWrapperTests(unittest.TestCase):
-    """eidolon-xfer: slow-mirror failover and runtime demotion after curl 28."""
-
-    XFER = ROOT / "scripts/arch/eidolon-xfer.sh"
-    FAKE_CURL = '''#!/usr/bin/env python3
-import os, sys
-from pathlib import Path
-from urllib.parse import urlsplit
-args = sys.argv[1:]
-out = args[args.index("-o") + 1]
-url = args[args.index("-o") + 2]
-host = (urlsplit(url).hostname or "").split(".")[0]
-with Path(os.environ["FAKE_LOG"]).open("a") as f:
-    f.write(f"{host} {url} {out} {' '.join(args)}\\n")
-counts = Path(os.environ["FAKE_COUNTS"])
-counts.mkdir(exist_ok=True)
-cf = counts / host
-n = int(cf.read_text()) + 1 if cf.exists() else 1
-cf.write_text(str(n))
-plan = dict(item.split("=", 1) for item in os.environ.get("FAKE_PLAN", "").split(";") if item)
-codes = [int(x) for x in plan.get(host, "0").split(",") if x]
-code = codes[min(n - 1, len(codes) - 1)]
-if code == 0:
-    Path(out).write_bytes(b"ok")
-print(f"eidolon-xfer: {url} 2B 0.1s 20B/s")
-sys.exit(code)
-'''
-
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.t = Path(tmp.name)
-        self.ml = self.t / "mirrorlist"
-        self.ml.write_text(
-            "Server = http://de4.mirror.archlinuxarm.org/$arch/$repo\n"
-            "Server = http://dk.mirror.archlinuxarm.org/$arch/$repo\n"
-            "Server = http://hu.mirror.archlinuxarm.org/$arch/$repo\n")
-        self.state = self.t / "state"
-        self.log = self.t / "calls"
-        self.counts = self.t / "counts"
-        self.curl = self.t / "curl"
-        self.curl.write_text(self.FAKE_CURL)
-        self.curl.chmod(0o755)
-
-    def run_xfer(self, out="out.part", plan="de4=28;dk=0",
-                 url="http://de4.mirror.archlinuxarm.org/aarch64/core/core.db"):
-        env = dict(os.environ, EIDOLON_CURL=str(self.curl), EIDOLON_MIRRORLIST=str(self.ml),
-                   EIDOLON_XFER_STATE=str(self.state), EIDOLON_XFER_STALLS="3",
-                   FAKE_LOG=str(self.log), FAKE_COUNTS=str(self.counts), FAKE_PLAN=plan)
-        return subprocess.run([str(self.XFER), str(self.t / out), url], env=env,
-                              capture_output=True, text=True, timeout=20)
-
-    def fetch(self, name, plan):
-        """What pacman does: try each mirror's URL until the wrapper exits 0."""
-        outs = []
-        for host in ("de4", "dk", "hu"):
-            url = f"http://{host}.mirror.archlinuxarm.org/aarch64/core/{name}"
-            r = self.run_xfer(out=name, plan=plan, url=url)
-            outs.append((host, r.returncode, r.stdout))
-            if r.returncode == 0:
-                return outs
-        return outs
-
-    def hosts(self):
-        if not self.log.exists():
-            return []
-        return [line.split()[0] for line in self.log.read_text().splitlines()]
-
-    def test_demotes_after_three_stalls_and_fails_over(self) -> None:
-        for i in range(4):
-            outs = self.fetch(f"f{i}", "de4=28;dk=0")
-            self.assertEqual([h for h, _, _ in outs], ["de4", "dk"])
-            self.assertEqual(outs[0][1], 28)
-            self.assertEqual(outs[1][1], 0)
-            if i == 2:
-                self.assertIn("mirror de4.mirror.archlinuxarm.org demoted after 3 stalls (curl 28)",
-                              outs[0][2])
-            if i == 3:
-                # Demoted de4 exits 28 at once (no curl, no output); pacman
-                # moves to dk without another 10 s stall.
-                self.assertEqual(outs[0][2], "")
-                self.assertIn("eidolon-xfer: http://dk.mirror.archlinuxarm.org/aarch64/core/f3",
-                              outs[1][2])
-        # curl ran on de4 three times, then on dk four times; the 4th de4
-        # call was skipped before curl.
-        self.assertEqual(self.hosts(), ["de4", "dk"] * 3 + ["dk"])
-        self.assertIn("--speed-limit 131072", self.log.read_text().splitlines()[0])
-        self.assertIn("--speed-time 10", self.log.read_text().splitlines()[0])
-        self.assertIn("-w eidolon-xfer:", self.log.read_text().splitlines()[0])
-        self.assertEqual((self.state / "demoted").read_text().splitlines(),
-                         ["de4.mirror.archlinuxarm.org"])
-
-    def test_success_resets_the_stall_streak(self) -> None:
-        outs = []
-        for i in range(6):
-            outs.append(self.fetch(f"f{i}", "de4=28,28,0,28,28,28;dk=0"))
-        self.assertEqual([h for h, _, _ in outs[2]], ["de4"])
-        self.assertNotIn("demoted", outs[4][0][2])
-        self.assertIn("demoted", outs[5][0][2])
-
-    def test_other_curl_errors_are_not_demoted(self) -> None:
-        r = self.run_xfer(plan="de4=22;dk=0")
-        self.assertEqual(r.returncode, 22)
-        self.assertEqual(self.hosts(), ["de4"])
-        self.assertFalse((self.state / "demoted").exists())
-
-    def test_demoted_mirror_is_tried_when_all_are_demoted(self) -> None:
-        self.state.mkdir()
-        (self.state / "demoted").write_text(
-            "de4.mirror.archlinuxarm.org\ndk.mirror.archlinuxarm.org\nhu.mirror.archlinuxarm.org\n")
-        r = self.run_xfer(plan="de4=0;dk=0")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.hosts(), ["de4"])
 
 
 class OnDeviceSetupTests(unittest.TestCase):
@@ -389,7 +275,7 @@ class OnDeviceSetupTests(unittest.TestCase):
         self.assertIn('install -D -m 0755 "$EIDOLON_SETUP" "$root/usr/local/bin/eidolon-setup"', s)
         self.assertIn("HandlePowerKey=ignore", s)
         arch = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
-        self.assertIn("scripts/arch/eidolon-setup.sh", arch[arch.index("RS_SHA="):])
+        self.assertIn("make_live_rootfs.sh scripts/arch -type f", arch[arch.index("RS_SHA="):])
 
 
 class FirmwareSourceTests(unittest.TestCase):
@@ -420,7 +306,7 @@ class MicroSystemTests(unittest.TestCase):
     """First setup, logs, the health check and the trimmed root, both inits."""
 
     def test_scripts_parse(self) -> None:
-        for n in ("eidolon-firstboot", "eidolon-logs", "eidolon-klog", "eidolon-doctor", "eidolon-pacman-init", "eidolon-xfer",
+        for n in ("eidolon-firstboot", "eidolon-logs", "eidolon-klog", "eidolon-doctor", "eidolon-pacman-init",
                   "eidolon-coproc", "eidolon-modem-start", "eidolon-modem-auto", "eidolon-netd", "eidolon-wifi",
                   "eidolon-diag", "eidolon-app"):
             subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
@@ -460,12 +346,14 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn("    write_release /newroot/etc/eidolon-release\n    clock_floor\n    guard_block_devices", init)
 
     def test_standard_dev_nodes_are_world_writable(self) -> None:
-        # mdev creates /dev/null and friends 0660 root:root; a non-root SSH
-        # shell could not even redirect to /dev/null (ssh kitten failed).
+        # mdev sets /dev/null and friends 0660 on every scan, mdev -d's too, so the
+        # rule must be in mdev.conf before the first scan (2026-12-20: makepkg as a
+        # non-root user got "/dev/null: Permission denied" after a chmod that mdev undid).
         init = (ROOT / "ci/live/stage2/init").read_text()
-        want = "chmod 0666 /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/tty /dev/ptmx"
+        want = r"printf '%s\n' '^(null|zero|full|random|urandom|tty|ptmx|kgsl-3d0|dma_heap/.*)$ 0:0 666' '^(card[0-9]+|renderD[0-9]+)$ 0:983 660' '^input/event[0-9]+$ 0:992 660' > /etc/mdev.conf"
         self.assertIn(want, init)
-        self.assertLess(init.index("mdev -s"), init.index(want))
+        self.assertLess(init.index(want), init.index("mdev -s"))
+        self.assertLess(init.index("mdev -s"), init.index("mdev -d"))
 
     def test_mirror_pick_ranks_and_refreshes_the_list(self) -> None:
         # 2026-12-18: via a VPN the geo mirror led to va.us and pacman -Syu
@@ -541,20 +429,17 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn("pacman_retry pacman -Syy --noconfirm", s)
         self.assertIn("pacman_retry pacman -S --needed --noconfirm archlinuxarm-keyring", s)
 
-    def test_pacman_drops_slow_mirrors(self) -> None:
-        # 2026-12-19: de4 dropped to 12 KB/s after 110 MB; 2026-12-20: it
-        # sat at 87 KB/s for whole packages. pacman only gives up below
-        # 1 B/s, so eidolon-xfer drops a mirror below 128 KiB/s for 10 s and
-        # demotes it after repeated curl 28 stalls.
+    def test_pacman_native_parallel_downloads(self) -> None:
+        # 2026-12-20: a custom XferCommand makes pacman download sequentially
+        # (~0.9 MB/s); use pacman's native parallel downloads instead.
         s = (ROOT / "scripts/arch/eidolon-pacman-init.sh").read_text()
-        cmd = "/usr/local/bin/eidolon-xfer %o %u"
-        self.assertIn(f'xcmd="{cmd}"', s)
-        self.assertIn('XferCommand = $xcmd', s)
+        self.assertIn("XferCommand removed", s)
+        self.assertIn("ParallelDownloads = 5", s)
         self.assertLess(s.index("XferCommand"), s.index("# 2. Mirrors."))
         sec = s[s.index("# 4. Pacman settings."):s.index('[ "$OFFLINE" = 0 ]')]
         with tempfile.TemporaryDirectory() as t:
             conf = Path(t) / "pacman.conf"
-            conf.write_text("[options]\nParallelDownloads = 5\nDownloadUser = alpm\n"
+            conf.write_text("[options]\nDownloadUser = alpm\n"
                             "XferCommand = /usr/bin/curl --speed-limit 51200 --speed-time 15 -o %o %u\n")
             sec = sec.replace("/etc/pacman.conf", str(conf))
             script = ("set -Eeuo pipefail\n"
@@ -564,9 +449,9 @@ class MicroSystemTests(unittest.TestCase):
                 subprocess.run(["bash", "-c", script], capture_output=True,
                                text=True, check=True)
             lines = conf.read_text().splitlines()
-            self.assertEqual(sum(l.startswith("XferCommand = ") for l in lines), 1)
-            self.assertIn(f"XferCommand = {cmd}", lines)
-            # 2026-12-19: curl ran as alpm via DownloadUser and could not
+            self.assertFalse(any(l.startswith("XferCommand") for l in lines))
+            self.assertIn("ParallelDownloads = 5", lines)
+            # 2026-12-19: downloads ran as alpm via DownloadUser and could not
             # write /var/lib/pacman/sync or the cache; every sync failed.
             self.assertFalse(any(l.startswith("DownloadUser") for l in lines))
             self.assertIn("#DownloadUser = alpm", lines)
@@ -653,10 +538,11 @@ class MicroSystemTests(unittest.TestCase):
             self.assertIn(want, s)
         arch = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
         rs = arch[arch.index("RS_SHA="):arch.index("QCOM_TOOLS=")]
+        # The root's name changes with anything in scripts/arch.
+        self.assertIn("make_live_rootfs.sh scripts/arch -type f", rs)
         for n in ("eidolon-firstboot", "eidolon-logs", "eidolon-klog", "eidolon-doctor", "eidolon-netd", "eidolon-wifi",
-                  "eidolon-xfer", "eidolon-diag", "eidolon-app"):
-            self.assertIn(f"scripts/arch/{n}.sh", rs)
-        self.assertIn('install -D -m 0755 "$ARCH_SCRIPTS/eidolon-xfer.sh" "$root/usr/local/bin/eidolon-xfer"', s)
+                  "eidolon-diag", "eidolon-app", "eidolon-build", "eidolon-android-fetch"):
+            self.assertTrue((ROOT / f"scripts/arch/{n}.sh").is_file(), n)
         self.assertIn("eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app", s)
         for want in ('--stage2 "$REPO/ci/live/stage2/init"', "eidolon-firstboot --now", "eidolon-logs -",
                      "max-download-size", "--no-coproc", '--root "$ROOT"'):
@@ -664,7 +550,7 @@ class MicroSystemTests(unittest.TestCase):
 
     def test_monolithic_image_is_the_default(self) -> None:
         arch = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()
-        for want in ('BOOT_MODE="${EIDOLON_BOOT:-direct}"', 'ROOT_IN_IMAGE="${EIDOLON_ROOT_IN_IMAGE:-auto}"',
+        for want in ('BOOT_MODE="${EIDOLON_BOOT:-direct}"', 'ROOT_IN_IMAGE="${EIDOLON_ROOT_IN_IMAGE:-0}"',
                      'build_image "$IMG" 0', 'build_image "$IMG_MONO" 1',
                      'IMG="$IMG_MONO"; MONO=1', "the root goes over USB as before"):
             self.assertIn(want, arch)
@@ -1058,6 +944,33 @@ class CoprocTests(unittest.TestCase):
         qtb = kick.index('for d in "$p"/*qtb; do')
         self.assertLess(kick.index('echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe'), qtb)
         self.assertLess(qtb, kick.rindex('echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe'))
+
+
+class GdscReprobeTests(unittest.TestCase):
+    def test_unbound_gdsc_is_probed_again_after_the_rails(self):
+        init = INIT.read_text()
+        self.assertLess(init.index("reprobe_gdsc() {"),
+                        init.index("\nreprobe_gdsc\n"))
+        self.assertLess(init.index('[ -n "$DEBUG_LATE_RAIL" ]'),
+                        init.index("\nreprobe_gdsc\n"))
+        self.assertLess(init.index("\nreprobe_gdsc\n"),
+                        init.index("\nreprobe_usb_chain\nsleep 2"))
+        a = init.index("reprobe_gdsc() {")
+        b = init.index("\n}\n", a) + 3
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            dev = t / "devices"
+            for n in ("177004.qcom,gdsc", "139004.qcom,gdsc"):
+                (dev / n).mkdir(parents=True)
+            (dev / "139004.qcom,gdsc/driver").mkdir()
+            probe = t / "drivers_probe"
+            body = init[a:b].replace("/sys/bus/platform/devices", str(dev)).replace(
+                "/sys/bus/platform/drivers_probe", str(probe))
+            out = subprocess.run(["sh", "-c", 'log() { echo "$*"; }\n' + body + "reprobe_gdsc\n"],
+                                 check=True, capture_output=True, text=True).stdout
+            self.assertEqual(probe.read_text(), "177004.qcom,gdsc\n")
+            self.assertIn("still unbound: 177004.qcom,gdsc", out)
+            self.assertNotIn("139004.qcom,gdsc", out)
 
 
 class EfsModulesTests(unittest.TestCase):

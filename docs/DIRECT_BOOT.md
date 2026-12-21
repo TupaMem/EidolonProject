@@ -96,7 +96,7 @@ small but complete Arch with pacman, its first setup and its own logs.
 
 | Part | Where | What it does |
 |---|---|---|
-| First setup | `eidolon-firstboot` (busybox inittab `once`, systemd unit) | offline part at once (`eidolon-pacman-init --offline`: keyring, pacman without sandbox), then waits for a default route: DNS, mirror, keyring, then a full `pacman -Syu` together with `/usr/lib/eidolon/firstboot.pkgs` (networkmanager, wpa_supplicant, iw). A full upgrade, because `-Syy` on an old root breaks the next `pacman -S` (wpa_supplicant wanted libssl.so.4, 2026-12-18). Regional mirrors are probed from the phone with a 128 KiB range, then the best four with a 4 MiB range; the three fastest and known fallbacks go to the top of the mirrorlist, and every probe speed is logged. An `eidolon-xfer` `XferCommand` around curl drops a mirror below 128 KiB/s for 10 s so pacman moves to the next mirror in the same file, logs each attempt as `eidolon-xfer: URL bytes time speed`, and demotes a mirror for the rest of the boot after 3 stalled files (`EIDOLON_XFER_STALLS`, `/run/eidolon/xfer`); while another mirror is healthy, calls for the demoted one exit 28 at once so new files skip it without another 10 s stall, a successful transfer resets its stall streak, and if every mirror is demoted all are tried again (`DownloadUser` is commented out so curl can write the root-owned sync and cache dirs). Downloads are tried again after a stall (2026-12-18: through a VPN the geo mirror led to va.us and two files failed with "Operation too slow"; 2026-12-19: de4 won the status-line probe, then held one package at 12 KB/s after 110 MB; 2026-12-20: de4 won the probe again and stalled 17 files, so later files now skip it). Logs also carry stage times and 10-second download speed samples (`eidolon-installer` in `/var/log/eidolon/install.log`, first setup in `/var/log/eidolon/firstboot.log`). Marker `/var/lib/eidolon/firstboot.done`; `eidolon-firstboot --status`, `--now` |
+| First setup | `eidolon-firstboot` (busybox inittab `once`, systemd unit) | offline part at once (`eidolon-pacman-init --offline`: keyring, pacman without sandbox), then waits for a default route: DNS, mirror, keyring, then a full `pacman -Syu` together with `/usr/lib/eidolon/firstboot.pkgs` (networkmanager, wpa_supplicant, iw). A full upgrade, because `-Syy` on an old root breaks the next `pacman -S` (wpa_supplicant wanted libssl.so.4, 2026-12-18). Regional mirrors are probed from the phone with a 128 KiB range, then the best four with a 4 MiB range; the three fastest and known fallbacks go to the top of the mirrorlist, and every probe speed is logged. Pacman uses its native parallel downloads (`ParallelDownloads = 5`, no `XferCommand`, `DownloadUser` commented out so downloads can write the root-owned sync and cache dirs). Downloads are tried again after a stall (2026-12-18: through a VPN the geo mirror led to va.us and two files failed with "Operation too slow"; 2026-12-19: de4 won the status-line probe, then held one package at 12 KB/s after 110 MB; 2026-12-20: a custom sequential `eidolon-xfer` wrapper capped downloads at about 0.9 MB/s, so it was replaced by native parallel downloads). Logs also carry stage times and 10-second download speed samples (`eidolon-installer` in `/var/log/eidolon/install.log`, first setup in `/var/log/eidolon/firstboot.log`). Marker `/var/lib/eidolon/firstboot.done`; `eidolon-firstboot --status`, `--now` |
 | Network | NetworkManager; under busybox `eidolon-netd udev|dbus|nm` (inittab `respawn`), under systemd its units | the standard stack, so nmcli, nmtui and a desktop network menu all work; USB (`usb*`), `eth0` and modem links (`rmnet*`) are left alone, DNS stays the public servers (`dns=none`); udev does not load modules (`80-drivers.rules` masked) and keeps kernel names (`99-default.link` masked) |
 | Wi-Fi | `eidolon-wifi` | lists networks; `eidolon-wifi NAME` connects with `nmcli --ask`, the password typed on the phone; needs the modem's MAC (`eidolon-modem-start`). First connection by hand on 2026-12-18: wpa_supplicant + dhcpcd, lease from the home router |
 | Kernel log | `eidolon-klog` (respawn) | `dmesg -w` without known noise into `/var/log/eidolon/kernel.log`, rotated at 16 MiB |
@@ -140,10 +140,15 @@ Direct boot is the default since 2026-12-18 (`EIDOLON_BOOT=direct`; the older
 stage 1 path is `EIDOLON_BOOT=kexec`). The two switches below need it.
 
 - `EIDOLON_ROOT_IN_IMAGE`: the root inside the boot image, one image with
-  everything and no USB download after boot. `auto` (default): the script
+  everything and no USB download after boot. `0` (default since
+  2026-12-20): always over USB. `auto`: the script
   reads `fastboot getvar max-download-size`, builds the image with the root
   and uses it when it fits, otherwise the root goes over USB as before.
-  `1`: stop if it does not fit or the value is unknown. `0`: always over
+  On the OnePlus 13 the bootloader took the 455 MiB image with the root and
+  stayed in fastboot (2026-12-18, 2026-12-20); its next `fastboot boot` then
+  failed with "Load Error" until the bootloader was restarted, so the script
+  now runs `fastboot reboot bootloader` before it tries the image without
+  the root. `1`: stop if it does not fit or the value is unknown. `0`: always over
   USB. The script prints the size of both. Not tested on a phone yet.
 - `EIDOLON_COPROC=0`: eidolon-coproc is not started at boot (to start the DSPs by
   hand one at a time, for example while the PC runs
@@ -249,8 +254,11 @@ package turns libdrm on and stops right after `meson setup` if it is off.
 build without building). `eidolon-live-arch.sh` puts them in the root
 (`/usr/lib/eidolon/pkgs`), and the installer serves them as the local
 repository `[eidolon]`. A set that names one of them (`eidolon-*`) shows only when
-the image carries it: the set **desktop** (`eidolon-turnip-kgsl sway swaybg
-foot ttf-dejavu seatd uwsm`, plus the PipeWire stack). After its install
+the image carries it: the set **base** (`sudo nano htop curl
+eidolon-turnip-kgsl`, ticked by default) includes the GPU driver, which the
+phone builds from `packages/eidolon-turnip-kgsl` through `eidolon-build` once
+for any desktop choice. The set **desktop** (`sway swaybg foot ttf-dejavu
+seatd uwsm`, plus the PipeWire stack); after its install
 `eidolon-desktop setup` enables seatd and the desktop for the user from the
 account screen (groups seat, video, input, audio) in place of the
 installer's screen. There is no custom desktop service or unit: setup leaves
@@ -262,7 +270,12 @@ PipeWire's own service and socket units. At boot systemd-logind starts
 `user@UID.service`; uwsm runs the compositor's standard `wayland-sessions`
 desktop entry from that session, and PipeWire brings up audio. uwsm's
 environment preloader reads `~/.config/uwsm/env` for the profile's DRM card
-and the no-VT libseat backend.
+and the no-VT libseat backend. A lingering user has no logind login session
+and this kernel has no VT, so uwsm's preloader cannot deduce the session from
+`tty0`; setup also enables systemd's own `systemd-tmpfiles-setup.service`
+for the user, whose `~/.config/user-tmpfiles.d` entry puts the
+`XDG_SEAT`/`XDG_SESSION_ID` files uwsm expects into `/run/user/UID/uwsm`
+when the user manager starts.
 
 `eidolon-desktop files` (run while the root is built) adds what any compositor
 needs from the system, as profile data: a libinput quirk that drops the
@@ -280,14 +293,7 @@ stayed root-only so the touchpanel was missing). `eidolon-desktop run`
 and `COMPOSITOR=` in `/etc/eidolon/desktop` remain the manual helper.
 The set **hyprland** is always offered (it names no `eidolon-*` package).
 After its packages (`hyprland`, the shell's repository packages, `base-devel`)
-are installed, `eidolon-desktop setup hyprland` builds `eidolon-turnip-kgsl` on the
-phone from the repository's GitHub sources for the root's branch
-(`EIDOLON_GPU_SRC` overrides the archive URL; Mesa's tarball still comes from
-`archive.mesa3d.org` with its pinned sha256); its pacman installs of the
-GPU build dependencies make up to `EIDOLON_PACMAN_TRIES` attempts, because
-pacman 7.1 does not fail a stalled `.sig` over to the next mirror
-(2026-12-20: one 10 s stall on dk's `python-yaml.sig` aborted the whole
-setup). Then it downloads hyprphone from
+are installed, `eidolon-desktop setup hyprland` downloads hyprphone from
 `https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
 --no-packages --no-autologin --scale 3` as the account user. The install
 script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the
@@ -376,8 +382,9 @@ SoCCP one at a time while the PC follows dmesg.
 - **Size of `fastboot boot`.** The test phone's bootloader takes up to
   805306368 bytes (768 MiB, `fastboot getvar max-download-size`,
   2026-12-18). The trimmed erofs root has not been measured yet (the
-  untrimmed root of 2026-12-16 was about 1.2 GiB); `EIDOLON_ROOT_IN_IMAGE=auto`
-  checks the fit on every run. If it does not fit, the first things to
+  untrimmed root of 2026-12-16 was about 1.2 GiB; the trimmed one of
+  2026-12-20 packs to a 455 MiB image, which fits but did not start);
+  `EIDOLON_ROOT_IN_IMAGE=auto` checks the fit on every run. If it does not fit, the first things to
   leave out are firmware the live system never loads (camera, video, NPU)
   and the modem partition's files, which the phone has on its own modem
   partition. squashfs is not an option: the stock kernel has no squashfs.

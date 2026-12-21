@@ -9,6 +9,9 @@
 #   eidolon-installer join SSID [SEC]  connect; the password comes on stdin (one
 #                                   line; nothing for an open network)
 #   eidolon-installer profiles         package sets: ID<TAB>DEFAULT<TAB>TITLE
+#                                   <TAB>SCREEN: "pkgs" (the screen of
+#                                   package sets, any number) or "desktop"
+#                                   (the next screen, at most one)
 #   eidolon-installer search WORDS     packages in the repositories for the
 #                                   picker of extra packages: a group of that
 #                                   name first, then NAME<TAB>REPO<TAB>VERSION
@@ -65,11 +68,14 @@ LIVE="${EIDOLON_LIVE_RUN:-/run/eidolon-live}"
 # profile: packages built on the phone that the image carries
 # (eidolon-phone-makepkg.sh), offered as the local repository [eidolon]
 LOCAL_PKGS="${EIDOLON_LOCAL_PKGS:-/usr/lib/eidolon/pkgs}"
+# profile: the sources of our packages the image carries (packages/ of the
+# repository); eidolon-build makes a package from them on the phone itself
+PKG_SRC="${EIDOLON_PKG_SRC:-/usr/share/eidolon/packages}"
 LOCAL_REPO="${EIDOLON_LOCAL_REPO:-/var/lib/eidolon/repo}"
 PACMAN_CONF="${EIDOLON_PACMAN_CONF:-/etc/pacman.conf}"
 # profile: sets that still set something up once their packages are in:
 # SET:TOOL, space separated; the installer runs "TOOL setup SET"
-SET_SETUP="${EIDOLON_SET_SETUP:-desktop:eidolon-desktop hyprland:eidolon-desktop}"
+SET_SETUP="${EIDOLON_SET_SETUP:-desktop:eidolon-desktop hyprland:eidolon-desktop screen:eidolon-desktop android:eidolon-android-fetch}"
 
 RUN=/run/eidolon
 ST="$RUN/install.state"
@@ -233,23 +239,43 @@ join() {
 }
 
 # A set that names one of our own packages (eidolon-*) is there only when the
-# image carries that package (built on the phone, see LOCAL_PKGS).
+# image carries that package (built on the phone, see LOCAL_PKGS) or its
+# sources, so the phone can build it during the install (eidolon-build).
 set_available() {
     local p
     for p in $1; do
-        case "$p" in eidolon-*) ls "$LOCAL_PKGS/$p"-[0-9]*.pkg.tar.* >/dev/null 2>&1 || return 1 ;; esac
+        case "$p" in eidolon-*)
+            [ -f "$PKG_SRC/$p/PKGBUILD" ] && continue
+            ls "$LOCAL_PKGS/$p"-[0-9]*.pkg.tar.* >/dev/null 2>&1 || return 1 ;;
+        esac
     done
+}
+
+# Of the packages given, ours (eidolon-*) that the phone still has to build:
+# their sources are here and no package of that version is built yet
+# (eidolon-build list).
+to_build() {
+    local p built
+    built="$(EIDOLON_PKG_SRC="$PKG_SRC" EIDOLON_LOCAL_PKGS="$LOCAL_PKGS" eidolon-build list 2>/dev/null || true)"
+    for p in "$@"; do
+        case "$p" in eidolon-*) ;; *) continue ;; esac
+        printf '%s\n' "$built" | awk -F '\t' -v n="$p" '$1 == n && $3 == 0 { f = 1 } END { exit !f }' &&
+            printf '%s\n' "$p"
+    done
+    return 0
 }
 
 profiles() {
     [ -r "$PROFILES" ] || die "no package sets ($PROFILES)"
-    local id def title pk en
-    # The fifth column is the English title (optional).
-    while IFS=$'\t' read -r id def title pk en; do
+    local id def title pk en grp
+    # The fifth column is the English title, the sixth the screen (both
+    # optional; no screen: pkgs).
+    while IFS=$'\t' read -r id def title pk en grp; do
         case "$id" in ''|'#'*) continue ;; esac
         [ -n "$pk" ] && set_available "$pk" || continue
         [ "${EIDOLON_LANG:-ru}" = en ] && [ -n "$en" ] && title="$en"
-        printf '%s\t%s\t%s\n' "$id" "$def" "$title"
+        [ "$grp" = desktop ] || grp=pkgs
+        printf '%s\t%s\t%s\t%s\n' "$id" "$def" "$title" "$grp"
     done < "$PROFILES"
 }
 
@@ -295,9 +321,14 @@ logv() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 
 # The packages of the chosen sets, or an error for a set that does not exist.
 packages_for() {
-    local id p pkgs=""
+    local id p pkgs="" de=""
     for id in "$@"; do
         case "$id" in *[!a-z0-9-]*|"") die "bad set name: $id" ;; esac
+        # One desktop at a time (the second screen offers them as a choice).
+        if [ "$(awk -F '\t' -v id="$id" '!/^#/ && $1 == id { print $6 }' "$PROFILES")" = desktop ]; then
+            [ -z "$de" ] || die "one desktop at a time: $de or $id"
+            de="$id"
+        fi
         p="$(packages_of "$id")"
         [ -n "$p" ] || die "no package set $id"
         set_available "$p" || die "package set $id needs a package this image does not carry"
@@ -382,7 +413,8 @@ search() {
 }
 
 install_bg() {
-    local pkgs total base dl now n done_n line ids=() own=() p missing=""
+    local pkgs total base dl now n done_n line ids=() own=() p missing="" build="" built_files=""
+    local p_dl=80 p_inst=99 i nb
     local t_start t_stage now_t rate log_t log_dl dl_now elapsed avg
     IN_BG=1
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do ids+=("$1"); shift; done
@@ -430,6 +462,18 @@ install_bg() {
     fi
     # Your own account (eidolon-installer user) uses sudo.
     [ -s /etc/eidolon/user ] && pkgs="${pkgs:+$pkgs }sudo"
+    # Our packages that are not built yet wait for the system to be up to
+    # date, then the phone downloads the CI build of each or builds it
+    # (eidolon-build; it adds base-devel only when it has to build).
+    # shellcheck disable=SC2086
+    build="$(to_build $pkgs | tr '\n' ' ')"; build="${build% }"
+    if [ -n "$build" ]; then
+        logv "to build on the phone: $build"
+        line=""
+        for p in $pkgs; do case " $build " in *" $p "*) ;; *) line="$line $p" ;; esac; done
+        pkgs="${line# }"
+        p_dl=60; p_inst=75
+    fi
     put running 3 "$(L 'Считаю, что скачать' 'Working out what to download')"
     t_stage="$(date +%s)"
     extra="$(grep -v '^#' /usr/lib/eidolon/firstboot.pkgs 2>/dev/null | tr -s ' \n' ' ')"
@@ -457,9 +501,9 @@ install_bg() {
         done_n="$(grep -cE '^(\( *[0-9]+/[0-9]+\) )?(installing|upgrading|reinstalling|downgrading) ' "$LOG" || true)"
         if [ "${done_n:-0}" -gt 0 ]; then
             [ "$done_n" -le "$n" ] || n=$done_n
-            put running $((80 + done_n * 19 / n)) "$(L "Устанавливаю $done_n из $n" "Installing $done_n of $n")"
+            put running $((p_dl + done_n * (p_inst - p_dl) / n)) "$(L "Устанавливаю $done_n из $n" "Installing $done_n of $n")"
         else
-            put running $((5 + dl * 75 / total)) "$(L "Скачано $((dl / 1048576)) из $((total / 1048576)) МиБ" "Downloaded $((dl / 1048576)) of $((total / 1048576)) MiB")"
+            put running $((5 + dl * (p_dl - 5) / total)) "$(L "Скачано $((dl / 1048576)) из $((total / 1048576)) МиБ" "Downloaded $((dl / 1048576)) of $((total / 1048576)) MiB")"
         fi
         now_t="$(date +%s)"
         if [ $((now_t - log_t)) -ge 10 ]; then
@@ -473,6 +517,33 @@ install_bg() {
     done
     logv "stage pacman: $(( $(date +%s) - t_stage ))s"
     if wait "$fb"; then
+        if [ -n "$build" ]; then
+            # Each of our packages is built here (eidolon-build: makepkg as a
+            # build user), then installed with what it needs.
+            set -- $build; nb=$#; i=0
+            for p in $build; do
+                t_stage="$(date +%s)"
+                put running $((p_inst + i * 20 / nb)) "$(L "Скачиваю или собираю на телефоне: $p ($((i + 1)) из $nb)" "Downloading or building on the phone: $p ($((i + 1)) of $nb)")"
+                if ! line="$(EIDOLON_PKG_SRC="$PKG_SRC" EIDOLON_LOCAL_PKGS="$LOCAL_PKGS" eidolon-build "$p" 2>>"$LOG")"; then
+                    logv "error: build of $p failed"
+                    put error 0 "$(L "Сборка $p не удалась, смотрите eidolon-installer log" "Building $p failed; see eidolon-installer log")"
+                    return 1
+                fi
+                built_files="$built_files $line"
+                logv "stage build $p: $(( $(date +%s) - t_stage ))s"
+                i=$((i + 1))
+            done
+            t_stage="$(date +%s)"
+            put running 96 "$(L 'Ставлю собранные пакеты' 'Installing the packages built here')"
+            # shellcheck disable=SC2086
+            if ! pacman -U --needed --noconfirm $built_files >> "$LOG" 2>&1; then
+                logv "error: installing the built packages failed"
+                put error 0 "$(L 'Собранные пакеты не встали, смотрите eidolon-installer log' 'The packages built here did not install; see eidolon-installer log')"
+                return 1
+            fi
+            local_repo >> "$LOG" 2>&1 || logv "local repository not updated: $(tail -n 1 "$LOG")"
+            logv "stage install-built: $(( $(date +%s) - t_stage ))s"
+        fi
         t_stage="$(date +%s)"
         put running 99 "$(L 'Настраиваю выбранные наборы' 'Setting up the chosen sets')"
         if ! set_setup "${ids[@]}"; then
@@ -482,6 +553,18 @@ install_bg() {
         fi
         logv "stage setup: $(( $(date +%s) - t_stage ))s"
         logv "install: done in $(( $(date +%s) - t_start ))s"
+        # No systemd to come (busybox stays PID 1): the chosen desktop takes
+        # the screen now. The screen ends, screen-run starts again and finds
+        # it (eidolon-desktop session).
+        if ! { [ -e "$LIVE/handover.ready" ] && [ "${EIDOLON_NO_HANDOVER:-0}" != 1 ]; } &&
+            grep -q '^AUTOSTART=1' /etc/eidolon/desktop 2>/dev/null; then
+            put done 100 "$(L 'Запускаю рабочий стол' 'Starting the desktop')"
+            logv "desktop: starting it in place of the installer's screen"
+            sleep 3
+            rm -f /run/eidolon-desktop.tries
+            pkill -x eidolon-ui 2>/dev/null || true
+            return 0
+        fi
         if [ -e "$LIVE/handover.ready" ] && [ "${EIDOLON_NO_HANDOVER:-0}" != 1 ]; then
             put done 100 "$(L 'Запускаю systemd, SSH вернётся через минуту' 'Starting systemd, SSH is back in a minute')"
             sleep 3

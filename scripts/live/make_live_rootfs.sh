@@ -122,9 +122,9 @@ MODULES_DIR="${MODULES_DIR:-$STOCK_DIR/modules}"
 MODULES_DIR="$(cd "$MODULES_DIR" && pwd)"
 ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 EIDOLON_SETUP="$ARCH_SCRIPTS/eidolon-setup.sh"
-for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-xfer.sh eidolon-pacman-init.sh \
+for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-pacman-init.sh \
          eidolon-firstboot.sh eidolon-logs.sh eidolon-klog.sh eidolon-doctor.sh eidolon-netd.sh eidolon-wifi.sh \
-         eidolon-diag.sh eidolon-app.sh; do
+         eidolon-diag.sh eidolon-app.sh eidolon-build.sh eidolon-android-fetch.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
 # Where this root came from, for /etc/eidolon-release (stage 2 adds the boot's
@@ -137,6 +137,9 @@ EIDOLON_ROOT_ARCH_TARBALL=$(lower "$ARCH_TARBALL_SHA256" | cut -c1-12)
 EIDOLON_ROOT_LINEAGE_KERNEL=$(cat "$STOCK_DIR/kernel-release" 2>/dev/null || echo unknown)
 EIDOLON_ROOT_TRIMMED=$EIDOLON_ROOT_TRIM"
 OLD_NAMES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/old-names-root.sh"
+# The sources of our packages, so the phone builds them itself (eidolon-build).
+PKG_SRC_DIR="$REPO_DIR/packages"
+export PKG_SRC_DIR
 export RELEASE_BUILD EIDOLON_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS OLD_NAMES_ROOT
 export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR EIDOLON_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS EIDOLON_UI_BIN EIDOLON_LOCAL_PKGS
 
@@ -273,6 +276,16 @@ if [ ! -e /run/eidolon-display.done ]; then
     [ -x /usr/local/bin/eidolon-display-on ] && /usr/local/bin/eidolon-display-on
     : > /run/eidolon-display.done
 fi
+# Settings for the screen (EIDOLON_UI_FLIP=0: no page flips), KEY=VALUE lines.
+if [ -r /etc/eidolon/ui.env ]; then set -a; . /etc/eidolon/ui.env; set +a; fi
+# The desktop picked in the installer, once it is installed (AUTOSTART=1 in
+# /etc/eidolon/desktop): it takes the screen as the account user. When it
+# ends, this script ends and is started again; after five failed starts in a
+# row (exit 3) the installer screen comes back.
+if [ -x /usr/local/bin/eidolon-desktop ] && grep -q "^AUTOSTART=1" /etc/eidolon/desktop 2>/dev/null; then
+    /usr/local/bin/eidolon-desktop session >> /var/log/eidolon/desktop.log 2>&1
+    [ \$? = 3 ] || exit 0
+fi
 # The UI: the copy in this root (built on the PC, or copied in over SSH)
 # before the one from the boot image. Five tries per binary (busybox init starts this again
 # each time it ends), so a new one put in place gets its own five:
@@ -304,22 +317,22 @@ MARK
     # (No single quotes in this block: it runs inside fakeroot bash -c.)
     grep -q "^DisableSandbox" "$root/etc/pacman.conf" 2>/dev/null ||
         sed -i "/^\\[options\\]/a DisableSandbox" "$root/etc/pacman.conf"
-    # eidolon-xfer drops a slow mirror and demotes it after repeated curl 28
-    # stalls so pacman moves to the next mirror at once.
-    grep -q "^XferCommand" "$root/etc/pacman.conf" 2>/dev/null ||
-        sed -i "/^\\[options\\]/a XferCommand = /usr/local/bin/eidolon-xfer %o %u" "$root/etc/pacman.conf"
-    # pacman 7.1 runs XferCommand as DownloadUser (alpm), which cannot write
-    # the root-owned sync and cache dirs; run curl as root.
+    # Built-in parallel downloads (ParallelDownloads in pacman.conf); no
+    # XferCommand, since a custom XferCommand disables parallelism. pacman 7.1
+    # runs a custom XferCommand as DownloadUser (alpm), which cannot write the
+    # root-owned sync and cache dirs; keep DownloadUser off.
+    sed -i "/^XferCommand/d" "$root/etc/pacman.conf"
+    grep -q "^ParallelDownloads" "$root/etc/pacman.conf" 2>/dev/null ||
+        sed -i "/^\\[options\\]/a ParallelDownloads = 5" "$root/etc/pacman.conf"
     sed -i "s/^DownloadUser/#&/" "$root/etc/pacman.conf"
     # eidolon-setup on the phone: keyring, cage + foot, the screen session.
     install -D -m 0755 "$EIDOLON_SETUP" "$root/usr/local/bin/eidolon-setup"
     # DSPs early at boot (stage 2 starts it), and the modem only by hand.
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-coproc.sh" "$root/usr/local/bin/eidolon-coproc"
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-modem-start.sh" "$root/usr/local/bin/eidolon-modem-start"
-    install -D -m 0755 "$ARCH_SCRIPTS/eidolon-xfer.sh" "$root/usr/local/bin/eidolon-xfer"
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-pacman-init.sh" "$root/usr/local/bin/eidolon-pacman-init"
     # First setup, logs and the health check, the same under both inits.
-    for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app; do
+    for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app eidolon-build eidolon-android-fetch; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
     mkdir -p "$root/var/log/eidolon" "$root/var/lib/eidolon" "$root/usr/lib/eidolon"
@@ -346,6 +359,13 @@ MARK
         cp -- "$EIDOLON_LOCAL_PKGS"/*.pkg.tar.* "$root/usr/lib/eidolon/pkgs/"
         echo "[+] local packages: $(ls "$root/usr/lib/eidolon/pkgs" | tr "\n" " ")"
     fi
+    # The sources of our own packages (eidolon-*): the installer has the phone
+    # build the ones a chosen set needs (eidolon-build). -h: a source that is
+    # a link into the repository goes as the file.
+    mkdir -p "$root/usr/share/eidolon/packages"
+    (cd "$PKG_SRC_DIR" && tar -chf - --exclude=src --exclude=pkg --exclude="*.pkg.tar.*" eidolon-*) |
+        tar -C "$root/usr/share/eidolon/packages" -xf -
+    echo "[+] package sources: $(ls "$root/usr/share/eidolon/packages" | tr "\n" " ")"
     # The screen itself, when it was built on the PC (see EIDOLON_UI_BIN).
     if [ -n "$EIDOLON_UI_BIN" ]; then
         install -D -m 0755 "$EIDOLON_UI_BIN" "$root/usr/lib/eidolon/eidolon-ui"
