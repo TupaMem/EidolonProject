@@ -88,11 +88,23 @@ part_dev() {  # GPT partition by its label, or nothing
     done
 }
 
+# The live kernel has no SysV semaphores, so dmsetup cannot wait for udev to
+# make /dev/mapper/eidolon-NAME; it appears about 100 ms later. Wait for it.
+waitdev() {
+    local i=0
+    while [ ! -e "$MAPPED" ]; do
+        i=$((i + 1))
+        [ "$i" -le 50 ] || die "no device node $MAPPED"
+        sleep 0.1
+    done
+}
+
 map_raw() {  # NAME DEVICE: the whole partition, read-only, as /dev/mapper/eidolon-NAME.
     sectors="$(cat "$SYSFS/class/block/${2##*/}/size" 2>/dev/null || true)"
     case "$sectors" in ''|*[!0-9]*|0) die "no size for $2" ;; esac
     printf '0 %s linear %s 0\n' "$sectors" "$2" | "$DMSETUP" create --readonly "eidolon-$1" || die "cannot map $1"
     MAPPED="$DEV/mapper/eidolon-$1"
+    waitdev
 }
 
 map() {  # NAME: sets MAPPED to /dev/mapper/eidolon-NAME, read-only.
@@ -102,6 +114,7 @@ map() {  # NAME: sets MAPPED to /dev/mapper/eidolon-NAME, read-only.
     [ -n "$table" ] || die "$name$SLOT has no extents"
     printf '%s\n' "$table" | "$DMSETUP" create --readonly "eidolon-$name" || die "cannot map $name$SLOT"
     MAPPED="$DEV/mapper/eidolon-$name"
+    waitdev
 }
 
 start() {

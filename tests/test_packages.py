@@ -114,11 +114,23 @@ class AndroidMountTests(unittest.TestCase):
             (d / "size").write_text("131072\n")
         self.log = t / "log"
         self.base = t / "run"
+        self.dev = t / "dev"
+        self.dev.mkdir()
         self.fake("eidolon-lp", 'echo "lp $*" >> {log}\n[ "$4" = "missing_b" ] && exit 2\n'
                   'echo "0 8 linear $2 2048"')
-        self.fake("dmsetup", 'echo "dmsetup $* <$(cat)>" >> {log}')
+        # udev makes /dev/mapper/eidolon-NAME after dmsetup returns.
+        self.fake("dmsetup", 'echo "dmsetup $* <$(cat)>" >> {log}\n'
+                  'if [ "$1" = create ]; then\n'
+                  '    mkdir -p "$FAKE_DEV/mapper"\n'
+                  '    p="$FAKE_DEV/mapper/$3"\n'
+                  '    if [ -n "$FAKE_DM_DELAY" ]; then\n'
+                  '        (sleep "$FAKE_DM_DELAY"; : > "$p") >/dev/null 2>&1 &\n'
+                  '    else : > "$p"; fi\n'
+                  'elif [ "$1" = remove ]; then rm -f "$FAKE_DEV/mapper/$2"; fi')
         # The fake mount makes the directories a GSI root has.
-        self.fake("mount", 'echo "mount $*" >> {log}\nfor a; do last="$a"; done\n'
+        self.fake("mount", 'echo "mount $*" >> {log}\n'
+                  'for a; do case "$a" in */mapper/eidolon-*) [ -e "$a" ] || exit 9 ;; esac; done\n'
+                  'for a; do last="$a"; done\n'
                   'case "$last" in */rootfs) mkdir -p "$last/vendor/dsp" "$last/odm" "$last/vendor_dlkm" '
                   '"$last/system_dlkm" "$last/system/apex" "$last/system/lib64" "$last/data"; '
                   'touch "$last/system/lib64/libhwc2_compat_layer.so" ;; '
@@ -129,12 +141,12 @@ class AndroidMountTests(unittest.TestCase):
         p.write_text("#!/bin/sh\n" + body.format(log=self.log) + "\n")
         p.chmod(0o755)
 
-    def run_mounts(self, *args):
+    def run_mounts(self, *args, **extra):
         env = dict(os.environ, EIDOLON_ANDROID_BASE=str(self.base), EIDOLON_ANDROID_DATA=str(self.t / "data"),
                    EIDOLON_LP=str(self.t / "eidolon-lp"), EIDOLON_DMSETUP=str(self.t / "dmsetup"),
                    EIDOLON_MOUNT=str(self.t / "mount"), EIDOLON_UMOUNT=str(self.t / "mount"),
-                   EIDOLON_SYSFS=str(self.t / "sys"), EIDOLON_PROC=str(self.t / "proc"), EIDOLON_DEV="/dev",
-                   EIDOLON_ANDROID_OVERLAY=str(self.t / "overlay"))
+                   EIDOLON_SYSFS=str(self.t / "sys"), EIDOLON_PROC=str(self.t / "proc"), EIDOLON_DEV=str(self.dev),
+                   FAKE_DEV=str(self.dev), EIDOLON_ANDROID_OVERLAY=str(self.t / "overlay"), **extra)
         r = subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
         return r, (self.log.read_text().splitlines() if self.log.exists() else [])
 
@@ -145,15 +157,21 @@ class AndroidMountTests(unittest.TestCase):
         self.assertEqual(len(maps), 7)
         for m in maps:
             self.assertIn("create --readonly eidolon-", m)
-        self.assertEqual(sum("linear /dev/sda7 2048" in m for m in maps), 6)
-        self.assertIn("dmsetup create --readonly eidolon-dsp <0 131072 linear /dev/sda9 0>", log)
+        self.assertEqual(sum(f"linear {self.dev}/sda7 2048" in m for m in maps), 6)
+        self.assertIn(f"dmsetup create --readonly eidolon-dsp <0 131072 linear {self.dev}/sda9 0>", log)
         self.assertIn(f"mount --bind -o ro {self.base / 'dsp'} {self.base / 'rootfs/vendor/dsp'}", log)
-        self.assertIn("lp table /dev/sda7 1 system_b", log)
+        self.assertIn(f"lp table {self.dev}/sda7 1 system_b", log)
         for l in log:
             if l.startswith("mount ") and f"--bind {self.t / 'data'}" not in l:
                 self.assertRegex(l, r" -o ro[ ,]")
         self.assertTrue(any("overlay" in l and "eidolon_extra/apex:" in l for l in log))
         self.assertIn(f"mount --bind {self.t / 'data'} {self.base / 'rootfs/data'}", log)
+
+    def test_mount_waits_for_delayed_mapper_nodes(self):
+        # No CONFIG_SYSVIPC: dmsetup returns before udev makes /dev/mapper/eidolon-*.
+        r, log = self.run_mounts("start", FAKE_DM_DELAY="0.2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sum("/mapper/eidolon-" in l for l in log if l.startswith("mount ")), 7)
 
     def test_overlay_replaces_gsi_file_read_only(self):
         lib = self.t / "overlay/system/lib64/libhwc2_compat_layer.so"
