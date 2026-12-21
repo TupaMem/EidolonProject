@@ -139,6 +139,13 @@ hyprphone_setup() {
     fi
     [ -d "$home/.config/quickshell/nandoroid" ] && [ -f "$home/.config/hypr/hyprland.lua" ] ||
         die "hyprphone files are missing in $home"
+    # quickshell's PipeWire client loads libpipewire-module-rt, which sets RLIMIT_RTTIME=0 on the shell;
+    # the kernel then SIGKILLs it when a panel opens. No PipeWire daemon runs on the phone: leave the module out.
+    [ -r /usr/share/pipewire/client.conf ] || die "pipewire is not installed: no /usr/share/pipewire/client.conf"
+    mkdir -p "$home/.config/pipewire"
+    sed '/{ name = libpipewire-module-rt/,/^    }$/d' /usr/share/pipewire/client.conf > "$home/.config/pipewire/client.conf" ||
+        die "cannot write $home/.config/pipewire/client.conf"
+    [ -z "$user" ] || [ "$user" = root ] || chown -R "$user" "$home/.config/pipewire"
     echo "hyprphone installed for ${user:-root}"
 }
 
