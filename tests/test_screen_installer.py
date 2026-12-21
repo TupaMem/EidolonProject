@@ -709,6 +709,16 @@ class DesktopSetTests(unittest.TestCase):
                 "trigger --action=add --subsystem-match=backlight",
             ])
 
+    def test_hyprphone_tree_belongs_to_the_desktop_user_before_its_installer(self) -> None:
+        # 2026-12-21: the archive is unpacked as root, and hyprphone's install.sh
+        # builds its Rust tools in it as the desktop user: cargo failed with
+        # Permission denied at .../touch/targetXXXX and the setup failed.
+        src = self.DESKTOP.read_text()
+        fn = src[src.index("hyprphone_setup() {"):src.index("\nsetup() {")]
+        self.assertIn('chown -R "$user" "$src"', fn)
+        self.assertLess(fn.index('chown -R "$user" "$src"'),
+                        fn.index('runuser -u "$user" -- env HOME="$home" USER="$user"'))
+
     def test_root_and_host_carry_it(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
         self.assertIn('bash "$ARCH_SCRIPTS/eidolon-desktop.sh" files "$root"', s)

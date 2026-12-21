@@ -129,6 +129,8 @@ hyprphone_setup() {
     if [ -n "$user" ] && [ "$user" != root ]; then
         id "$user" >/dev/null 2>&1 || die "no user $user"
         home="$(getent passwd "$user" | cut -d: -f6)"
+        # Unpacked as root; install.sh builds in the archive as the user and needs to write there.
+        chown -R "$user" "$src"
         runuser -u "$user" -- env HOME="$home" USER="$user" \
             bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE" ||
             die "hyprphone install failed for $user"
