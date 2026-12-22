@@ -47,11 +47,33 @@ that gets no answer names itself and the missing service:
 eidolon-android-mini: not ready: step services: no media.audio_policy in 60s
 ```
 
-`eidolon-android-mini start` and `graphics` return when the steps are done, so
+`eidolon-android-mini start`, `graphics` and `keys` return when the steps are done, so
 they can be used one after another in a script. The composer keeps the last
 frame and hands it to a window that opens later; the window shows a frame
 that came before the compositor had placed it. Both used to be lost until
 Android drew again.
+
+## Keys
+
+Android's framework does not start without keystore2, and keystore2 needs a
+KeyMint. The phone's own keeps its keys in the TEE and the RPMB, which the
+container must not write to. `eidolon-android-mini keys` starts AOSP's
+software one instead (`eidolon-keymint`) and keystore2 on it.
+
+- It is AOSP's reference service (`hardware/interfaces/security/keymint/aidl/
+  default`, the "nonsecure" one), built with cargo and the NDK by
+  `ci/android/build_keymint.sh`; the manifests in
+  `packages/eidolon-android/keymint` replace AOSP's build files. Two parts that
+  AOSP builds over BoringSSL only are ours: AES-CMAC (over OpenSSL) and ML-DSA
+  (refused); X25519 key agreement is refused too.
+- It is the only KeyMint in view. At start the vendor's HAL manifests are
+  copied without everything that keeps keys in the TEE (`TEE_HALS` in
+  `eidolon-android-mini`), and the copy is bound over the vendor's own inside
+  the container.
+- It protects nothing against someone who has the phone: keys are derived
+  from constants that are in AOSP's source, and attestations are signed with
+  AOSP's public test key, so apps that check attestation see that. Keys go
+  with `/data`, which is in RAM.
 
 ## Profiles
 

@@ -447,11 +447,19 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertRegex(pins["NDK"], r"^\d+\.\d+\.\d+$")
         self.assertRegex(pins["BUILD_TOOLS"], r"^\d+\.\d+\.\d+$")
         self.assertRegex(pins["AOSP_TAG"], r"^android-[\d.]+_r\d+$")
-        for c in ("INTERFACES_COMMIT", "NATIVE_COMMIT"):
+        self.assertRegex(pins["RUST"], r"^\d+\.\d+\.\d+$")
+        for c in ("INTERFACES_COMMIT", "NATIVE_COMMIT", "KEYMINT_COMMIT", "AIDL_COMMIT",
+                  "LINEAGE_INTERFACES_COMMIT", "LINEAGE_NATIVE_COMMIT"):
             self.assertRegex(pins[c], r"^[0-9a-f]{40}$")
         names = [l.split()[2] for l in lock.splitlines() if l.startswith("sha256 ")]
-        self.assertEqual(names, ["eidolon-aaudio-sink", "eidolon-audio-init", "eidolon-binder-stub", "eidolon-composer"])
-        build = (ROOT / "ci/android/build_tools.sh").read_text()
+        self.assertEqual(names, ["eidolon-aaudio-sink", "eidolon-audio-init", "eidolon-binder-stub", "eidolon-composer",
+                                 "eidolon-keymint"])
+        # The release carries every file that the phone looks for.
+        release = (ROOT / ".github/workflows/android-tools.yml").read_text()
+        for n in names:
+            self.assertIn(f" a/{n}", release)
+        build = (ROOT / "ci/android/build_tools.sh").read_text() + (ROOT / "ci/android/build_keymint.sh").read_text()
+        self.assertIn("cargo build --release --locked", build)
         for loose in ("LATEST", "ls-remote", "build-tools/*"):
             self.assertNotIn(loose, build)
 

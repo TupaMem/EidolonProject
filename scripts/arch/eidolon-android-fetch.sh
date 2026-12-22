@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # eidolon-android-fetch: the small Android's own binaries (eidolon-composer,
-# eidolon-binder-stub, eidolon-aaudio-sink, eidolon-audio-init) from this
+# eidolon-binder-stub, eidolon-aaudio-sink, eidolon-audio-init,
+# eidolon-keymint) from this
 # project's GitHub release "android-tools-VERSION", which android-tools.yml
 # publishes. They are built with the Android NDK and AOSP's AIDL tools, which
 # do not run on the phone, so the phone downloads them instead of building them.

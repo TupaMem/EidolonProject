@@ -37,10 +37,10 @@ if [ "$update" = 1 ]; then
     fetch eidolon-packages.yml eidolon-packages "$tmp/pkgs"
     # The binaries must be the ones this branch's lock file names.
     sed -n 's/^sha256 \([0-9a-f]*\) /\1  /p' "$HERE/packages/eidolon-android/android-tools.lock" > "$tmp/tools/lock"
-    (cd "$tmp/tools" && sha256sum --quiet -c lock) || die "the CI binaries are not the ones in android-tools.lock (git pull?)"
+    (cd "$tmp/tools" && sha256sum --quiet -c lock) || die "the CI binaries are not the ones in android-tools.lock: git pull, or CI still builds this commit (a few minutes)"
     mkdir "$tmp/send"
-    cp "$tmp"/tools/eidolon-aaudio-sink "$tmp"/tools/eidolon-audio-init "$tmp"/tools/eidolon-binder-stub \
-        "$tmp"/tools/eidolon-composer "$tmp/send/"
+    for f in $(awk '{ print $2 }' "$tmp/tools/lock"); do cp "$tmp/tools/$f" "$tmp/send/"; done
+    cp "$tmp/tools/lock" "$tmp/send/tools.lock"
     for p in eidolon-lp eidolon-android eidolon-android-window; do
         v="$(sed -n 's/^pkgver=//p' "$HERE/packages/$p/PKGBUILD")-$(sed -n 's/^pkgrel=//p' "$HERE/packages/$p/PKGBUILD")"
         cp "$tmp/pkgs/$p-$v"-*.pkg.tar.* "$tmp/send/" || die "the CI run has no $p $v"
@@ -55,7 +55,7 @@ if [ "$update" = 1 ]; then
         fi
         pacman -U --noconfirm --overwrite "/usr/lib/eidolon/*,/usr/bin/eidolon-*" ./*.pkg.tar.* >/dev/null
         install -d /usr/lib/eidolon/android
-        for f in eidolon-aaudio-sink eidolon-audio-init eidolon-binder-stub eidolon-composer; do
+        for f in $(cut -d" " -f3 tools.lock); do
             install -m 0755 "$f" "/usr/lib/eidolon/android/$f"
         done' || die "could not install on the phone"
 fi
@@ -101,6 +101,12 @@ if [ -n "$sock" ]; then
 else
     echo "no Wayland session on the phone"
 fi
+
+sec keys
+# Android's key storage on the software KeyMint: what the framework needs before it can start.
+t0=$(date +%s%N); timeout 200 "$M" keys; echo "rc=$? in $(( ($(date +%s%N) - t0) / 1000000 )) ms"
+sleep 3
+a /system/bin/logcat -b all -d -v threadtime 2>&1 | grep -iE 'keystore|keymint|sharedsecret|vintf' | grep -v auditd | tail -n 80
 
 sec SurfaceFlinger
 a /system/bin/dumpsys SurfaceFlinger --displays 2>&1 | head -n 40

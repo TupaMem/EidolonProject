@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -721,7 +722,9 @@ class AndroidMiniTests(unittest.TestCase):
                      "60 --run audio_volume", "60 boot\n", "on property:eidolon.graphics=1",
                      "setprop vendor.gralloc.disable_ubwc 1", "start vendor.qti.hardware.display.allocator",
                      "--stride 1080x2400@420", "start eidolon_composer", "60 composer ", "start surfaceflinger",
-                     "60 graphics SurfaceFlinger"]
+                     "60 graphics SurfaceFlinger", "on property:eidolon.keys=1", "start eidolon_keymint",
+                     "60 keymint android.hardware.security.keymint.IKeyMintDevice/default", "start keystore2",
+                     "60 keys android.system.keystore2.IKeystoreService/default"]
             at = [steps.index(o) for o in order]
             self.assertEqual(at, sorted(at), steps)
             rc = (t / "android/mini/init.rc").read_text()
@@ -734,6 +737,52 @@ class AndroidMiniTests(unittest.TestCase):
             before = {p.name: p.read_bytes() for p in (t / "android/mini/rc").iterdir()}
             self.assertEqual(self.lib("profile; rc_files\n", env).returncode, 0)
             self.assertEqual({p.name: p.read_bytes() for p in (t / "android/mini/rc").iterdir()}, before)
+
+    def test_no_way_to_the_tee_in_the_hal_manifests(self):
+        def hals(f):
+            return [h.find("name").text for h in ElementTree.parse(f).getroot().iter("hal")]
+
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            v = t / "android/rootfs/vendor/etc/vintf"
+            (v / "manifest").mkdir(parents=True)
+            (t / "android/rootfs/odm/etc/vintf").mkdir(parents=True)
+            hal = "    <hal format=\"aidl\">\n        <name>%s</name>\n        <fqname>IX/default</fqname>\n    </hal>\n"
+            tee = ["android.hardware.security.keymint", "android.hardware.security.sharedsecret",
+                   "android.hardware.keymaster", "android.hardware.gatekeeper", "android.hardware.weaver"]
+            kept = ["android.hardware.audio.core", "vendor.qti.hardware.agm", "android.hardware.securityx"]
+            head = "<!--\n  a comment\n-->\n<manifest version=\"1.0\" type=\"device\">\n"
+            (v / "manifest.xml").write_text(head + "".join(hal % n for n in (tee[0], kept[0], tee[2], tee[3], kept[1]))
+                                            + "</manifest>\n")
+            (v / "manifest/tee.xml").write_text(head + hal % tee[1] + "</manifest>\n")
+            one = "<manifest version=\"1.0\" type=\"device\">" + "".join(
+                f"<hal format=\"aidl\"><name>{n}</name></hal>" for n in (tee[4], kept[2])) + "</manifest>"
+            (t / "android/rootfs/odm/etc/vintf/manifest.xml").write_text(one)
+            r = self.lib("vintf\n", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = t / "android/mini/vintf"
+            self.assertEqual(hals(out / "vendor/manifest.xml"), kept[:2])
+            self.assertEqual(hals(out / "vendor/manifest/tee.xml"), [])
+            self.assertEqual(hals(out / "odm/manifest.xml"), kept[2:])
+            # Our KeyMint is the only one.
+            self.assertEqual(set(hals(out / "vendor/manifest/eidolon-keymint.xml")),
+                             {"android.hardware.security.keymint", "android.hardware.security.secureclock",
+                              "android.hardware.security.sharedsecret"})
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        self.assertIn('mount --bind "$W/vintf/$p" "$N/$p/etc/vintf"', s)
+
+    def test_an_apex_goes_by_its_modules_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            for folder, name in (("com.android.vndk.current", b"com.android.vndk.v33"), ("com.android.art", b"bad name")):
+                d = t / "android/rootfs/system/apex" / folder
+                d.mkdir(parents=True)
+                (d / "apex_manifest.pb").write_bytes(b"\n" + bytes([len(name)]) + name + b"\x10\x01")
+            r = self.lib("apexes\n", env)
+            self.assertEqual([l.split("\t")[0] for l in r.stdout.splitlines()],
+                             ["com.android.art", "com.android.vndk.v33"], r.stderr)
 
     def test_the_machines_own_settings_win(self):
         with tempfile.TemporaryDirectory() as temp:

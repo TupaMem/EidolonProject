@@ -15,6 +15,8 @@
 #   eidolon-android-mini graphics  start SurfaceFlinger on eidolon-composer, whose
 #                             displays eidolon-android-window shows as windows;
 #                             returns once SurfaceFlinger is registered
+#   eidolon-android-mini keys  start the software KeyMint and Android's keystore2
+#                             on it: what the framework keeps its keys in
 #   eidolon-android-mini exec CMD...  run a command inside the container
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
@@ -116,18 +118,28 @@ await() {  # NAME: until eidolon.NAME.ready is 1; what failed or hangs, if not
     return 1
 }
 
-apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE
+apex_name() {  # MANIFEST FALLBACK: the module's name, apex_manifest.pb's first field
+    # A file or folder can be called otherwise (com.android.vndk.current is
+    # the module com.android.vndk.v33), and linkerconfig goes by the module.
+    [ "$(od -An -tu1 -N1 "$1" 2>/dev/null | tr -d ' ')" = 10 ] || { echo "$2"; return; }
+    _l="$(od -An -tu1 -j1 -N1 "$1" | tr -d ' ')"
+    _n="$(head -c $((_l + 2)) "$1" | tail -c "$_l")"
+    case "$_n" in ""|*[!A-Za-z0-9._-]*) echo "$2" ;; *) echo "$_n" ;; esac
+}
+
+apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH<TAB>PARTITION
     mkdir -p "$W/apex"
     for f in "$R"/system/apex/*/apex_manifest.pb; do
         [ -f "$f" ] || continue
-        f="${f%/*}"
-        printf '%s\t%s\t%s\t%s\n' "${f##*/}" - "${f#"$R"}" SYSTEM
+        d="${f%/*}"
+        printf '%s\t%s\t%s\t%s\n' "$(apex_name "$f" "${d##*/}")" - "${d#"$R"}" SYSTEM
     done
     for f in "$R"/system/apex/*.apex "$R"/system/apex/*.capex "$R"/vendor/apex/*.apex "$R"/vendor/apex/*.capex; do
         [ -f "$f" ] || continue
         n="${f##*/}"; n="${n%.*}"
         img="$W/apex/$n.img"
         if [ ! -s "$img" ]; then
+            bsdtar -xOf "$f" apex_manifest.pb > "$W/apex/$n.pb" 2>/dev/null || true
             case "$f" in
                 *.capex) bsdtar -xOf "$f" original_apex | bsdtar -xOf - apex_payload.img > "$img.part" ;;
                 *) bsdtar -xOf "$f" apex_payload.img > "$img.part" ;;
@@ -135,7 +147,7 @@ apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE
             mv "$img.part" "$img"
         fi
         case "$f" in "$R"/vendor/*) p=VENDOR ;; *) p=SYSTEM ;; esac
-        printf '%s\t%s\t%s\t%s\n' "$n" "$img" "${f#"$R"}" "$p"
+        printf '%s\t%s\t%s\t%s\n' "$(apex_name "$W/apex/$n.pb" "$n")" "$img" "${f#"$R"}" "$p"
     done
 }
 
@@ -191,6 +203,59 @@ take_rc() {  # FILE of the Android root: a copy in $W/rc, and its import line
     echo "import /mnt/eidolon/rc/$n"
 }
 
+# HALs that keep keys in the phone's TEE or its RPMB, as a regular expression.
+# None of them runs in the container; keystore2 waits for each that a
+# manifest declares, and with a new Android beside the phone's own they are
+# no place to write to.
+TEE_HALS='android[.]hardware[.](security[.].*|keymaster|gatekeeper|weaver|authsecret|oemlock)'
+
+vintf() {  # the vendor's HAL manifests without TEE_HALS, and with our KeyMint
+    rm -rf "$W/vintf"
+    for part in vendor odm; do
+        [ -d "$R/$part/etc/vintf" ] || continue
+        mkdir -p "$W/vintf/$part"
+        cp -R "$R/$part/etc/vintf/." "$W/vintf/$part/"
+        find "$W/vintf/$part" -name '*.xml' -type f | sort | while read -r f; do
+            # Each <hal> ... </hal> is kept or dropped as a whole, by its first <name>.
+            sed -e 's/<hal[ >]/\n&/g' -e 's|</hal>|&\n|g' "$f" | awk -v hide="^($TEE_HALS)\$" '
+                /^<hal[ >]/ { hal = ""; inside = 1 }
+                !inside { print; next }
+                { hal = hal $0 "\n" }
+                /<\/hal>$/ {
+                    match(hal, /<name>[^<]*/); name = substr(hal, RSTART + 6, RLENGTH - 6)
+                    gsub(/[ \t\n]/, "", name)
+                    if (name !~ hide) printf "%s", hal
+                    inside = 0
+                }' > "$f.part"
+            mv "$f.part" "$f"
+        done
+    done
+    # libvintf takes every file of the vendor's manifest folder.
+    mkdir -p "$W/vintf/vendor/manifest"
+    cat > "$W/vintf/vendor/manifest/eidolon-keymint.xml" <<'EOF'
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.security.keymint</name>
+        <version>5</version>
+        <fqname>IKeyMintDevice/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.security.keymint</name>
+        <version>3</version>
+        <fqname>IRemotelyProvisionedComponent/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.security.secureclock</name>
+        <fqname>ISecureClock/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.security.sharedsecret</name>
+        <fqname>ISharedSecret/default</fqname>
+    </hal>
+</manifest>
+EOF
+}
+
 step() {  # NAME SERVICE...: rc lines that hold init until these binder services are there
     echo "    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $TIMEOUT $*"
 }
@@ -244,6 +309,18 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
         step composer android.hardware.graphics.composer3.IComposer/default
         echo "    start surfaceflinger"
         step graphics SurfaceFlinger
+        # eidolon.keys=1 (eidolon-android-mini keys): keys in software only,
+        # and gone with the container's /data.
+        echo "on property:eidolon.keys=1"
+        echo "    start eidolon_keymint"
+        step keymint android.hardware.security.keymint.IKeyMintDevice/default \
+            android.hardware.security.keymint.IRemotelyProvisionedComponent/default \
+            android.hardware.security.sharedsecret.ISharedSecret/default \
+            android.hardware.security.secureclock.ISecureClock/default
+        echo "    mkdir /data/misc/keystore 0700 keystore keystore"
+        echo "    start keystore2"
+        # The last one that keystore2 registers.
+        step keys android.system.keystore2.IKeystoreService/default android.security.legacykeystore
     } > "$W/rc/eidolon-steps.rc"
 }
 
@@ -284,6 +361,7 @@ start() {
     apexes > "$W/apex.list"
     apex_rc
     rc_files
+    vintf
     # The service's own copy of the bootconfig, with our init.rc.
     # A kernel without /proc/bootconfig gets the same on its command line.
     if [ -e /proc/bootconfig ]; then
@@ -353,6 +431,10 @@ mount -t tmpfs -o mode=0771 data "$N/data"
 mkdir -p "$N/data/local/tmp"
 for b in "$LIVE"/usr/lib/eidolon/android/eidolon-*; do
     [ -x "$b" ] && [ -f "$b" ] && cp "$b" "$N/data/local/tmp/"
+done
+# The HAL manifests without the phone's TEE (vintf() above).
+for p in vendor odm; do
+    if [ -d "$W/vintf/$p" ] && [ -d "$N/$p/etc/vintf" ]; then mount --bind "$W/vintf/$p" "$N/$p/etc/vintf"; fi
 done
 mount -t tmpfs -o mode=0755 mnt "$N/mnt"
 mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
@@ -435,11 +517,20 @@ graphics() {  # SurfaceFlinger with eidolon-composer, frames to eidolon-android-
     say "graphics ready: run eidolon-android-window in the Wayland session"
 }
 
+keys() {  # keystore2 with eidolon-keymint
+    running || die "not running (eidolon-android-mini start first)"
+    [ "$(prop eidolon.boot.ready)" = 1 ] || die "the container is not ready yet (eidolon-android-mini status)"
+    inside /system/bin/setprop eidolon.keys 1
+    why="$(await keys)" || die "keys not ready: $why"
+    say "keys ready: keystore2 on eidolon-keymint (software, in RAM)"
+}
+
 case "${1:-}" in
     start) start ;;
+    keys) keys ;;
     graphics) graphics ;;
     stop) stop ;;
     status) status ;;
     exec) shift; running || die "not running"; inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|status|graphics|exec CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|status|graphics|keys|exec CMD..." ;;
 esac

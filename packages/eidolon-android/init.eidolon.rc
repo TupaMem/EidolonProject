@@ -13,6 +13,7 @@ import /system/etc/init/android.system.suspend-service.rc
 import /system/etc/init/android.system.suspend@1.0-service.rc
 import /system/etc/init/audioserver.rc
 import /system/etc/init/surfaceflinger.rc
+import /system/etc/init/keystore2.rc
 # The vendor's own services come from the profile (RC=, docs/ANDROID_APPS.md).
 # What starts, in which order, and what each step waits for: written at
 # start from the profile.
@@ -48,6 +49,10 @@ on early-init
     mount none none /sys/fs/selinux/checkreqprot remount bind ro
     setrlimit nice 40 40
     setrlimit nofile 32768 524288
+    # init gives each APEX a folder here (apex.rc's last line); Android 13's
+    # ends without a linker config if it cannot.
+    mkdir /data/misc 01771 system misc encryption=None
+    mkdir /data/misc/apexdata 0711 root root encryption=None
     mkdir /linkerconfig/bootstrap 0755
     mkdir /linkerconfig/default 0755
     mount tmpfs tmpfs /tmp
@@ -61,7 +66,6 @@ on early-init
     symlink /odm/lib/rfsa/adsp /data/vendor/audio_dsp/adsp
 
 on init
-    mkdir /data/misc 01771 system misc encryption=None
     mkdir /data/misc/audioserver 0700 audioserver audioserver
     mkdir /data/misc/media 0700 media media
     mkdir /data/vendor/audio 0770 audio audio
@@ -92,5 +96,12 @@ service eidolon_composer /data/local/tmp/eidolon-composer
     user system
     group graphics drmrpc
     capabilities SYS_NICE
+    seclabel u:r:su:s0
+    disabled
+
+# AOSP's software KeyMint (packages/eidolon-android/keymint), so that
+# keystore2 has one without the phone's TEE.
+service eidolon_keymint /data/local/tmp/eidolon-keymint
+    user nobody
     seclabel u:r:su:s0
     disabled

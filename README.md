@@ -87,7 +87,7 @@ mirrors itself. Our own packages (the GPU driver `eidolon-turnip-kgsl`,
 needs one, the phone builds it itself after its `pacman -Syu`
 (`eidolon-build`, also by hand over SSH). The Android set also downloads the
 small Android's binaries (`eidolon-composer`, `eidolon-binder-stub`,
-`eidolon-aaudio-sink`, `eidolon-audio-init`) from this repository's release
+`eidolon-aaudio-sink`, `eidolon-audio-init`, `eidolon-keymint`) from this repository's release
 `android-tools-VERSION`, which `android-tools.yml` publishes
 (`eidolon-android-fetch`; version and checksums are in
 [`android-tools.lock`](packages/eidolon-android/android-tools.lock)). What the phone
