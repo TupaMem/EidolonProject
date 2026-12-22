@@ -200,7 +200,7 @@ if [ -n "$sock" ]; then
     step boot animation
     # Without the framework nothing else draws: Android's boot animation is the test picture.
     a /system/bin/setprop service.bootanim.exit 0
-    timeout 24 "$M" exec /system/bin/bootanimation > /tmp/eidolon-bootanim.log 2>&1
+    timeout 24 "$M" exec /system/bin/env ANDROID_ROOT=/system ANDROID_DATA=/data /system/bin/bootanimation > /tmp/eidolon-bootanim.log 2>&1
     wait "$w"
     cat /tmp/eidolon-android-window.log; head -n 20 /tmp/eidolon-bootanim.log
     vitals
