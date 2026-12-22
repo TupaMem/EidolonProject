@@ -641,8 +641,8 @@ class AndroidMiniTests(unittest.TestCase):
         # at PID 1's root, then move $N onto /: chroot alone leaves the
         # namespace root at the old root (no /bootstrap-apex).
         self.assertIn('chroot /proc/1/root /usr/bin/unshare -m $ns', s)
-        self.assertIn('chroot /proc/1/root /bin/busybox unshare -m -p -f', s)
-        self.assertRegex(s, r'cd "\$N"\nmount --move \. /\n')
+        self.assertIn('/bin/busybox unshare -m $ns --propagation private', s)
+        self.assertRegex(s, r'cd "\$N"\nstat .*\nmount --move \. /\n')
         self.assertIn('exec chroot . /system/bin/init second_stage', s)
         self.assertNotRegex(s, r"mkfs|\bdd\b|-o rw")
 
