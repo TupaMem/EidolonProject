@@ -62,6 +62,12 @@ container's. With or without the namespace init has no `CAP_SYS_BOOT` and its
 `/proc/sysrq-trigger` is `/dev/null`, so a "reboot" inside Android ends the
 container and nothing else.
 
+That kernel has no xattrs on tmpfs either (`CONFIG_TMPFS_XATTR`). init puts an
+SELinux label on every property file and ends with "Failed to initialize
+property area" when it cannot, so `/dev/__properties__` is an ext4 image in RAM
+(`props.img`, 1.4 MiB used of 128) on both kernels. Waydroid's images do not
+show the failure: their libc ignores it.
+
 ## Keys
 
 Android's framework does not start without keystore2, and keystore2 needs a

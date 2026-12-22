@@ -5,13 +5,13 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=6
+pkgrel=7
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(any)
 url="https://github.com/TupaMem/EidolonProject"
 # The project has no licence file yet; the owner picks one.
 license=(unknown)
-depends=(lxc device-mapper util-linux libarchive eidolon-lp)
+depends=(lxc device-mapper util-linux e2fsprogs libarchive eidolon-lp)
 # The live boot loads the vendor modules itself; an installed system uses this.
 optdepends=('eidolon-modules: load the vendor modules at boot (installed system)')
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
@@ -19,7 +19,7 @@ source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidol
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('f03f1a22facf6eba5973a84f67d8a58c8dbadaf081ce44226755ceff616fce1c'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
-            '1f54dc5a5959ba5b7852b1a4ad40d04eec04c05ff695bcf0eb28c3e1739d25d1'
+            '442613a69a23cca8f84c4573761b6d4a629b65e8efc6bbbd774901c33b079038'
             '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
             '0979a3f253833bf2dc38b377083e8bd1da1fbba471e1eb76690673abb2dcfaf9'
             '93f5dbe7e91f802c63b8b14f3972f317c465949187f997957121070dcf29a761'

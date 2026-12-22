@@ -619,6 +619,10 @@ class AndroidMiniTests(unittest.TestCase):
         # Android 15+ init binds /bootstrap-apex over /apex; the read-only
         # Lineage root has no such dir, so / is our tmpfs.
         self.assertIn('losetup -f --show -r', s)
+        # init labels its property files and ends if it cannot; the stock
+        # kernel's tmpfs has no xattrs, so they are on an ext4 image in RAM.
+        self.assertIn('mount -t ext4 -o nosuid,nodev,noatime "$LIVE$PROPS_DEV" "$N/dev/__properties__"', s)
+        self.assertEqual(s.count('"$BOOTCONFIG" "$PIDNS" "$PROPS_DEV"'), 2)
         # Services need a seclabel: with no selinuxfs init cannot compute one.
         self.assertIn('sed -e "/^service /a seclabel $LABEL"', s)
         self.assertIn("critical/d", s)

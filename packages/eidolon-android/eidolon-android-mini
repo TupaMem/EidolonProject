@@ -204,6 +204,19 @@ apex_rc() {  # loop devices for the APEXes, and the rc that mounts them
     } > "$W/apex-info-list.xml"
 }
 
+props_image() {  # a loop device with an empty ext4 in RAM, for Android's property files
+    # init puts an SELinux label on each of them and ends if it cannot.
+    # Android's common kernels are built without xattrs on tmpfs; there
+    # SELinux keeps the labels, but only once a policy is loaded. ext4
+    # stores them by itself.
+    img="$W/props.img"
+    rm -f "$img"; truncate -s 128M "$img"
+    mke2fs -q -F -t ext4 -b 4096 -N 8192 -m 0 -O ^has_journal -E lazy_itable_init=0,nodiscard "$img" >&2 || die "no ext4 image for the properties"
+    d="$(losetup -f --show "$img")" || die "no loop device for the properties"
+    echo "$d" >> "$W/loops"
+    echo "$d"
+}
+
 take_rc() {  # FILE of the Android root: a copy in $W/rc, and its import line
     f="$1"; n="${f##*/}"
     [ -f "$R$f" ] || { echo "eidolon-android-mini: this image has no $f" >&2; return 0; }
@@ -374,6 +387,7 @@ start() {
     say "extracting APEX payloads to RAM (once per boot)"
     apexes > "$W/apex.list"
     apex_rc
+    PROPS_DEV="$(props_image)"
     rc_files
     vintf
     # The service's own copy of the bootconfig, with our init.rc.
@@ -410,7 +424,7 @@ start() {
     cat > "$W/ns.sh" <<'EOF'
 set -eu
 PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
-R="$4$1"; W="$4$2"; LIVE="$4"; BOOTCONFIG="$5"; TOOLS="$4$3"; PIDNS="$6"; N="$W/root"
+R="$4$1"; W="$4$2"; LIVE="$4"; BOOTCONFIG="$5"; TOOLS="$4$3"; PIDNS="$6"; PROPS_DEV="$7"; N="$W/root"
 mkdir -p "$N"
 mount -t tmpfs -o mode=0755 root "$N"
 OWN="dev proc sys apex bootstrap-apex linkerconfig data mnt tmp"
@@ -425,7 +439,7 @@ done
 for d in $OWN; do mkdir -p "$N/$d"; done
 mount --rbind "$LIVE/dev" "$N/dev"
 mount -t tmpfs -o mode=0755 socket "$N/dev/socket"
-mount -t tmpfs -o mode=0755 props "$N/dev/__properties__"
+mount -t ext4 -o nosuid,nodev,noatime "$LIVE$PROPS_DEV" "$N/dev/__properties__"
 # As in Android init.rc: binderfs makes its devices 0600 root.
 mount -t binder binder "$N/dev/binderfs"
 chmod 0755 "$N/dev/binderfs"
@@ -473,11 +487,11 @@ EOF
     # shellcheck disable=SC2086
     if [ -d "/proc/1/root$BASE/rootfs" ]; then
         setsid setpriv --bounding-set=-sys_boot chroot /proc/1/root /usr/bin/unshare -m $ns --propagation private \
-            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" "" "$BOOTCONFIG" "$PIDNS" >> "$LOG" 2>&1 < /dev/null &
+            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" "" "$BOOTCONFIG" "$PIDNS" "$PROPS_DEV" >> "$LOG" 2>&1 < /dev/null &
     elif [ -d "/proc/1/root/newroot$BASE/rootfs" ]; then
         PATH=/bin:/sbin:/usr/bin:/usr/sbin setsid setpriv --bounding-set=-sys_boot chroot /proc/1/root \
             /bin/busybox unshare -m $ns --propagation private \
-            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" /newroot "$BOOTCONFIG" "$PIDNS" >> "$LOG" 2>&1 < /dev/null &
+            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" /newroot "$BOOTCONFIG" "$PIDNS" "$PROPS_DEV" >> "$LOG" 2>&1 < /dev/null &
     else
         die "cannot find $BASE/rootfs under /proc/1/root or /proc/1/root/newroot"
     fi
