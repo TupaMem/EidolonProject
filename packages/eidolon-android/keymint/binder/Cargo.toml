@@ -1,0 +1,26 @@
+[package]
+name = "aosp-binder"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "binder"
+path = "../aosp/native/libs/binder/rust/src/lib.rs"
+
+[features]
+default = ["std", "kernel_ipc"]
+std = []
+kernel_ipc = []
+android_ndk_compat_symbols = []
+
+[dependencies]
+binder-ndk-sys = { package = "aosp-binder-ndk-sys", path = "../binder-sys" }
+downcast-rs = "2.0.1"
+libc = { version = "0.2.159", features = ["extra_traits"] }
+log = "0.4"
+static_assertions = "1"
+zerocopy = { version = "0.8.25", features = ["alloc", "derive"] }
+
+[lints.rust.unexpected_cfgs]
+level = "allow"

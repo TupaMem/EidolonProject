@@ -1,0 +1,19 @@
+[package]
+name = "eidolon-kmr-crypto"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "kmr_crypto_boring"
+
+[dependencies]
+kmr-common = "*"
+upstream = { package = "kmr-crypto-boring", version = "*" }
+kmr-wire = "*"
+openssl = "0.10.66"
+
+[dev-dependencies]
+kmr-tests = "*"
+# The tests run over the OpenSSL that goes into the binary.
+openssl = { version = "0.10.66", features = ["vendored"] }

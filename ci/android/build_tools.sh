@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the small Android's own binaries (eidolon-composer, -binder-stub,
-# -aaudio-sink, -audio-init) from the inputs pinned in
+# -aaudio-sink, -audio-init, -keymint) from the inputs pinned in
 # packages/eidolon-android/android-tools.lock, twice, in two folders, and
 # stops unless both builds are the same, byte for byte, and are the ones the
 # lock file names.
@@ -89,6 +89,9 @@ for f in eidolon-*; do
     cmp "$f" "$WORK/another-folder/two/bin/$f" || { echo "[!] two builds of $f differ" >&2; same=0; }
 done
 [ "$same" = 1 ] || exit 1
+# The software KeyMint, which is Rust and has its own way to be built twice.
+bash "$REPO/ci/android/build_keymint.sh" "$WORK/keymint" "$NOLOCK"
+cp "$WORK/keymint/bin/eidolon-keymint" .
 echo "[+] two builds, the same bytes; for the lock file:"
 echo "INTERFACES_COMMIT=$(git -C "$WORK/hi" rev-parse HEAD)"
 echo "NATIVE_COMMIT=$(git -C "$WORK/fn" rev-parse HEAD)"
@@ -98,5 +101,6 @@ if ! grep '^sha256 ' "$LOCK" | diff - "$WORK/sums"; then
     [ "$NOLOCK" = --no-lock ] || rc=1
 fi
 install -m 0755 eidolon-* "$OUT/"
-(cd "$OUT" && sha256sum eidolon-aaudio-sink eidolon-audio-init eidolon-binder-stub eidolon-composer > eidolon-android-tools.sha256)
+install -m 0644 "$WORK/keymint/eidolon-keymint-LICENSES.txt" "$OUT/"
+(cd "$OUT" && sha256sum eidolon-aaudio-sink eidolon-audio-init eidolon-binder-stub eidolon-composer eidolon-keymint > eidolon-android-tools.sha256)
 exit "$rc"

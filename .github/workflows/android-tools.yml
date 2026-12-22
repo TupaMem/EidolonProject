@@ -13,6 +13,7 @@ on:
     paths:
       - packages/eidolon-android/aaudio-sink/**
       - packages/eidolon-android/composer/**
+      - packages/eidolon-android/keymint/**
       - packages/eidolon-android/android-tools.lock
       - ci/android/**
       - .github/workflows/android-tools.yml
@@ -30,7 +31,7 @@ jobs:
   build:
     name: eidolon Android tools
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -79,7 +80,8 @@ jobs:
           tag="android-tools-$(pin VERSION)"
           gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n eidolon-android-tools -D a
           mkdir rel
-          cp a/eidolon-aaudio-sink a/eidolon-audio-init a/eidolon-binder-stub a/eidolon-composer rel/
+          cp a/eidolon-aaudio-sink a/eidolon-audio-init a/eidolon-binder-stub a/eidolon-composer a/eidolon-keymint rel/
+          cp a/eidolon-keymint-LICENSES.txt rel/
           sed -n 's/^sha256 \([0-9a-f]*\) /\1  /p' "$lock" > rel/SHA256SUMS
           (cd rel && sha256sum -c SHA256SUMS)
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -102,6 +104,10 @@ jobs:
             echo "Copyright The Android Open Source Project, licensed under the Apache License,"
             echo "Version 2.0 (see LICENSE), and LLVM's libc++ (Apache-2.0 WITH LLVM-exception)"
             echo "from the Android NDK, linked statically."
+            echo "eidolon-keymint is AOSP's reference KeyMint service (platform/system/keymint and"
+            echo "platform/hardware/interfaces, Apache License 2.0) with OpenSSL and the Rust"
+            echo "crates listed in eidolon-keymint-LICENSES.txt, linked statically. It keeps keys"
+            echo "in software only: AOSP offers it for tests, not as protection."
             echo "The other binaries link only to the NDK's system libraries."
             echo "The Eidolon Project's own sources have no license yet; see the repository."
             echo "Built from commit $GITHUB_SHA of https://github.com/$GITHUB_REPOSITORY."
