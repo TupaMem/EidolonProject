@@ -190,14 +190,14 @@ if [ -n "${EIDOLON_FIRMWARE_ZIP:-}" ]; then
 fi
 
 # --- Kernel: LineageOS's own, or the rebuilt one -------------------------------
-# EIDOLON_KERNEL=lineage (default): the official kernel and modules; busybox runs
+# EIDOLON_KERNEL=lineage: the official kernel and modules; busybox runs
 # the Arch root, since that kernel has no FHANDLE or DEVTMPFS.
-# EIDOLON_KERNEL=rebuilt (newest successful linux-kernel-build run) or a run id:
+# EIDOLON_KERNEL=rebuilt (default: newest successful linux-kernel-build run) or a run id:
 # the same LineageOS kernel rebuilt with those options and its modules built
 # from source. The installer runs first under busybox and systemd takes over
 # PID 1 when the install is done (EIDOLON_INIT=systemd: systemd at once). The
 # module lists stay LineageOS's.
-KERNEL_MODE="${EIDOLON_KERNEL:-lineage}"
+KERNEL_MODE="${EIDOLON_KERNEL:-rebuilt}"
 KERNEL_ARGS=(--stock-boot "$STOCK/images/boot.img"); MODS="$STOCK/modules"; INIT=busybox; KTAG=""
 case "$KERNEL_MODE" in
     lineage) ;;

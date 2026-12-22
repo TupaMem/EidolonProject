@@ -105,7 +105,7 @@ Optional switches:
 | --- | --- |
 | `EIDOLON_BOOT` | `direct` (default) or `kexec` (the older stage 1 path) |
 | `EIDOLON_ROOT_IN_IMAGE` | `0` (default), `auto` or `1`: the root over USB or inside the image |
-| `EIDOLON_KERNEL=rebuilt` | the rebuilt kernel instead of LineageOS's (not tried with direct boot) |
+| `EIDOLON_KERNEL=lineage` | LineageOS's own kernel instead of the newest rebuilt one (the default; not tried with direct boot) |
 | `EIDOLON_COPROC=0` | do not start the DSPs at boot |
 | `EIDOLON_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |
 | `EIDOLON_ROOT_TRIM=0`, `EIDOLON_EROFS_OPTS` | keep the root whole; other erofs options |
