@@ -12,9 +12,10 @@
 #                               together under $BASE/rootfs
 #   eidolon-android-mounts stop    undo all of it
 #
-# On a machine with no super partition (a PC), EIDOLON_ANDROID_IMAGES names a
-# folder with system.img and vendor.img instead: both are mounted read-only
-# under $BASE/rootfs, and nothing else here applies.
+# A folder with system.img and vendor.img (EIDOLON_ANDROID_IMAGES, or
+# /var/lib/eidolon/android/images when it has them) is used instead of super:
+# our own Android, from scripts/host/eidolon-android-images.sh. system_ext.img,
+# product.img and odm.img are mounted too when there.
 #
 # Logical partitions are mapped with device-mapper (dm-linear, read-only)
 # from eidolon-lp's table, so a partition that fastbootd split into several
@@ -59,6 +60,8 @@ target() {
 }
 
 IMAGES="${EIDOLON_ANDROID_IMAGES:-}"
+OWN="${EIDOLON_ANDROID_OWN:-/var/lib/eidolon/android/images}"
+[ -n "$IMAGES" ] || [ ! -e "$OWN/system.img" ] || IMAGES="$OWN"
 
 die() { echo "eidolon-android-mounts: $*" >&2; exit 1; }
 
@@ -123,12 +126,39 @@ map() {  # NAME: sets MAPPED to /dev/mapper/eidolon-NAME, read-only.
     waitdev
 }
 
+raw_parts() {  # the phone's own firmware partitions, into the root
+    for e in $RAW_PARTS; do
+        p="${e%%:*}"; t="${e#*:}"
+        d="$(part_dev "$p$SLOT")"
+        [ -n "$d" ] || continue
+        [ -d "$BASE/rootfs/$t" ] || die "the root has no /$t to mount $p on"
+        mkdir -p "$BASE/$p"
+        map_raw "$p" "$d"
+        "$MOUNT" -o ro,nodev,nosuid "$MAPPED" "$BASE/$p" || die "cannot mount $p"
+        "$MOUNT" --bind -o ro "$BASE/$p" "$BASE/rootfs/$t" || die "cannot place $p"
+    done
+}
+
+overlays() {
+    for rel in $(overlay_files); do
+        [ -f "$BASE/rootfs/$rel" ] || die "the GSI has no /$rel to replace"
+        "$MOUNT" --bind -o ro "$OVERLAY/$rel" "$BASE/rootfs/$rel" || die "cannot replace /$rel"
+    done
+}
+
 start_images() {
     for f in system vendor; do [ -e "$IMAGES/$f.img" ] || die "no $IMAGES/$f.img"; done
     mkdir -p "$BASE/rootfs"
     "$MOUNT" -o ro "$IMAGES/system.img" "$BASE/rootfs" || die "cannot mount system.img"
-    [ -d "$BASE/rootfs/vendor" ] || die "system.img has no /vendor"
-    "$MOUNT" -o ro,nodev,nosuid "$IMAGES/vendor.img" "$BASE/rootfs/vendor" || die "cannot mount vendor.img"
+    for f in vendor system_ext product odm; do
+        [ -e "$IMAGES/$f.img" ] || continue
+        [ -d "$BASE/rootfs/$f" ] || die "system.img has no /$f"
+        "$MOUNT" -o ro,nodev,nosuid "$IMAGES/$f.img" "$BASE/rootfs/$f" || die "cannot mount $f.img"
+    done
+    # A PC has no slot and no dsp partition.
+    SLOT="$( (slot) 2>/dev/null || true)"
+    [ -z "$SLOT" ] || raw_parts
+    overlays
     echo "eidolon-android-mounts: images of $IMAGES ready under $BASE/rootfs"
 }
 
@@ -158,20 +188,8 @@ start() {
         "$MOUNT" -t overlay eidolon-apex -o "ro,lowerdir=$BASE/eidolon_extra/apex:$apexdir" "$apexdir" \
             || die "cannot add the extra APEXes"
     fi
-    for e in $RAW_PARTS; do
-        p="${e%%:*}"; t="${e#*:}"
-        d="$(part_dev "$p$SLOT")"
-        [ -n "$d" ] || continue
-        [ -d "$BASE/rootfs/$t" ] || die "the root has no /$t to mount $p on"
-        mkdir -p "$BASE/$p"
-        map_raw "$p" "$d"
-        "$MOUNT" -o ro,nodev,nosuid "$MAPPED" "$BASE/$p" || die "cannot mount $p"
-        "$MOUNT" --bind -o ro "$BASE/$p" "$BASE/rootfs/$t" || die "cannot place $p"
-    done
-    for rel in $(overlay_files); do
-        [ -f "$BASE/rootfs/$rel" ] || die "the GSI has no /$rel to replace"
-        "$MOUNT" --bind -o ro "$OVERLAY/$rel" "$BASE/rootfs/$rel" || die "cannot replace /$rel"
-    done
+    raw_parts
+    overlays
     [ -d "$BASE/rootfs/data" ] || die "the GSI has no /data"
     "$MOUNT" --bind "$DATA" "$BASE/rootfs/data" || die "cannot mount /data"
     echo "eidolon-android-mounts: slot $SLOT ready under $BASE/rootfs"
@@ -188,6 +206,7 @@ stop() {
     done
     for m in "$BASE/rootfs/data" "$BASE/rootfs/vendor/dsp" "$BASE/dsp" "$BASE/rootfs/system/apex" \
              "$BASE/rootfs/system_dlkm" "$BASE/rootfs/vendor_dlkm" "$BASE/rootfs/odm" "$BASE/rootfs/vendor" \
+             "$BASE/rootfs/system_ext" "$BASE/rootfs/product" \
              "$BASE/eidolon_extra" "$BASE/system_dlkm" "$BASE/vendor_dlkm" "$BASE/odm" "$BASE/vendor" \
              "$BASE/rootfs"; do
         if grep -q " $m " "$PROC/self/mounts" 2>/dev/null; then

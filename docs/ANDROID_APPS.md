@@ -21,6 +21,16 @@ animation in a window and brings one log file back:
 bash scripts/host/eidolon-android-try.sh
 ```
 
+## Our own Android
+
+The container does not use what the phone has installed. Its `system`,
+`system_ext`, `product`, `vendor` and `odm` come from the official LineageOS
+build for dodge, built on the PC by `scripts/host/eidolon-android-images.sh`
+and put into `/var/lib/eidolon/android/images`, where `eidolon-android-mounts`
+takes them instead of `super`. The check script does both. On the phone on
+2026-12-22 every step passed this way. Not done yet: the installer putting
+these images on the phone.
+
 ## The same result every time
 
 **Building.** `android-tools.lock` pins the NDK, the SDK's aidl, the AOSP tag
@@ -120,6 +130,7 @@ and overrides single values.
 | `NODES` | device nodes the HALs open as Android users; opened while the container runs, put back after |
 | `RC` | the vendor's init files to import |
 | `STUBS` | framework services to stand in for while no framework runs, `NAME=INTERFACE` |
+| `HIDE_HALS` | vendor HALs taken out of the manifests because nothing starts them here |
 | `START_INIT`, `START_BOOT` | services to start, before and after `/data` is ready |
 | `WAIT_BOOT` | binder services that have to be there before the start counts as done |
 | `AUDIO_VOLUME` | 1: give the media stream its range and volume |

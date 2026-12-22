@@ -30,6 +30,7 @@ update=1; [ "${1:-}" = --no-update ] && update=0
 say() { echo "[*] $*" >&2; }
 die() { echo "[!] $*" >&2; exit 1; }
 tmp="$(mktemp -d)"
+images="${EIDOLON_ANDROID_IMAGES_DIR:-$HOME/.cache/eidolon/android-images}"
 PARTS="${LOG%.txt}.parts"   # what has come so far; joined into $LOG at the end, also after Ctrl-C
 bg=()
 finish() {
@@ -121,6 +122,14 @@ if [ "$update" = 1 ]; then
         v="$(sed -n 's/^pkgver=//p' "$HERE/packages/$p/PKGBUILD")-$(sed -n 's/^pkgrel=//p' "$HERE/packages/$p/PKGBUILD")"
         cp "$tmp/pkgs/$p-$v"-*.pkg.tar.* "$tmp/send/" || die "the CI run has no $p $v"
     done
+    # Our own Android, not the installed one: built here once from the LineageOS
+    # zip and kept on the phone (in RAM on a live boot).
+    if [ ! -f "$images/SHA256SUMS" ]; then
+        zip="${EIDOLON_LINEAGE_ZIP:-$(ls -t "$HERE"/lineage-zip/lineage-*-dodge-signed.zip "$HOME"/.cache/eidolon/lineage-zip/lineage-*-dodge-signed.zip 2>/dev/null | head -n 1 || true)}"
+        [ -f "$zip" ] || die "no LineageOS zip: python3 scripts/lineage/fetch_lineage.py lineage-zip"
+        say "Android images from $(basename "$zip") (a few minutes)"
+        bash "$HERE/scripts/host/eidolon-android-images.sh" "$zip" "$images"
+    fi
     watch
     say "to the phone"
     # The container that runs now is stopped by the version that started it.
@@ -138,6 +147,15 @@ if [ "$update" = 1 ]; then
         done' || die "could not install on the phone"
 else
     watch
+fi
+
+if [ -f "${images:-}/SHA256SUMS" ] &&
+    ! "${SSH[@]}" cat /var/lib/eidolon/android/images/SHA256SUMS < /dev/null 2>/dev/null | cmp -s - "$images/SHA256SUMS"; then
+    say "Android images to the phone (about 2 GB)"
+    # Renamed into place: an image that is still mounted keeps its old file.
+    tar -C "$images" -cf - . | "${SSH[@]}" 'set -e; d=/var/lib/eidolon/android/images
+        rm -rf "$d.new"; mkdir -p "$d.new"; tar -C "$d.new" -xf -; (cd "$d.new" && sha256sum --quiet -c SHA256SUMS)
+        rm -rf "$d"; mv "$d.new" "$d"' || die "could not put the images on the phone"
 fi
 
 say "starting Android on the phone step by step (about 3 minutes); look at its screen: a window with the boot animation should open"

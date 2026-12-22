@@ -93,7 +93,7 @@ inside() {  # a command in the container's namespaces, by its root
 prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
 
 profile() {  # the image's profile, then the machine's own settings over it
-    NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""
+    NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; HIDE_HALS=""
     AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH="";
     PROFILE="${EIDOLON_ANDROID_PROFILE:-}"
     if [ -z "$PROFILE" ] && [ -f "$CONF" ]; then PROFILE="$(sed -n 's/^PROFILE="\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}$/\1/p' "$CONF")"; fi
@@ -260,7 +260,7 @@ vintf() {  # the vendor's HAL manifests without TEE_HALS, and with our KeyMint
         cp -R "$R/$part/etc/vintf/." "$W/vintf/$part/"
         find "$W/vintf/$part" -name '*.xml' -type f | sort | while read -r f; do
             # Each <hal> ... </hal> is kept or dropped as a whole, by its first <name>.
-            sed -e 's/<hal[ >]/\n&/g' -e 's|</hal>|&\n|g' "$f" | awk -v hide="^($TEE_HALS)\$" '
+            sed -e 's/<hal[ >]/\n&/g' -e 's|</hal>|&\n|g' "$f" | awk -v hide="^($TEE_HALS${HIDE_HALS:+|$HIDE_HALS})\$" '
                 /^<hal[ >]/ { hal = ""; inside = 1 }
                 !inside { print; next }
                 { hal = hal $0 "\n" }
