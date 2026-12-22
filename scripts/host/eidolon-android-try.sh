@@ -65,6 +65,8 @@ say "starting Android on the phone; look at its screen: a window with the boot a
     echo "commit $(git -C "$HERE" rev-parse HEAD) update=$update"
     "${SSH[@]}" 'bash -s' <<'PHONE' 2>&1
 export LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+# A function, with no stdin: a command that read it would swallow the rest of this script.
+main() {
 M=/usr/lib/eidolon/eidolon-android-mini
 R=/run/eidolon/android/rootfs
 sec() { echo; echo "######## $*"; }
@@ -132,6 +134,8 @@ grep -E 'selinuxfs|bpf|fuse|overlay|cgroup' /proc/filesystems
 grep -E 'cgroup|bpf|selinux' /proc/mounts
 ls /dev | tr '\n' ' '; echo; ls -l /dev/uinput /dev/fuse /dev/kgsl-3d0 /dev/net/tun 2>&1
 echo; echo "######## end"
+}
+main < /dev/null
 PHONE
 } | sed -E -e 's/(serialno|imei|meid|btmacaddr|wifimacaddr|cid|cpuid)([^ ]*=)[^ ]*/\1\2.../Ig' \
            -e 's/([0-9a-f]{2}:){5}[0-9a-f]{2}/xx:xx:xx:xx:xx:xx/Ig' > "$LOG" || true
