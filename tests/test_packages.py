@@ -880,7 +880,7 @@ class AndroidMiniTests(unittest.TestCase):
         start = s[s.index("\nstart() {"):s.index("\nkill_rest() {")]
         # Both ways in go through setpriv; init then ends instead of rebooting.
         self.assertEqual(start.count("setsid "), 2)
-        self.assertEqual(start.count("setsid setpriv --bounding-set=-sys_boot chroot /proc/1/root"), 2)
+        self.assertEqual(start.count("setsid setpriv --bounding-set=-sys_boot,-sys_time chroot /proc/1/root"), 2)
         self.assertIn('mount --bind "$LIVE/dev/null" "$N/proc/sysrq-trigger"', start)
         self.assertLess(start.index("sysrq-trigger\"; fi"), start.index("exec chroot"))
 

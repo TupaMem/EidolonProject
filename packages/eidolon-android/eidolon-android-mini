@@ -19,6 +19,7 @@
 #                             on it: what the framework keeps its keys in
 #   eidolon-android-mini services  the profile's services (sound), when start left
 #                             them out (EIDOLON_ANDROID_HOLD=1, to find a fault)
+#   eidolon-android-mini framework  zygote and system_server (experimental)
 #   eidolon-android-mini exec CMD...  run a command inside the container
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
@@ -93,7 +94,7 @@ inside() {  # a command in the container's namespaces, by its root
 prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
 
 profile() {  # the image's profile, then the machine's own settings over it
-    NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; HIDE_HALS=""
+    NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""
     AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH="";
     PROFILE="${EIDOLON_ANDROID_PROFILE:-}"
     if [ -z "$PROFILE" ] && [ -f "$CONF" ]; then PROFILE="$(sed -n 's/^PROFILE="\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}$/\1/p' "$CONF")"; fi
@@ -263,14 +264,14 @@ vintf() {  # the vendor's HAL manifests without TEE_HALS, and with our KeyMint
         cp -R "$R/$part/etc/vintf/." "$W/vintf/$part/"
         find "$W/vintf/$part" -name '*.xml' -type f | sort | while read -r f; do
             # Each <hal> ... </hal> is kept or dropped as a whole, by its first <name>.
-            sed -e 's/<hal[ >]/\n&/g' -e 's|</hal>|&\n|g' "$f" | awk -v hide="^($TEE_HALS${HIDE_HALS:+|$HIDE_HALS})\$" '
+            sed -e 's/<hal[ >]/\n&/g' -e 's|</hal>|&\n|g' "$f" | awk -v hide="^($TEE_HALS)\$" -v keep="${KEEP_HALS:+^($KEEP_HALS)\$}" '
                 /^<hal[ >]/ { hal = ""; inside = 1 }
                 !inside { print; next }
                 { hal = hal $0 "\n" }
                 /<\/hal>$/ {
                     match(hal, /<name>[^<]*/); name = substr(hal, RSTART + 6, RLENGTH - 6)
                     gsub(/[ \t\n]/, "", name)
-                    if (name !~ hide) printf "%s", hal
+                    if (name !~ hide && (keep == "" || name ~ keep)) printf "%s", hal
                     inside = 0
                 }' > "$f.part"
             mv "$f.part" "$f"
@@ -311,6 +312,57 @@ launch() {  # SERVICE: the rc lines that start it, after its name if there is a 
     echo "    start $1"
 }
 
+FRAMEWORK_RC="/system/etc/init/tombstoned.rc /system/etc/init/apexd.rc
+    /system/etc/init/installd.rc /system/etc/init/idmap2d.rc"
+
+framework_rc() {  # zygote and system_server, only on "eidolon-android-mini framework"
+    # In a network of their own: Android's framework would set up routes and
+    # firewall rules in Arch's.
+    # No policy is loaded, so the framework is to see SELinux off: with
+    # selinuxfs in view system_server dies setting its context.
+    cat > "$W/rc/zygote.sh" <<'END'
+/system/bin/mount -o rprivate none /
+/system/bin/mount -t tmpfs -o ro noselinux /sys/fs/selinux
+# Not exec: zygote moves on to a mount namespace of its own, and if this one
+# then ended, its open files would lose their paths and system_server's fork
+# would refuse them.
+/system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
+exit $?
+END
+    # The daemons system_server waits for.
+    : > "$W/rc/framework.rc"
+    for f in $FRAMEWORK_RC; do take_rc "$f" >> "$W/rc/framework.rc"; done
+    cat >> "$W/rc/framework.rc" <<END
+service zygote /system/bin/unshare -n -m /system/bin/sh /mnt/eidolon/rc/zygote.sh
+    user root
+    group root readproc reserved_disk
+    socket zygote stream 660 root system
+    socket usap_pool_primary stream 660 root system
+    seclabel $LABEL
+    disabled
+    oneshot
+
+on property:eidolon.framework=1
+    mount tmpfs tmpfs /metadata nosuid nodev mode=0771
+    mkdir /metadata/aconfig 0775 root system
+    mkdir /metadata/aconfig/flags 0770 root system
+    mkdir /metadata/aconfig/maps 0775 root system
+    mkdir /metadata/aconfig/boot 0775 root system
+END
+    # The /data folders Android's own init.rc makes; there is no encryption here.
+    sed -n 's/^ *\(mkdir \/data\/.*\)$/    \1/p' "$R/system/etc/init/hw/init.rc" |
+        sed 's/ encryption=[A-Za-z]*//; s/ key=[a-z_]*//' >> "$W/rc/framework.rc"
+    cat >> "$W/rc/framework.rc" <<END
+    exec $LABEL system system -- /system/bin/aconfigd-system platform-init
+    exec $LABEL root root -- /apex/com.android.sdkext/bin/derive_classpath /data/system/environ/classpath
+    load_exports /data/system/environ/classpath
+    start tombstoned
+    start apexd
+    start installd
+    start zygote
+END
+}
+
 rc_files() {  # our init.rc, each imported rc copied in with a seclabel
     rm -rf "$W/rc"; mkdir -p "$W/rc"
     {
@@ -324,7 +376,10 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
             esac
         done < "$INITRC"
         for f in $RC; do take_rc "$f"; done
+        echo "import /init.environ.rc"
+        echo "import /mnt/eidolon/rc/framework.rc"
     } > "$W/init.rc"
+    framework_rc
     # Vendor files start services by themselves too (audioadsprpcd, at early-init).
     for f in $RC; do
         f="$W/rc/${f##*/}"
@@ -521,10 +576,10 @@ EOF
     ns="-p -f"; [ "$PIDNS" != 0 ] || ns=""
     # shellcheck disable=SC2086
     if [ -d "/proc/1/root$BASE/rootfs" ]; then
-        setsid setpriv --bounding-set=-sys_boot chroot /proc/1/root /usr/bin/unshare -m $ns --propagation private \
+        setsid setpriv --bounding-set=-sys_boot,-sys_time chroot /proc/1/root /usr/bin/unshare -m $ns --propagation private \
             /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" "" "$BOOTCONFIG" "$PIDNS" "$PROPS_DEV" >> "$LOG" 2>&1 < /dev/null &
     elif [ -d "/proc/1/root/newroot$BASE/rootfs" ]; then
-        PATH=/bin:/sbin:/usr/bin:/usr/sbin setsid setpriv --bounding-set=-sys_boot chroot /proc/1/root \
+        PATH=/bin:/sbin:/usr/bin:/usr/sbin setsid setpriv --bounding-set=-sys_boot,-sys_time chroot /proc/1/root \
             /bin/busybox unshare -m $ns --propagation private \
             /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" /newroot "$BOOTCONFIG" "$PIDNS" "$PROPS_DEV" >> "$LOG" 2>&1 < /dev/null &
     else
@@ -601,6 +656,13 @@ status() {
     fi
 }
 
+framework() {  # Android's framework on top of graphics and keys; follow it in logcat
+    running || die "not running (eidolon-android-mini start first)"
+    [ "$(prop eidolon.keys.ready)" = 1 ] || die "run graphics and keys first"
+    inside /system/bin/setprop eidolon.framework 1
+    say "framework starting; sys.boot_completed becomes 1 when it is up"
+}
+
 graphics() {  # SurfaceFlinger with eidolon-composer, frames to eidolon-android-window
     running || die "not running (eidolon-android-mini start first)"
     [ "$(prop eidolon.boot.ready)" = 1 ] || die "the container is not ready yet (eidolon-android-mini status)"
@@ -634,9 +696,10 @@ case "${1:-}" in
     start) start ;;
     services) services ;;
     keys) keys ;;
+    framework) framework ;;
     graphics) graphics ;;
     stop) stop ;;
     status) status ;;
     exec) shift; running || die "not running"; inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|exec CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|exec CMD..." ;;
 esac
