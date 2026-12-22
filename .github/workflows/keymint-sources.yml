@@ -1,0 +1,35 @@
+name: KeyMint sources (one-off)
+# Prints AOSP's system/keymint and the Rust that aidl makes of the security
+# HALs, as text in the log, to work on their build. This branch goes away.
+on: { push: { branches: [keymint-sources] } }
+permissions: { contents: read }
+jobs:
+  sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: |
+          set -euo pipefail
+          tag=android-17.0.0_r1
+          git clone -q --depth 1 -b "$tag" https://android.googlesource.com/platform/system/keymint km
+          git clone -q --depth 1 -b "$tag" --filter=blob:none --sparse https://android.googlesource.com/platform/system/tools/aidl aidl
+          git -C aidl sparse-checkout set build
+          git clone -q --depth 1 -b lineage-24.0 --filter=blob:none --sparse https://github.com/LineageOS/android_hardware_interfaces hi
+          git -C hi sparse-checkout set security
+          for d in km aidl hi; do echo "$d $(git -C $d rev-parse HEAD)"; done
+          a=$ANDROID_HOME/build-tools/37.0.0/aidl
+          S=hi/security
+          KM=$S/keymint/aidl/aidl_api/android.hardware.security.keymint/5
+          SC=$S/secureclock/aidl/aidl_api/android.hardware.security.secureclock/1
+          RK=$S/rkp/aidl/aidl_api/android.hardware.security.rkp/3
+          SS=$S/sharedsecret/aidl/aidl_api/android.hardware.security.sharedsecret/1
+          for n in keymint:$KM:5 secureclock:$SC:1 rkp:$RK:3 sharedsecret:$SS:1; do
+            IFS=: read -r name dir v <<< "$n"
+            "$a" --lang=rust --structured --stability=vintf -v "$v" --hash "$(tail -n 1 $dir/.hash)" -I $KM -I $SC -I $RK -I $SS -o gen/$name $(find $dir -name '*.aidl' | sort)
+          done
+          find gen -type f | head -80
+          ls aidl/build
+          rm -rf km/.git
+          tar -cJf all.tar.xz km gen aidl/build/*.py
+          ls -l all.tar.xz; sha256sum all.tar.xz
+          echo BEGIN-B64; base64 -w 3000 all.tar.xz; echo END-B64

@@ -1,2 +1,0 @@
-option('daemon', type: 'boolean', value: true, description: 'Build the daemon (needs Wayland and libsystemd); off builds only the policy tests')
-option('wlr_protocols_dir', type: 'string', value: '', description: 'Where wlr-protocols keeps its XML, when it has no pkg-config file')
