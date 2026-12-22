@@ -1,0 +1,37 @@
+# Stevia, Phosh's on-screen keyboard, from upstream's main branch for compositors other
+# than phoc (Hyprland, sway): 0.59.0 builds its keyboard only when phoc's private
+# zphoc_device_state_v1 protocol is there, and upstream's commit 1172fdc of 2026-11-16
+# ("hw-tracker: Don't require phoc's device state protocol") made it optional. Drop this
+# package for Arch Linux ARM's stevia once a release after 0.59.0 carries that commit.
+# Generic: nothing here is about one phone. hyprphone uses it with
+# `hyprphone-keyboard use stevia`.
+# Build on the phone itself: bash scripts/live/eidolon-phone-makepkg.sh eidolon-stevia
+# Built and run in sway on x86_64 (Ubuntu) on 2026-12-22; NOT BUILT ON ARCH OR A PHONE YET.
+pkgname=eidolon-stevia
+_commit=2160702a0e47d7f1a2090071061ba2475e5bc297 # main of 2026-12-20, 35 commits after 0.59.0
+pkgver=0.59.0.r35.g2160702
+pkgrel=1
+pkgdesc="Stevia on-screen keyboard (Phosh) from upstream main, for compositors without phoc"
+arch=(aarch64 x86_64)
+url="https://gitlab.gnome.org/World/Phosh/stevia"
+license=(GPL-3.0-or-later)
+provides=(stevia)
+conflicts=(stevia)
+# Arch Linux ARM's stevia 0.59.0-1 depends on the same.
+depends=(cairo dconf feedbackd glib2 glibc gnome-desktop gst-plugins-base-libs gstreamer gtk3 hunspell
+         json-glib libgcc libhandy libsoup3 pango systemd-libs wayland)
+makedepends=(git glib2-devel gmobile meson ninja pkgconf wayland-protocols)
+optdepends=('hunspell-en_us: English word completion'
+            'hunspell-ru: Russian word completion'
+            'presage: another word completer')
+source=("stevia::git+https://gitlab.gnome.org/World/Phosh/stevia.git#commit=$_commit")
+sha256sums=('SKIP')
+
+build() {
+    arch-meson stevia build -Dtests=false -Dgtk_doc=false -Dman=false -Duim=disabled -Dgovarnam=disabled
+    meson compile -C build
+}
+
+package() {
+    meson install -C build --destdir "$pkgdir"
+}
