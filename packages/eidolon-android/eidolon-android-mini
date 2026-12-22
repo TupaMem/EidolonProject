@@ -17,6 +17,8 @@
 #                             returns once SurfaceFlinger is registered
 #   eidolon-android-mini keys  start the software KeyMint and Android's keystore2
 #                             on it: what the framework keeps its keys in
+#   eidolon-android-mini services  the profile's services (sound), when start left
+#                             them out (EIDOLON_ANDROID_HOLD=1, to find a fault)
 #   eidolon-android-mini exec CMD...  run a command inside the container
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
@@ -49,10 +51,17 @@ INITRC="${EIDOLON_ANDROID_RC:-/usr/lib/eidolon/android/init.eidolon.rc}"
 LOG=/var/log/eidolon/android-mini.log
 LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
 PROFILES="${EIDOLON_ANDROID_PROFILES:-/usr/lib/eidolon/android/profiles}"
+RPROC="${EIDOLON_ANDROID_RPROC:-/sys/class/remoteproc}"
 CONF="${EIDOLON_ANDROID_CONF:-/etc/eidolon/android.conf}"
 # How long a boot step may take before start and graphics give up. A slow
 # machine needs more; it never changes what the result is.
 TIMEOUT="${EIDOLON_ANDROID_TIMEOUT:-60}"
+
+# To find what brings the phone down (scripts/host/eidolon-android-try.sh):
+# seconds to wait before each service, after its name went to the kernel log,
+# and 1 to leave the profile's services (sound) to "eidolon-android-mini services".
+PAUSE="${EIDOLON_ANDROID_PAUSE:-0}"
+HOLD="${EIDOLON_ANDROID_HOLD:-0}"
 
 # Its own PID namespace, if the kernel has them (0: not even then, to test).
 PIDNS="${EIDOLON_ANDROID_PIDNS:-1}"
@@ -108,6 +117,14 @@ open_nodes() {  # let Android's users open the profile's nodes, and note the old
         [ -e "$n" ] || continue
         echo "$(stat -c %a "$n") $n" >> "$W/modes"
         chmod 0666 "$n"
+    done
+}
+recover_dsps() {  # a DSP that crashes restarts alone, instead of taking the kernel down
+    # Qualcomm's driver starts with recovery off, and then a crash of the
+    # ADSP is a kernel panic. Android's own boot turns it on (ssr_setup).
+    for f in "$RPROC"/remoteproc*/recovery; do
+        [ -w "$f" ] || continue
+        [ "$(cat "$f")" = enabled ] || echo enabled > "$f" || true
     done
 }
 close_nodes() {
@@ -286,6 +303,11 @@ step() {  # NAME SERVICE...: rc lines that hold init until these binder services
     echo "    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $TIMEOUT $*"
 }
 
+launch() {  # SERVICE: the rc lines that start it, after its name if there is a PAUSE
+    [ "$PAUSE" = 0 ] || echo "    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $PAUSE --next $1"
+    echo "    start $1"
+}
+
 rc_files() {  # our init.rc, each imported rc copied in with a seclabel
     rm -rf "$W/rc"; mkdir -p "$W/rc"
     {
@@ -300,6 +322,13 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
         done < "$INITRC"
         for f in $RC; do take_rc "$f"; done
     } > "$W/init.rc"
+    # Vendor files start services by themselves too (audioadsprpcd, at early-init).
+    for f in $RC; do
+        f="$W/rc/${f##*/}"
+        [ -f "$f" ] || continue
+        [ "$HOLD" != 1 ] || sed -i 's/^on early-init[[:space:]]*$/on property:eidolon.services=1/' "$f"
+        [ "$PAUSE" = 0 ] || sed -i "s|^[[:space:]][[:space:]]*start  *\([^ ]*\).*|    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $PAUSE --next \1\n&|" "$f"
+    done
     # One order, the same at every start: init runs these actions one by
     # one, and each step ends only when its services have registered.
     {
@@ -307,44 +336,46 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
         echo "on early-init"
         for kv in $PROPS; do echo "    setprop ${kv%%=*} ${kv#*=}"; done
         echo "on init"
-        echo "    start logd"
-        echo "    start servicemanager"
-        for n in $START_INIT; do echo "    start $n"; done
+        launch logd
+        launch servicemanager
+        for n in $START_INIT; do launch "$n"; done
         step servicemanager manager
-        echo "    start system_suspend"
+        launch system_suspend
         if [ -n "$STUBS" ]; then
-            echo "    start eidolon_binder_stub"
+            launch eidolon_binder_stub
             step stubs $(for kv in $STUBS; do echo "${kv%%=*}"; done)
         fi
         echo "on boot"
-        for n in $START_BOOT; do echo "    start $n"; done
+        [ "$HOLD" != 1 ] || { step boot; echo "on property:eidolon.services=1"; }
+        for n in $START_BOOT; do launch "$n"; done
         # shellcheck disable=SC2086
         [ -z "$WAIT_BOOT" ] || step services $WAIT_BOOT
         [ "$AUDIO_VOLUME" != 1 ] || echo "    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $TIMEOUT --run audio_volume /data/local/tmp/eidolon-audio-volume"
-        step boot
+        if [ "$HOLD" = 1 ]; then step held; else step boot; fi
         # eidolon.graphics=1 (eidolon-android-mini graphics) starts the
         # vendor's graphics allocator, whatever its service is called,
         # eidolon-composer and SurfaceFlinger, in this order.
         echo "on property:eidolon.graphics=1"
         for kv in $GRAPHICS_PROPS; do echo "    setprop ${kv%%=*} ${kv#*=}"; done
         for f in "$W"/rc/*allocator*.rc; do
-            [ -f "$f" ] && awk '/^service /{print "    start " $2}' "$f"
+            [ -f "$f" ] || continue
+            for n in $(awk '/^service /{print $2}' "$f"); do launch "$n"; done
         done
         echo "    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $TIMEOUT --run stride /data/local/tmp/eidolon-composer --stride $SCREEN"
-        echo "    start eidolon_composer"
+        launch eidolon_composer
         step composer android.hardware.graphics.composer3.IComposer/default
-        echo "    start surfaceflinger"
+        launch surfaceflinger
         step graphics SurfaceFlinger
         # eidolon.keys=1 (eidolon-android-mini keys): keys in software only,
         # and gone with the container's /data.
         echo "on property:eidolon.keys=1"
-        echo "    start eidolon_keymint"
+        launch eidolon_keymint
         step keymint android.hardware.security.keymint.IKeyMintDevice/default \
             android.hardware.security.keymint.IRemotelyProvisionedComponent/default \
             android.hardware.security.sharedsecret.ISharedSecret/default \
             android.hardware.security.secureclock.ISecureClock/default
         echo "    mkdir /data/misc/keystore 0700 keystore keystore"
-        echo "    start keystore2"
+        launch keystore2
         # The last one that keystore2 registers.
         step keys android.system.keystore2.IKeystoreService/default android.security.legacykeystore
     } > "$W/rc/eidolon-steps.rc"
@@ -400,6 +431,7 @@ start() {
         echo "$(cat /proc/cmdline) androidboot.init_rc=/mnt/eidolon/init.rc" > "$W/bootconfig"
     fi
     open_nodes
+    recover_dsps
     # Outside /run/eidolon (root-only): eidolon-android-window runs as the
     # desktop user and binds the socket here. Sticky so only its owner unlinks.
     mkdir -p /dev/socket /dev/__properties__ /dev/binderfs /run/eidolon-android-sock
@@ -576,6 +608,17 @@ graphics() {  # SurfaceFlinger with eidolon-composer, frames to eidolon-android-
     say "graphics ready: run eidolon-android-window in the Wayland session"
 }
 
+services() {  # the profile's services, if start left them out (HOLD)
+    running || die "not running (eidolon-android-mini start first)"
+    [ "$(prop eidolon.boot.ready)" = 1 ] || die "the container is not ready yet (eidolon-android-mini status)"
+    grep -q '^on property:eidolon.services=1$' "$W/rc/eidolon-steps.rc" || die "start has started them already"
+    inside /system/bin/setprop eidolon.services 1
+    why="$(await held)" || die "services not ready: $why"
+    f="$(prop eidolon.warning)"
+    [ -z "$f" ] || say "warning: $f" >&2
+    say "services ready: $(prop eidolon.steps)"
+}
+
 keys() {  # keystore2 with eidolon-keymint
     running || die "not running (eidolon-android-mini start first)"
     [ "$(prop eidolon.boot.ready)" = 1 ] || die "the container is not ready yet (eidolon-android-mini status)"
@@ -586,10 +629,11 @@ keys() {  # keystore2 with eidolon-keymint
 
 case "${1:-}" in
     start) start ;;
+    services) services ;;
     keys) keys ;;
     graphics) graphics ;;
     stop) stop ;;
     status) status ;;
     exec) shift; running || die "not running"; inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|status|graphics|keys|exec CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|exec CMD..." ;;
 esac

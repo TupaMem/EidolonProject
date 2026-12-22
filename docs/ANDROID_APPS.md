@@ -68,6 +68,21 @@ property area" when it cannot, so `/dev/__properties__` is an ext4 image in RAM
 (`props.img`, 1.4 MiB used of 128) on both kernels. Waydroid's images do not
 show the failure: their libc ignores it.
 
+## When the phone goes down
+
+- **A DSP crash was a kernel panic.** Qualcomm's remoteproc driver starts with
+  recovery off, and then any crash of the ADSP (sound) ends in
+  `panic("Panicking, remoteproc ... crashed")`. Android's boot turns recovery on
+  (`ssr_setup`); here `eidolon-coproc` and `eidolon-android-mini start` do, so the
+  DSP restarts alone. Found on 2026-12-22 by reading the driver, while looking
+  for why the phone went down in a check; that it was the cause is not proven.
+- **Nothing in the phone outlives such a restart** (`/sys/fs/pstore` stays
+  empty). `scripts/host/eidolon-android-try.sh` brings the kernel's and Android's
+  logs to the PC line by line, names each step in the kernel log 2 s before it
+  (`EIDOLON_ANDROID_PAUSE=2`), leaves sound for last (`EIDOLON_ANDROID_HOLD=1`,
+  then `eidolon-android-mini services`) and has a kernel oops end the process
+  that hit it, not the phone, while it runs.
+
 ## Keys
 
 Android's framework does not start without keystore2, and keystore2 needs a

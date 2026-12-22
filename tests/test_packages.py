@@ -619,6 +619,10 @@ class AndroidMiniTests(unittest.TestCase):
         # Android 15+ init binds /bootstrap-apex over /apex; the read-only
         # Lineage root has no such dir, so / is our tmpfs.
         self.assertIn('losetup -f --show -r', s)
+        # A crash of the ADSP is a kernel panic until recovery is on.
+        self.assertRegex(s, r"open_nodes\n    recover_dsps\n")
+        self.assertIn('-w "$r" ] && [ "$(cat "$r")" != enabled ] && echo enabled > "$r"',
+                      (ROOT / "scripts/arch/eidolon-coproc.sh").read_text())
         # init labels its property files and ends if it cannot; the stock
         # kernel's tmpfs has no xattrs, so they are on an ext4 image in RAM.
         self.assertIn('mount -t ext4 -o nosuid,nodev,noatime "$LIVE$PROPS_DEV" "$N/dev/__properties__"', s)
@@ -712,6 +716,55 @@ class AndroidMiniTests(unittest.TestCase):
         (t / "android/mini").mkdir(parents=True)
         return {"EIDOLON_ANDROID_BASE": str(t / "android"), "EIDOLON_ANDROID_PROFILES": str(prof),
                 "EIDOLON_ANDROID_RC": str(self.PKG / "init.eidolon.rc"), "EIDOLON_ANDROID_CONF": str(t / "android.conf")}
+
+    def test_a_check_names_each_service_and_leaves_sound_for_last(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            (t / "android/rootfs/vendor/etc/init/vndservicemanager.rc").write_text(
+                "service vndservicemanager /vendor/bin/vndservicemanager\n\non early-init\n    start vndservicemanager\n")
+            r = self.lib("profile; rc_files\n", dict(env, EIDOLON_ANDROID_PAUSE="2", EIDOLON_ANDROID_HOLD="1"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            steps = (t / "android/mini/rc/eidolon-steps.rc").read_text()
+            order = ["2 --next logd\n    start logd", "60 boot\n", "on property:eidolon.services=1",
+                     "2 --next vendor.audio-hal-aidl\n    start vendor.audio-hal-aidl", "60 held\n",
+                     "on property:eidolon.graphics=1", "2 --next surfaceflinger\n    start surfaceflinger"]
+            at = [steps.index(o) for o in order]
+            self.assertEqual(at, sorted(at), steps)
+            # Every service is named before it starts, also by the vendor's own files.
+            lines = steps.splitlines() + (t / "android/mini/rc/vndservicemanager.rc").read_text().splitlines()
+            for before, line in zip(lines, lines[1:]):
+                if line.startswith("    start "):
+                    self.assertTrue(before.endswith("--next " + line.split()[1]), line)
+            self.assertIn("on property:eidolon.services=1", lines[-3:][0])
+            self.assertNotIn("on early-init", "\n".join(lines[-3:]))
+
+    def test_a_crash_of_a_dsp_is_not_one_of_the_phone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            for n in ("remoteproc0", "remoteproc1"):
+                (t / n).mkdir()
+                (t / n / "recovery").write_text("disabled\n")
+            r = self.lib("recover_dsps\n", dict(EIDOLON_ANDROID_RPROC=str(t)))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual({(t / n / "recovery").read_text() for n in ("remoteproc0", "remoteproc1")}, {"enabled\n"})
+
+    def test_the_check_brings_the_kernel_log_to_the_pc(self):
+        s = (ROOT / "scripts/host/eidolon-android-try.sh").read_text()
+        subprocess.run(["bash", "-n", str(ROOT / "scripts/host/eidolon-android-try.sh")], check=True)
+        # The logs come first, then recovery for the DSPs, then anything that starts or stops Android.
+        main = s[s.index('"${SSH[@]}" true || die'):]
+        self.assertLess(main.index("    watch\n"), main.index("eidolon-android-mini stop"))
+        self.assertIn("stream kernel 'while cat /dev/kmsg; echo;", s)
+        order = ["step container", "step graphics", "step window", "step keys", "step sound"]
+        at = [s.index(o) for o in order]
+        self.assertEqual(at, sorted(at))
+        with tempfile.TemporaryDirectory() as temp:
+            Path(temp, "kernel").write_text("6,1,1000000,-;old\n6,2,2000000,-;eidolon: check X\n\n"
+                                            "6,2,2000000,-;eidolon: check X\n3,3,2500000,-;oops\n SUBSYSTEM=x\n")
+            f = s[s.index("kernel_log() {"):s.index("\njoin() {")]
+            r = subprocess.run(["bash", "-c", f"STAMP=X PARTS={temp}\n{f}\nkernel_log"], capture_output=True, text=True)
+            self.assertEqual(r.stdout, "[    2.000000] <6> eidolon: check X\n[    2.500000] <3> oops\n", r.stderr)
 
     def test_steps_come_from_the_profile_in_one_order(self):
         with tempfile.TemporaryDirectory() as temp:

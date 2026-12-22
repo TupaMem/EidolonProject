@@ -5,6 +5,9 @@
 #
 #   eidolon-wait LIMIT NAME SERVICE...     until these binder services are registered
 #   eidolon-wait LIMIT --run NAME CMD...   a command that has to have run by now
+#   eidolon-wait SECONDS --next NAME       say in the kernel log what comes next, then
+#                                          wait, so that the line has left the phone
+#                                          before anything can bring it down
 #
 # Properties, read by eidolon-android-mini start, graphics and status:
 #   eidolon.step        the step under way
@@ -16,6 +19,11 @@ PATH=/system/bin
 limit="$1"; shift
 run=0
 if [ "$1" = --run ]; then run=1; shift; fi
+if [ "$1" = --next ]; then
+    echo "eidolon: next: $2" > /dev/kmsg
+    sleep "$limit"
+    exit 0
+fi
 name="$1"; shift
 [ -z "$(getprop eidolon.failed)" ] || exit 1
 setprop eidolon.step "$name"

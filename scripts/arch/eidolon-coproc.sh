@@ -95,6 +95,13 @@ else
     say "no PD mapper: $BIN/pd-mapper is missing (root built without the qcom tools)"
 fi
 
+# Qualcomm's driver starts with recovery off, and then a crash of any DSP is a
+# kernel panic (qcom_q6v5.c). Android's boot turns it on (ssr_setup); so do we:
+# a DSP that crashes is restarted, and the phone goes on.
+for r in /sys/class/remoteproc/remoteproc*/recovery; do
+    [ -w "$r" ] && [ "$(cat "$r")" != enabled ] && echo enabled > "$r" 2>/dev/null
+done
+
 # 3. DSPs, never the modem.
 for pat in '*adsp*' '*cdsp*' '*soccp*'; do
     for r in $(rproc_by_name "$pat"); do
