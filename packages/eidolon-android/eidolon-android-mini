@@ -168,13 +168,16 @@ apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH
         [ -f "$f" ] || continue
         n="${f##*/}"; n="${n%.*}"
         img="$W/apex/$n.img"
-        if [ ! -s "$img" ]; then
+        # The same name in another system is another module.
+        sum="$(cksum < "$f")"
+        if [ ! -s "$img" ] || [ "$(cat "$img.sum" 2>/dev/null)" != "$sum" ]; then
             bsdtar -xOf "$f" apex_manifest.pb > "$W/apex/$n.pb" 2>/dev/null || true
             case "$f" in
                 *.capex) bsdtar -xOf "$f" original_apex | bsdtar -xOf - apex_payload.img > "$img.part" ;;
                 *) bsdtar -xOf "$f" apex_payload.img > "$img.part" ;;
             esac || { rm -f "$img.part"; echo "skip $n" >&2; continue; }
             mv "$img.part" "$img"
+            echo "$sum" > "$img.sum"
         fi
         case "$f" in "$R"/vendor/*) p=VENDOR ;; *) p=SYSTEM ;; esac
         printf '%s\t%s\t%s\t%s\n' "$(apex_name "$W/apex/$n.pb" "$n")" "$img" "${f#"$R"}" "$p"
