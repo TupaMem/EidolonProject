@@ -53,6 +53,15 @@ frame and hands it to a window that opens later; the window shows a frame
 that came before the compositor had placed it. Both used to be lost until
 Android drew again.
 
+**On the stock kernel.** Android's common kernels are built without PID
+namespaces, and so is LineageOS's own (`# CONFIG_PID_NS is not set`; found on
+2026-12-22, when the container that had run on the rebuilt kernel ended at once
+on the stock one). There Android's init runs without one: its processes are
+among Arch's, and `stop` ends every process whose root folder is the
+container's. With or without the namespace init has no `CAP_SYS_BOOT` and its
+`/proc/sysrq-trigger` is `/dev/null`, so a "reboot" inside Android ends the
+container and nothing else.
+
 ## Keys
 
 Android's framework does not start without keystore2, and keystore2 needs a

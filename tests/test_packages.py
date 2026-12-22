@@ -611,7 +611,8 @@ class AndroidMiniTests(unittest.TestCase):
         # and load an SELinux policy into the shared kernel.
         self.assertIn("/system/bin/init second_stage", s)
         self.assertNotIn("selinux_setup", s)
-        self.assertIn("unshare -m -p -f", s)
+        self.assertIn("unshare -m $ns --propagation private", s)
+        self.assertIn('ns="-p -f"; [ "$PIDNS" != 0 ] || ns=""', s)
         self.assertIn('androidboot.init_rc = \\"/mnt/eidolon/init.rc\\"'.replace('\\"', '"'), s)
         # init starts with no selinuxfs (its property checks would fail).
         self.assertIn('mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"', s)
@@ -639,7 +640,7 @@ class AndroidMiniTests(unittest.TestCase):
         # root to that namespace's own root (mnt_ns->root). Start the namespace
         # at PID 1's root, then move $N onto /: chroot alone leaves the
         # namespace root at the old root (no /bootstrap-apex).
-        self.assertIn('chroot /proc/1/root /usr/bin/unshare -m -p -f', s)
+        self.assertIn('chroot /proc/1/root /usr/bin/unshare -m $ns', s)
         self.assertIn('chroot /proc/1/root /bin/busybox unshare -m -p -f', s)
         self.assertRegex(s, r'cd "\$N"\nmount --move \. /\n')
         self.assertIn('exec chroot . /system/bin/init second_stage', s)
@@ -816,6 +817,42 @@ class AndroidMiniTests(unittest.TestCase):
                          'kill -9 "$p"; sleep 0.2; running || echo gone\n'   # a zombie of this shell
                          'echo "$$ 1" > "$W/pid"; running || echo other\n', env)
             self.assertEqual(r.stdout.split(), ["alive", "gone", "other"], r.stderr)
+
+    def test_android_cannot_reboot_or_crash_the_phone(self):
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        start = s[s.index("\nstart() {"):s.index("\nkill_rest() {")]
+        # Both ways in go through setpriv; init then ends instead of rebooting.
+        self.assertEqual(start.count("setsid "), 2)
+        self.assertEqual(start.count("setsid setpriv --bounding-set=-sys_boot chroot /proc/1/root"), 2)
+        self.assertIn('mount --bind "$LIVE/dev/null" "$N/proc/sysrq-trigger"', start)
+        self.assertLess(start.index("sysrq-trigger\"; fi"), start.index("exec chroot"))
+
+    def test_a_kernel_without_pid_namespaces(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self.android_root(Path(temp))
+            # There init has the PID that start wrote down; no nsenter -p, which would fail.
+            r = self.lib('nsenter() { echo "$@"; }\nsleep 5 & p=$!; echo "$p $(born "$p")" > "$W/pid"\n'
+                         'echo 0 > "$W/pidns"; [ "$(initpid)" = "$p" ] && echo same; inside true; kill $p\n', env)
+            self.assertRegex(r.stdout, r"^same\n-t \d+ -m -r true\n$", r.stderr)
+            r = self.lib('echo "$PIDNS"\n', dict(env, EIDOLON_ANDROID_PIDNS="0"))
+            self.assertEqual(r.stdout, "0\n", r.stderr)
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs chroot")
+    def test_stop_ends_what_outlived_init(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            r = self.lib('mkdir "$W/root"; mount -t tmpfs x "$W/root" 2>/dev/null || { echo skip; exit 0; }\n'
+                         'for d in bin lib lib64 usr; do [ -e /$d ] && mkdir -p "$W/root/$d" && mount --bind /$d "$W/root/$d"; done\n'
+                         'stat -c %d:%i "$W/root" > "$W/rootid"\n'
+                         'sleep 30 & other=$!\nchroot "$W/root" /bin/sleep 30 & in=$!\nsleep 0.5; kill_rest; sleep 0.2\n'
+                         '[ -z "$(born $in)" ] && echo ended; [ -n "$(born $other)" ] && echo untouched; kill $other\n'
+                         '[ -e "$W/rootid" ] || echo forgotten\n'
+                         # Never the root that everything here runs in.
+                         'stat -Lc %d:%i /proc/self/root > "$W/rootid"; kill_rest; echo alive\n'
+                         'umount -R "$W/root"\n', env)
+            if "skip" not in r.stdout:
+                self.assertEqual(r.stdout.split(), ["ended", "untouched", "forgotten", "alive"], r.stderr)
 
     def run_wait(self, t, *args, found=""):
         """eidolon-wait with stand-ins for Android's getprop, setprop, service and log."""

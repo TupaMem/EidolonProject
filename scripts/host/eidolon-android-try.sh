@@ -82,6 +82,7 @@ sec start
 t0=$(date +%s%N); timeout 200 "$M" start; echo "rc=$? in $(( ($(date +%s%N) - t0) / 1000000 )) ms"
 t0=$(date +%s%N); timeout 200 "$M" graphics; echo "rc=$? in $(( ($(date +%s%N) - t0) / 1000000 )) ms"
 "$M" status
+echo "-- android-mini.log"; tail -n 40 /var/log/eidolon/android-mini.log
 
 sec window
 sock="$(ls -d /run/user/*/wayland-[0-9] 2>/dev/null | head -n 1)"
@@ -117,7 +118,7 @@ a /system/bin/service list
 sec logcat
 a /system/bin/logcat -d -v threadtime 2>&1 | grep -v -E 'auditd|avc:' | tail -n 500
 sec dmesg
-dmesg | grep -E 'init:|binder|kgsl|servicemanager|selinux|SELinux' | tail -n 150
+dmesg | grep -E '\] (init|linkerconfig|apexd|logd|audit)[: ]|binder|servicemanager|selinux|SELinux' | tail -n 250
 
 # What Android's framework finds here: names and settings only, to plan its start.
 sec image

@@ -25,7 +25,13 @@
 # view, so libselinux reports SELinux off to it. The services see the real
 # selinuxfs (servicemanager requires it), mounted by init.eidolon.rc with the
 # files that could load a policy read-only.
-# In its own PID namespace a "reboot" from Android only ends the container.
+# A "reboot" from Android only ends the container: its init runs without
+# CAP_SYS_BOOT, and /proc/sysrq-trigger, with which it would kill every
+# process of the phone or crash the kernel, is /dev/null there.
+# The kernel need not have PID namespaces (Android's common kernels, and so
+# LineageOS's own, are built without them). There Android's processes are
+# among Arch's; /proc/1 is Android's init in the container's own /proc, and
+# stop finds the processes by their root folder.
 #
 # / is a tmpfs with the Lineage root's dirs bound in (read-only as mounted).
 # Shared with Arch: /dev (the host's, plus the container's own binderfs and
@@ -48,6 +54,10 @@ CONF="${EIDOLON_ANDROID_CONF:-/etc/eidolon/android.conf}"
 # machine needs more; it never changes what the result is.
 TIMEOUT="${EIDOLON_ANDROID_TIMEOUT:-60}"
 
+# Its own PID namespace, if the kernel has them (0: not even then, to test).
+PIDNS="${EIDOLON_ANDROID_PIDNS:-1}"
+[ -e /proc/self/ns/pid ] || PIDNS=0
+
 die() { echo "eidolon-android-mini: $*" >&2; exit 1; }
 say() { echo "eidolon-android-mini: $*"; }
 
@@ -61,12 +71,15 @@ running() {  # PID and start time, so a reused PID is not taken for ours
     [ -n "$_t" ] && [ "$(born "$_p")" = "$_t" ]
 }
 pid() { read -r _p _t < "$W/pid"; echo "$_p"; }
-initpid() { pgrep -P "$(pid)" | head -n 1; }
+initpid() {  # in a PID namespace init is the child of unshare, else it took its place
+    if [ "$(cat "$W/pidns" 2>/dev/null)" = 0 ]; then pid; else pgrep -P "$(pid)" | head -n 1; fi
+}
 
 inside() {  # a command in the container's namespaces, by its root
     _i="$(initpid)"
     [ -n "$_i" ] || return 1
-    nsenter -t "$_i" -m -p -r "$@"
+    if [ "$(cat "$W/pidns" 2>/dev/null)" = 0 ]; then nsenter -t "$_i" -m -r "$@"
+    else nsenter -t "$_i" -m -p -r "$@"; fi
 }
 prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
 
@@ -356,6 +369,7 @@ start() {
     [ -d "$R/system/bin" ] || die "no Android root at $R (eidolon-android-mounts start first)"
     [ -f "$INITRC" ] || die "no $INITRC"
     mkdir -p "$W" /var/log/eidolon
+    kill_rest   # of a container whose init ended by itself
     profile
     say "extracting APEX payloads to RAM (once per boot)"
     apexes > "$W/apex.list"
@@ -396,7 +410,7 @@ start() {
     cat > "$W/ns.sh" <<'EOF'
 set -eu
 PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
-R="$4$1"; W="$4$2"; LIVE="$4"; BOOTCONFIG="$5"; TOOLS="$4$3"; N="$W/root"
+R="$4$1"; W="$4$2"; LIVE="$4"; BOOTCONFIG="$5"; TOOLS="$4$3"; PIDNS="$6"; N="$W/root"
 mkdir -p "$N"
 mount -t tmpfs -o mode=0755 root "$N"
 OWN="dev proc sys apex bootstrap-apex linkerconfig data mnt tmp"
@@ -418,6 +432,10 @@ chmod 0755 "$N/dev/binderfs"
 for b in binder hwbinder vndbinder; do chmod 0666 "$N/dev/binderfs/$b"; done
 mount -t proc proc "$N/proc"
 mount --bind "$W/bootconfig" "$N/proc/$BOOTCONFIG"
+# init ends a shutdown with "kill all" and "crash" there; they are for the whole phone.
+if [ -e "$N/proc/sysrq-trigger" ]; then mount --bind "$LIVE/dev/null" "$N/proc/sysrq-trigger"; fi
+# This shell becomes init: what Android does to /proc/1 is meant for init, not for Arch's.
+if [ "$PIDNS" = 0 ]; then mount --bind "$N/proc/$$" "$N/proc/1"; fi
 mount --rbind "$LIVE/sys" "$N/sys"
 # init must start with SELinux off (an empty dir here): with selinuxfs
 # in view its property checks fail, as no policy is loaded. The
@@ -445,22 +463,31 @@ cp -r "$W/rc" "$N/mnt/eidolon/rc"
 cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/eidolon/"
 echo 0 > "$N/mnt/eidolon/deny_unknown"
 cd "$N"
+stat -c %d:%i . > "$W/rootid" || true
 mount --move . /
 exec chroot . /system/bin/init second_stage
 EOF
+    echo "$PIDNS" > "$W/pidns"
+    rm -f "$W/rootid"
+    ns="-p -f"; [ "$PIDNS" != 0 ] || ns=""
+    # shellcheck disable=SC2086
     if [ -d "/proc/1/root$BASE/rootfs" ]; then
-        setsid chroot /proc/1/root /usr/bin/unshare -m -p -f --propagation private \
-            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" "" "$BOOTCONFIG" >> "$LOG" 2>&1 < /dev/null &
+        setsid setpriv --bounding-set=-sys_boot chroot /proc/1/root /usr/bin/unshare -m $ns --propagation private \
+            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" "" "$BOOTCONFIG" "$PIDNS" >> "$LOG" 2>&1 < /dev/null &
     elif [ -d "/proc/1/root/newroot$BASE/rootfs" ]; then
-        PATH=/bin:/sbin:/usr/bin:/usr/sbin setsid chroot /proc/1/root /bin/busybox unshare -m -p -f --propagation private \
-            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" /newroot "$BOOTCONFIG" >> "$LOG" 2>&1 < /dev/null &
+        PATH=/bin:/sbin:/usr/bin:/usr/sbin setsid setpriv --bounding-set=-sys_boot chroot /proc/1/root \
+            /bin/busybox unshare -m $ns --propagation private \
+            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" /newroot "$BOOTCONFIG" "$PIDNS" >> "$LOG" 2>&1 < /dev/null &
     else
         die "cannot find $BASE/rootfs under /proc/1/root or /proc/1/root/newroot"
     fi
     p=$!
     echo "$p $(born "$p")" > "$W/pid"
     say "started (pid $p); log: $LOG, Android's own messages: dmesg"
-    if ! why="$(await boot)"; then
+    why="$(await boot)" && ok=1 || ok=0
+    # A busybox without stat could not tell it from inside.
+    [ -s "$W/rootid" ] || ! running || stat -Lc %d:%i "/proc/$(initpid)/root" > "$W/rootid" || true
+    if [ "$ok" = 0 ]; then
         say "not ready: $why" >&2
         say "left as it is to look at (status, exec); eidolon-android-mini stop ends it" >&2
         return 1
@@ -470,12 +497,29 @@ EOF
     [ -z "$f" ] || say "warning: $f" >&2
 }
 
+kill_rest() {  # what still has the container's / as its root
+    [ -s "$W/rootid" ] || return 0
+    id="$(cat "$W/rootid")"
+    [ "$id" != "$(stat -Lc %d:%i /proc/1/root)" ] && [ "$id" != "$(stat -Lc %d:%i /proc/self/root)" ] || return 0
+    i=0
+    while [ "$i" -lt 100 ]; do
+        left="$(stat -Lc '%d:%i %n' /proc/[0-9]*/root 2>/dev/null | sed -n "s|^$id /proc/\([0-9]*\)/root\$|\1|p")"
+        if [ -z "$left" ]; then rm -f "$W/rootid"; return 0; fi
+        # shellcheck disable=SC2086
+        kill -9 $left 2>/dev/null || true
+        i=$((i + 1))
+        sleep 0.1
+    done
+    die "these did not end in 10 s: $left"
+}
+
 stop() {
     if running; then
         p="$(pid)"
-        # The namespace's init is the child of unshare; killing it ends
-        # every process in the namespace, and its mounts go with it.
-        pkill -KILL -P "$p" 2>/dev/null || kill "$p" 2>/dev/null || true
+        # Killing init ends every process of its PID namespace, if it has
+        # one, and its mounts go with it; kill_rest ends the others.
+        if [ "$(cat "$W/pidns" 2>/dev/null)" = 0 ]; then kill -9 "$p" 2>/dev/null || true
+        else pkill -KILL -P "$p" 2>/dev/null || kill "$p" 2>/dev/null || true; fi
         i=0
         while running; do
             i=$((i + 1))
@@ -484,7 +528,8 @@ stop() {
             sleep 0.1
         done
     fi
-    rm -f "$W/pid"
+    kill_rest
+    rm -f "$W/pid" "$W/pidns"
     detach
     close_nodes
     for b in binder hwbinder vndbinder; do
