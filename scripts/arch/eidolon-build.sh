@@ -105,6 +105,9 @@ thermal_guard() {
             kill -CONT -- "-$g" 2>/dev/null; paused=0
             echo "eidolon-build: $(date -u +%T) cooled (CPU ${cpu} °C, battery ${bat} °C): build goes on" >> "$log"
         fi
+        # runuser stops itself when it sees its child stopped, which can
+        # happen after the CONT above: the build then hangs for good.
+        [ "$paused" = 1 ] || kill -CONT -- "-$g" 2>/dev/null || true
         sleep "${EIDOLON_BUILD_TEMP_EVERY:-5}"
     done
     [ "$paused" = 0 ] || kill -CONT -- "-$g" 2>/dev/null || true

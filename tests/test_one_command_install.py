@@ -255,6 +255,16 @@ class PhoneBuildTests(unittest.TestCase):
             self.assertIn("build paused", log.read_text())
             self.assertIn("build goes on", log.read_text())
 
+    def test_a_build_left_stopped_is_resumed(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            code = ('setsid sleep 30 & g=$!\n'
+                    'thermal_guard "$g" "$LOG" & t=$!\n'
+                    'sleep 0.5; kill -STOP -- "-$g"; sleep 1; ps -o stat= -p "$g"\n'
+                    'kill "$g"; wait "$t"\n')
+            r = self.lib(code, {"EIDOLON_THERMAL": d, "LOG": str(Path(d) / "log"),
+                                "EIDOLON_BUILD_TEMP_EVERY": "0.3"})
+            self.assertFalse(r.stdout.split()[0].startswith("T"), r.stdout + r.stderr)
+
     def test_makepkg_runs_niced_in_its_own_group(self) -> None:
         s = BUILD.read_text()
         self.assertIn("setsid nice -n 19 ionice -c 3 runuser", s)
