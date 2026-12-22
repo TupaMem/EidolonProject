@@ -1,21 +1,25 @@
 name: Android tools (NDK)
 
-# Small Android binaries for the container (eidolon-android-mini), built with
-# the runner's preinstalled NDK. Runs only when their sources change, or by
-# hand. A run on main (or by hand with "release") publishes them as the
-# GitHub release "android-tools", which the phone downloads itself
-# (eidolon-android-fetch, the installer's android set); the artifacts stay for
-# scripts/host/eidolon-build-aaudio-sink.sh --from-ci.
+# Small Android binaries for the container (eidolon-android-mini), built from
+# the inputs pinned in packages/eidolon-android/android-tools.lock
+# (ci/android/build_tools.sh): built twice, compared, and checked against the
+# sums in that file. Runs only when their sources change, or by hand. A run
+# on main (or by hand with "release") publishes them as the GitHub release
+# "android-tools-VERSION", which is never replaced: the phone
+# (eidolon-android-fetch) takes only the files whose sums its own lock file
+# names. The artifact is for scripts/host/eidolon-build-aaudio-sink.sh --from-ci.
 on:
   push:
     paths:
       - packages/eidolon-android/aaudio-sink/**
       - packages/eidolon-android/composer/**
+      - packages/eidolon-android/android-tools.lock
+      - ci/android/**
       - .github/workflows/android-tools.yml
   workflow_dispatch:
     inputs:
       release:
-        description: "Publish the binaries as the android-tools release (a run on main always does)"
+        description: "Publish the binaries as the release android-tools-VERSION (a run on main always does)"
         type: boolean
         default: false
 
@@ -23,133 +27,36 @@ permissions:
   contents: read
 
 jobs:
-  aaudio-sink:
+  build:
     name: eidolon Android tools
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
 
-      - name: Build
-        run: |
-          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          echo "NDK: $ndk"
-          cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
-          mkdir -p out
-          src=packages/eidolon-android/aaudio-sink
-          "$cc" -O2 -Wall -Wextra -o out/eidolon-aaudio-sink $src/eidolon-aaudio-sink.c -laaudio -lm
-          "$cc" -O2 -Wall -Wextra -o out/eidolon-binder-stub $src/eidolon-binder-stub.c -lbinder_ndk -ldl
-          file out/eidolon-*
-          (cd out && sha256sum eidolon-aaudio-sink eidolon-binder-stub | tee eidolon-android-tools.sha256)
+      - name: Build twice, compare, check against the lock file
+        run: bash ci/android/build_tools.sh out "$RUNNER_TEMP/android-tools"
 
       - name: Upload
+        # Also when only the sums in the lock file are out of date.
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: eidolon Android tools
+          name: eidolon-android-tools
           path: out/
-          retention-days: 14
-
-  aosp-aidl:
-    # The graphics HAL interfaces (composer3, graphics.common, common) of the
-    # newest Android 16 tag in AOSP, as .aidl and as NDK C++ made by the SDK's
-    # aidl: for the windowed-app compositor (eidolon composer3 service).
-    name: AOSP graphics AIDL (NDK)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-
-      - name: Fetch interfaces
-        run: |
-          url=https://android.googlesource.com/platform/hardware/interfaces
-          tag="$(git ls-remote --tags "$url" 'refs/tags/android-16.0.0_r*' | sed -n 's#.*refs/tags/\(android-16\.0\.0_r[0-9]*\)$#\1#p' | sort -V | tail -n 1)"
-          echo "tag: $tag"
-          git clone -q --depth 1 --filter=blob:none --sparse --branch "$tag" "$url" hi
-          git -C hi sparse-checkout set graphics/composer/aidl graphics/common/aidl common/aidl drm/common/aidl
-          mkdir -p out
-          echo "$tag" > out/TAG
-          cp -r hi/graphics/composer/aidl out/composer-aidl
-          cp -r hi/graphics/common/aidl out/common-graphics-aidl
-          cp -r hi/common/aidl out/common-aidl
-          cp -r hi/drm/common/aidl out/drm-aidl
-          # The NDK has libbinder_ndk's C headers but not its C++ helpers
-          # (binder_interface_utils.h, binder_enums.h, ...) the generated
-          # code uses: take them from frameworks/native at the same tag.
-          git clone -q --depth 1 --filter=blob:none --sparse --branch "$tag" \
-              https://android.googlesource.com/platform/frameworks/native fn
-          git -C fn sparse-checkout set libs/binder/ndk/include_cpp
-          cp -r fn/libs/binder/ndk/include_cpp out/binder-include-cpp
-          ls out/binder-include-cpp/android
-          ls out/composer-aidl/aidl_api/android.hardware.graphics.composer3 out/common-graphics-aidl/aidl_api/android.hardware.graphics.common out/common-aidl/aidl_api/android.hardware.common
-
-      - name: Generate NDK sources
-        run: |
-          aidl="$(ls -d "$ANDROID_HOME"/build-tools/*/aidl | sort -V | tail -n 1)"
-          echo "aidl: $aidl"; "$aidl" --version || true
-          api() { ls -d "$1"/[0-9]* | sort -V | tail -n 1; }
-          c3="$(api out/composer-aidl/aidl_api/android.hardware.graphics.composer3)"
-          gc="$(api out/common-graphics-aidl/aidl_api/android.hardware.graphics.common)"
-          cm="$(api out/common-aidl/aidl_api/android.hardware.common)"
-          dr="$(api out/drm-aidl/aidl_api/android.hardware.drm.common)"
-          echo "composer3 $c3, graphics.common $gc, common $cm, drm $dr" | tee out/VERSIONS
-          gen() {  # DIR [NAME-PATTERN]: that frozen version's .aidl, the others as imports
-              v="${1##*/}"; h="$(tail -n 1 "$1/.hash" 2>/dev/null || true)"
-              find "$1" -name "${2:-*}.aidl" | sort > files.txt
-              "$aidl" --lang=ndk --structured --stability=vintf -v "$v" ${h:+--hash "$h"} \
-                  -I "$c3" -I "$gc" -I "$cm" -I "$dr" -o out/ndk/src -h out/ndk/include $(cat files.txt)
-          }
-          gen "$cm"; gen "$gc"; gen "$dr"; gen "$c3"
-          find out/ndk -type f | wc -l
-          find out/ndk -name '*.h' | head -n 20
-
-      - name: Build eidolon-composer
-        run: |
-          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          cxx="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
-          src=packages/eidolon-android/composer
-          mkdir -p out/bin
-          "$cxx" -std=c++17 -O2 -Wall -Wno-unused-parameter -DBINDER_STABILITY_SUPPORT \
-              -I "$src/include" -I out/binder-include-cpp -I out/ndk/include \
-              -o out/bin/eidolon-composer "$src/eidolon-composer.cpp" $(find out/ndk/src -name '*.cpp') \
-              -static-libstdc++ -lbinder_ndk -llog -ldl \
-              -Wl,--unresolved-symbols=ignore-in-object-files
-          file out/bin/eidolon-composer
-          (cd out/bin && sha256sum eidolon-composer > eidolon-composer.sha256)
-          # Which AOSP interfaces it was built from, for the release's record.
-          cp out/TAG out/bin/AOSP_TAG
-          cp out/VERSIONS out/bin/AOSP_VERSIONS
-
-      - name: Upload eidolon-composer
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: eidolon-composer
-          path: out/bin/
-          retention-days: 14
-
-      - name: Print the composer3 API (readable in the job log)
-        run: |
-          c3="$(ls -d out/composer-aidl/aidl_api/android.hardware.graphics.composer3/[0-9]* | sort -V | tail -n 1)"
-          for f in $(find "$c3" -name '*.aidl' | sort); do
-              echo "===== ${f#$c3/}"
-              sed -e '/^\/\/\/\/\/\//d' -e '/^ *\/\/ /d' -e '/^$/d' "$f" | grep -v '^\(/\*\| \*\)'
-          done
-
-      - name: Upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: aosp-graphics-aidl
-          path: out/
+          if-no-files-found: ignore
           retention-days: 14
 
   release:
-    # The rolling release "android-tools": the three binaries, SHA256SUMS,
-    # BUILD_INFO, and the Apache License 2.0 with a NOTICE, since
-    # eidolon-composer carries code generated from AOSP's Apache-2.0
-    # interfaces. Replaced whole on each publish.
+    # android-tools-VERSION: the binaries, SHA256SUMS, BUILD_INFO, and the
+    # Apache License 2.0 with a NOTICE, since eidolon-composer carries code
+    # generated from AOSP's Apache-2.0 interfaces. A version that is there
+    # already must hold the same files; it is never replaced.
     name: Publish the android-tools release
-    needs: [aaudio-sink, aosp-aidl]
+    needs: [build]
     if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -157,45 +64,50 @@ jobs:
       contents: write
       actions: read
     steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
       - name: Collect, check and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "eidolon Android tools" -D a
-          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n eidolon-composer -D c
-          (cd a && sha256sum -c eidolon-android-tools.sha256)
-          (cd c && sha256sum -c eidolon-composer.sha256)
+          lock=packages/eidolon-android/android-tools.lock
+          pin() { sed -n "s/^$1=//p" "$lock"; }
+          tag="android-tools-$(pin VERSION)"
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n eidolon-android-tools -D a
           mkdir rel
-          cp a/eidolon-aaudio-sink a/eidolon-binder-stub c/eidolon-composer rel/
-          for f in rel/eidolon-*; do
-            file -b "$f" | grep -q 'ELF 64-bit.*ARM aarch64' || { echo "$f is not an aarch64 ELF" >&2; exit 1; }
-          done
-          (cd rel && sha256sum eidolon-* > SHA256SUMS)
+          cp a/eidolon-aaudio-sink a/eidolon-audio-init a/eidolon-binder-stub a/eidolon-composer rel/
+          sed -n 's/^sha256 \([0-9a-f]*\) /\1  /p' "$lock" > rel/SHA256SUMS
+          (cd rel && sha256sum -c SHA256SUMS)
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -D there
+            cmp there/SHA256SUMS rel/SHA256SUMS || { echo "$tag is published with other files: raise VERSION" >&2; exit 1; }
+            echo "$tag is published already, with these files"
+            exit 0
+          fi
           {
             echo "commit=$GITHUB_SHA"
-            echo "ref=$GITHUB_REF_NAME"
             echo "run=$GITHUB_RUN_ID"
-            echo "aosp_tag=$(cat c/AOSP_TAG)"
-            echo "aosp_versions=$(cat c/AOSP_VERSIONS)"
-            echo "built=$(date -u +%FT%TZ)"
+            grep -v '^#' "$lock"
           } > rel/BUILD_INFO
           curl -fsSL https://www.apache.org/licenses/LICENSE-2.0.txt -o rel/LICENSE
           grep -q "Apache License" rel/LICENSE && grep -q "Version 2.0, January 2004" rel/LICENSE
           {
             echo "eidolon-composer contains C++ code generated by AOSP's aidl tool from the"
-            echo "Android graphics HAL interfaces (platform/hardware/interfaces, tag $(cat c/AOSP_TAG))"
+            echo "Android graphics HAL interfaces (platform/hardware/interfaces, tag $(pin AOSP_TAG))"
             echo "and headers from platform/frameworks/native (libs/binder/ndk/include_cpp), both"
             echo "Copyright The Android Open Source Project, licensed under the Apache License,"
             echo "Version 2.0 (see LICENSE), and LLVM's libc++ (Apache-2.0 WITH LLVM-exception)"
             echo "from the Android NDK, linked statically."
-            echo "eidolon-binder-stub and eidolon-aaudio-sink link only to the NDK's system libraries."
+            echo "The other binaries link only to the NDK's system libraries."
             echo "The Eidolon Project's own sources have no license yet; see the repository."
             echo "Built from commit $GITHUB_SHA of https://github.com/$GITHUB_REPOSITORY."
           } > rel/NOTICE
-          cat rel/SHA256SUMS rel/BUILD_INFO
-          gh release delete android-tools -R "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
-          gh release create android-tools -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Android tools (rolling, untested)" \
-            --notes "Binaries for the small Android in Eidolon (eidolon-android-mini), built by android-tools.yml run $GITHUB_RUN_ID from $GITHUB_SHA. The phone downloads them with eidolon-android-fetch. Experimental: not tested as a release yet. See NOTICE and LICENSE." \
+          cat rel/BUILD_INFO
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Android tools $(pin VERSION)" \
+            --notes "Binaries for the small Android in Eidolon (eidolon-android-mini), built by android-tools.yml run $GITHUB_RUN_ID from $GITHUB_SHA. The phone downloads them with eidolon-android-fetch. Experimental. See NOTICE and LICENSE." \
             rel/*

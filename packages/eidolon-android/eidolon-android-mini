@@ -2,16 +2,20 @@
 # A small Android next to Arch: LineageOS's own init, but reading only our
 # init.rc (androidboot.init_rc), so it starts the services the vendor HALs
 # need and nothing else: no zygote, no SurfaceFlinger, no ueventd.
-# NOT TESTED ON A PHONE YET (2026-12-19). The first user is sound: the ADSP
-# audio PD listener, the audio HAL and audioserver.
+# Which services, device nodes and properties an image needs is data, in
+# profiles (docs/ANDROID_APPS.md).
 #
 #   eidolon-android-mini start   after eidolon-android-mounts start: APEXes, /dev,
 #                             /proc and /data for the container, then init in
-#                             its own mount and PID namespaces (background)
+#                             its own mount and PID namespaces (background).
+#                             Returns once every boot step has reported ready,
+#                             or fails and names the step and what it waited for
 #   eidolon-android-mini stop    stop that init (and so every service under it)
-#   eidolon-android-mini status  whether it runs, and its services
+#   eidolon-android-mini status  whether it runs, its boot steps and services
 #   eidolon-android-mini graphics  start SurfaceFlinger on eidolon-composer, whose
-#                             displays eidolon-android-window shows as windows
+#                             displays eidolon-android-window shows as windows;
+#                             returns once SurfaceFlinger is registered
+#   eidolon-android-mini exec CMD...  run a command inside the container
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
 # phone's partitions from fstab and loads an SELinux policy into the shared
@@ -28,25 +32,97 @@
 # /apex (init mounts the APEX payloads, read-only from RAM, on loop devices
 # set up here; see apex.rc), /linkerconfig, /data (tmpfs: nothing Android writes is kept), /mnt.
 set -eu
+LC_ALL=C; export LC_ALL   # the same order of files everywhere
 
 BASE="${EIDOLON_ANDROID_BASE:-/run/eidolon/android}"
 R="$BASE/rootfs"
 W="$BASE/mini"
-RC="${EIDOLON_ANDROID_RC:-/usr/lib/eidolon/android/init.eidolon.rc}"
+INITRC="${EIDOLON_ANDROID_RC:-/usr/lib/eidolon/android/init.eidolon.rc}"
 LOG=/var/log/eidolon/android-mini.log
 LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
-# profile: device nodes the vendor HALs open as Android users (audio,
-# media, audioserver); Arch's udev gives them root or Arch groups, whose ids
-# mean nothing to Android. Opened up only while the container runs.
-OPEN_NODES="/dev/snd/* /dev/fastrpc-* /dev/dma_heap/* /dev/aud_pasthru_adsp /dev/apr_apps2 /dev/msm_audio_* /dev/kgsl-3d0"
+PROFILES="${EIDOLON_ANDROID_PROFILES:-/usr/lib/eidolon/android/profiles}"
+CONF="${EIDOLON_ANDROID_CONF:-/etc/eidolon/android.conf}"
+# How long a boot step may take before start and graphics give up. A slow
+# machine needs more; it never changes what the result is.
+TIMEOUT="${EIDOLON_ANDROID_TIMEOUT:-60}"
 
 die() { echo "eidolon-android-mini: $*" >&2; exit 1; }
 say() { echo "eidolon-android-mini: $*"; }
 
-running() { [ -s "$W/pid" ] && kill -0 "$(cat "$W/pid")" 2>/dev/null; }
+born() {  # start time of a live PID; nothing for one that ended (a zombie of this shell)
+    sed -n -e 's/.*) //' -e '/^[^ZX]/p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20
+}
+
+running() {  # PID and start time, so a reused PID is not taken for ours
+    [ -s "$W/pid" ] || return 1
+    read -r _p _t < "$W/pid" || true
+    [ -n "$_t" ] && [ "$(born "$_p")" = "$_t" ]
+}
+pid() { read -r _p _t < "$W/pid"; echo "$_p"; }
+initpid() { pgrep -P "$(pid)" | head -n 1; }
+
+inside() {  # a command in the container's namespaces, by its root
+    _i="$(initpid)"
+    [ -n "$_i" ] || return 1
+    nsenter -t "$_i" -m -p -r "$@"
+}
+prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
+
+profile() {  # the image's profile, then the machine's own settings over it
+    NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""
+    AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH="";
+    PROFILE="${EIDOLON_ANDROID_PROFILE:-}"
+    if [ -z "$PROFILE" ] && [ -f "$CONF" ]; then PROFILE="$(sed -n 's/^PROFILE="\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}$/\1/p' "$CONF")"; fi
+    if [ -z "$PROFILE" ]; then
+        for f in "$PROFILES"/*.conf; do
+            m="$(sed -n 's/^MATCH="\(.*\)"$/\1/p' "$f")"
+            if [ -n "$m" ] && [ -e "$R$m" ]; then PROFILE="${f##*/}"; PROFILE="${PROFILE%.conf}"; break; fi
+        done
+    fi
+    [ -n "$PROFILE" ] || die "no profile in $PROFILES fits this Android root; set PROFILE= in $CONF"
+    [ -f "$PROFILES/$PROFILE.conf" ] || die "no profile $PROFILES/$PROFILE.conf"
+    . "$PROFILES/$PROFILE.conf"
+    if [ -f "$CONF" ]; then . "$CONF"; fi
+    case "$SCREEN" in *[!0-9x@]*|"") die "profile $PROFILE: bad SCREEN '$SCREEN' (want WIDTHxHEIGHT@DPI)" ;; esac
+    say "profile $PROFILE"
+}
+
+open_nodes() {  # let Android's users open the profile's nodes, and note the old modes
+    : > "$W/modes"
+    for n in $NODES; do
+        [ -e "$n" ] || continue
+        echo "$(stat -c %a "$n") $n" >> "$W/modes"
+        chmod 0666 "$n"
+    done
+}
+close_nodes() {
+    [ -f "$W/modes" ] || return 0
+    while read -r m n; do [ -e "$n" ] && chmod "$m" "$n"; done < "$W/modes"
+    rm -f "$W/modes"
+}
+
+await() {  # NAME: until eidolon.NAME.ready is 1; what failed or hangs, if not
+    i=0
+    # Each step has its own limit inside; this one is for a hang outside them.
+    while [ "$i" -lt $((TIMEOUT * 15)) ]; do
+        running || { echo "init ended, see $LOG and dmesg"; return 1; }
+        [ "$(prop "eidolon.$1.ready")" = 1 ] && return 0
+        f="$(prop eidolon.failed)"
+        [ -z "$f" ] || { echo "$f"; return 1; }
+        i=$((i + 1))
+        sleep 0.2
+    done
+    echo "no answer in $((TIMEOUT * 3))s; last step: $(prop eidolon.step)"
+    return 1
+}
 
 apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE
     mkdir -p "$W/apex"
+    for f in "$R"/system/apex/*/apex_manifest.pb; do
+        [ -f "$f" ] || continue
+        f="${f%/*}"
+        printf '%s\t%s\t%s\t%s\n' "${f##*/}" - "${f#"$R"}" SYSTEM
+    done
     for f in "$R"/system/apex/*.apex "$R"/system/apex/*.capex "$R"/vendor/apex/*.apex "$R"/vendor/apex/*.capex; do
         [ -f "$f" ] || continue
         n="${f##*/}"; n="${n%.*}"
@@ -79,6 +155,11 @@ apex_rc() {  # loop devices for the APEXes, and the rc that mounts them
         echo "on early-init"
         echo "    mount tmpfs tmpfs /apex nodev nosuid mode=0755"
         while IFS="$tab" read -r n img path part; do
+            if [ -d "$R$path" ]; then   # an APEX that is a plain directory
+                echo "    mkdir /apex/$n 0755"
+                echo "    mount none $path /apex/$n bind"
+                continue
+            fi
             d="$(losetup -f --show -r "$img")" || { echo "no loop device for $n" >&2; continue; }
             echo "$d" >> "$W/loops"
             t="$(blkid -o value -s TYPE "$d" 2>/dev/null || true)"
@@ -98,40 +179,72 @@ apex_rc() {  # loop devices for the APEXes, and the rc that mounts them
     } > "$W/apex-info-list.xml"
 }
 
-rc_files() {  # our init.rc, each imported rc copied in with a seclabel
+take_rc() {  # FILE of the Android root: a copy in $W/rc, and its import line
+    f="$1"; n="${f##*/}"
+    [ -f "$R$f" ] || { echo "eidolon-android-mini: this image has no $f" >&2; return 0; }
     # With no policy init cannot work out a service's SELinux context (it
     # failed with ENOENT, which init does not even log), so no service
     # started. A seclabel skips that; with no policy the kernel takes any.
+    # No service is critical here: a crash loop would end the whole
+    # container (init "reboots" it).
+    sed -e "/^service /a seclabel $LABEL" -e '/^[[:space:]]*critical/d' "$R$f" > "$W/rc/$n"
+    echo "import /mnt/eidolon/rc/$n"
+}
+
+step() {  # NAME SERVICE...: rc lines that hold init until these binder services are there
+    echo "    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $TIMEOUT $*"
+}
+
+rc_files() {  # our init.rc, each imported rc copied in with a seclabel
     rm -rf "$W/rc"; mkdir -p "$W/rc"
-    while IFS= read -r line; do
-        case "$line" in
-            "import /mnt/eidolon/"*) echo "$line" ;;
-            "import /"*)
-                f="${line#import }"; n="${f##*/}"
-                if [ -f "$R$f" ]; then
-                    # No service is critical here: a crash loop would end
-                    # the whole container (init "reboots" it).
-                    sed -e "/^service /a seclabel $LABEL" -e '/^[[:space:]]*critical/d' "$R$f" > "$W/rc/$n"
-                    echo "import /mnt/eidolon/rc/$n"
-                else
-                    echo "$line"
-                fi ;;
-            *) echo "$line" ;;
-        esac
-    done < "$RC" > "$W/init.rc"
-    # eidolon.graphics=1 (eidolon-android-mini graphics) starts the vendor's
-    # graphics allocator, whatever its service is called, eidolon-composer
-    # and SurfaceFlinger.
     {
+        while IFS= read -r line; do
+            case "$line" in
+                "import /mnt/eidolon/"*) echo "$line" ;;
+                "import /"*) take_rc "${line#import }" ;;
+                "service eidolon_composer "*) echo "$line $SCREEN" ;;
+                "service eidolon_binder_stub "*) echo "$line" $STUBS ;;
+                *) echo "$line" ;;
+            esac
+        done < "$INITRC"
+        for f in $RC; do take_rc "$f"; done
+    } > "$W/init.rc"
+    # One order, the same at every start: init runs these actions one by
+    # one, and each step ends only when its services have registered.
+    {
+        echo "# written by eidolon-android-mini from the profile $PROFILE"
+        echo "on early-init"
+        for kv in $PROPS; do echo "    setprop ${kv%%=*} ${kv#*=}"; done
+        echo "on init"
+        echo "    start logd"
+        echo "    start servicemanager"
+        for n in $START_INIT; do echo "    start $n"; done
+        step servicemanager manager
+        echo "    start system_suspend"
+        if [ -n "$STUBS" ]; then
+            echo "    start eidolon_binder_stub"
+            step stubs $(for kv in $STUBS; do echo "${kv%%=*}"; done)
+        fi
+        echo "on boot"
+        for n in $START_BOOT; do echo "    start $n"; done
+        # shellcheck disable=SC2086
+        [ -z "$WAIT_BOOT" ] || step services $WAIT_BOOT
+        [ "$AUDIO_VOLUME" != 1 ] || echo "    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $TIMEOUT --run audio_volume /data/local/tmp/eidolon-audio-volume"
+        step boot
+        # eidolon.graphics=1 (eidolon-android-mini graphics) starts the
+        # vendor's graphics allocator, whatever its service is called,
+        # eidolon-composer and SurfaceFlinger, in this order.
         echo "on property:eidolon.graphics=1"
-        # eidolon-android-window copies frames on the CPU; UBWC is compressed.
-        echo "    setprop vendor.gralloc.disable_ubwc 1"
+        for kv in $GRAPHICS_PROPS; do echo "    setprop ${kv%%=*} ${kv#*=}"; done
         for f in "$W"/rc/*allocator*.rc; do
             [ -f "$f" ] && awk '/^service /{print "    start " $2}' "$f"
         done
+        echo "    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/eidolon-wait $TIMEOUT --run stride /data/local/tmp/eidolon-composer --stride $SCREEN"
         echo "    start eidolon_composer"
+        step composer android.hardware.graphics.composer3.IComposer/default
         echo "    start surfaceflinger"
-    } > "$W/rc/eidolon-graphics.rc"
+        step graphics SurfaceFlinger
+    } > "$W/rc/eidolon-steps.rc"
 }
 
 sku_line() {  # androidboot.product.vendor.sku, if the bootloader gave none
@@ -140,6 +253,7 @@ sku_line() {  # androidboot.product.vendor.sku, if the bootloader gave none
     # take it from EIDOLON_ANDROID_SKU, or from the one sku_ dir there is.
     grep -q 'androidboot.product.vendor.sku' /proc/bootconfig 2>/dev/null && return 0
     sku="${EIDOLON_ANDROID_SKU:-}"
+    [ -n "$sku" ] || [ -d "$R/vendor/etc/audio" ] || return 0   # not this kind of HAL
     if [ -z "$sku" ]; then
         # A vendor build serves several SoCs (sku_sun, sku_tuna, ...): take
         # the one the running sound card or SoC is named after.
@@ -163,15 +277,23 @@ sku_line() {  # androidboot.product.vendor.sku, if the bootloader gave none
 start() {
     running && die "already running (pid $(cat "$W/pid"))"
     [ -d "$R/system/bin" ] || die "no Android root at $R (eidolon-android-mounts start first)"
-    [ -f "$RC" ] || die "no $RC"
+    [ -f "$INITRC" ] || die "no $INITRC"
     mkdir -p "$W" /var/log/eidolon
+    profile
     say "extracting APEX payloads to RAM (once per boot)"
     apexes > "$W/apex.list"
     apex_rc
     rc_files
     # The service's own copy of the bootconfig, with our init.rc.
-    { cat /proc/bootconfig 2>/dev/null; echo 'androidboot.init_rc = "/mnt/eidolon/init.rc"'; sku_line; } > "$W/bootconfig"
-    for n in $OPEN_NODES; do [ -e "$n" ] && chmod 0666 "$n"; done
+    # A kernel without /proc/bootconfig gets the same on its command line.
+    if [ -e /proc/bootconfig ]; then
+        BOOTCONFIG=bootconfig
+        { cat /proc/bootconfig; echo 'androidboot.init_rc = "/mnt/eidolon/init.rc"'; sku_line; } > "$W/bootconfig"
+    else
+        BOOTCONFIG=cmdline
+        echo "$(cat /proc/cmdline) androidboot.init_rc=/mnt/eidolon/init.rc" > "$W/bootconfig"
+    fi
+    open_nodes
     # Outside /run/eidolon (root-only): eidolon-android-window runs as the
     # desktop user and binds the socket here. Sticky so only its owner unlinks.
     mkdir -p /dev/socket /dev/__properties__ /dev/binderfs /run/eidolon-android-sock
@@ -196,7 +318,7 @@ start() {
     cat > "$W/ns.sh" <<'EOF'
 set -eu
 PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
-R="$4$1"; W="$4$2"; LIVE="$4"; N="$W/root"
+R="$4$1"; W="$4$2"; LIVE="$4"; BOOTCONFIG="$5"; TOOLS="$4$3"; N="$W/root"
 mkdir -p "$N"
 mount -t tmpfs -o mode=0755 root "$N"
 OWN="dev proc sys apex bootstrap-apex linkerconfig data mnt tmp"
@@ -217,12 +339,13 @@ mount -t binder binder "$N/dev/binderfs"
 chmod 0755 "$N/dev/binderfs"
 for b in binder hwbinder vndbinder; do chmod 0666 "$N/dev/binderfs/$b"; done
 mount -t proc proc "$N/proc"
-mount --bind "$W/bootconfig" "$N/proc/bootconfig"
+mount --bind "$W/bootconfig" "$N/proc/$BOOTCONFIG"
 mount --rbind "$LIVE/sys" "$N/sys"
 # init must start with SELinux off (an empty dir here): with selinuxfs
 # in view its property checks fail, as no policy is loaded. The
 # services get the real selinuxfs later, from init.eidolon.rc.
-mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"
+# A kernel that runs without SELinux has no such dir.
+if [ -d "$N/sys/fs/selinux" ]; then mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"; fi
 mount -t tmpfs -o mode=0755 linkerconfig "$N/linkerconfig"
 mount -t tmpfs -o mode=0771 data "$N/data"
 # Our own Android binaries (eidolon-binder-stub, eidolon-aaudio-sink),
@@ -235,7 +358,7 @@ mount -t tmpfs -o mode=0755 mnt "$N/mnt"
 mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
 # Where eidolon-android-window (Arch) listens for the frames of eidolon-composer.
 mount --bind "$LIVE/run/eidolon-android-sock" "$N/mnt/eidolon/sock"
-cp "$W/init.rc" "$N/mnt/eidolon/init.rc"
+cp "$W/init.rc" "$TOOLS/eidolon-wait" "$N/mnt/eidolon/"
 cp -r "$W/rc" "$N/mnt/eidolon/rc"
 cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/eidolon/"
 echo 0 > "$N/mnt/eidolon/deny_unknown"
@@ -245,30 +368,43 @@ exec chroot . /system/bin/init second_stage
 EOF
     if [ -d "/proc/1/root$BASE/rootfs" ]; then
         setsid chroot /proc/1/root /usr/bin/unshare -m -p -f --propagation private \
-            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "$RC" "" >> "$LOG" 2>&1 < /dev/null &
+            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" "" "$BOOTCONFIG" >> "$LOG" 2>&1 < /dev/null &
     elif [ -d "/proc/1/root/newroot$BASE/rootfs" ]; then
         PATH=/bin:/sbin:/usr/bin:/usr/sbin setsid chroot /proc/1/root /bin/busybox unshare -m -p -f --propagation private \
-            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "$RC" /newroot >> "$LOG" 2>&1 < /dev/null &
+            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" /newroot "$BOOTCONFIG" >> "$LOG" 2>&1 < /dev/null &
     else
         die "cannot find $BASE/rootfs under /proc/1/root or /proc/1/root/newroot"
     fi
-    echo $! > "$W/pid"
-    sleep 2
-    running || die "init stopped at once, see $LOG"
-    say "running (pid $(cat "$W/pid")); log: $LOG, Android's own messages: dmesg"
+    p=$!
+    echo "$p $(born "$p")" > "$W/pid"
+    say "started (pid $p); log: $LOG, Android's own messages: dmesg"
+    if ! why="$(await boot)"; then
+        say "not ready: $why" >&2
+        say "left as it is to look at (status, exec); eidolon-android-mini stop ends it" >&2
+        return 1
+    fi
+    say "ready: $(prop eidolon.steps)"
+    f="$(prop eidolon.warning)"
+    [ -z "$f" ] || say "warning: $f" >&2
 }
 
 stop() {
     if running; then
-        p="$(cat "$W/pid")"
+        p="$(pid)"
         # The namespace's init is the child of unshare; killing it ends
         # every process in the namespace, and its mounts go with it.
-        pkill -KILL -P "$p" 2>/dev/null || true
-        sleep 1
-        kill "$p" 2>/dev/null || true
+        pkill -KILL -P "$p" 2>/dev/null || kill "$p" 2>/dev/null || true
+        i=0
+        while running; do
+            i=$((i + 1))
+            [ "$i" -le 100 ] || die "init (pid $p) did not end in 10 s"
+            [ "$i" != 50 ] || kill "$p" 2>/dev/null || true
+            sleep 0.1
+        done
     fi
     rm -f "$W/pid"
     detach
+    close_nodes
     for b in binder hwbinder vndbinder; do
         [ "$(readlink "/dev/$b" 2>/dev/null)" = "binderfs/$b" ] && rm -f "/dev/$b"
     done
@@ -278,8 +414,12 @@ stop() {
 
 status() {
     if running; then
-        say "running (pid $(cat "$W/pid"))"
-        ps -o pid,user,args --ppid "$(pgrep -P "$(cat "$W/pid")" | head -n 1)" 2>/dev/null || true
+        say "running (pid $(pid)); steps done: $(prop eidolon.steps)"
+        f="$(prop eidolon.failed)"
+        [ -z "$f" ] || say "failed: $f"
+        f="$(prop eidolon.warning)"
+        [ -z "$f" ] || say "warning: $f"
+        ps -o pid,user,args --ppid "$(initpid)" 2>/dev/null || true
     else
         say "not running"
     fi
@@ -287,9 +427,12 @@ status() {
 
 graphics() {  # SurfaceFlinger with eidolon-composer, frames to eidolon-android-window
     running || die "not running (eidolon-android-mini start first)"
-    p="$(pgrep -P "$(cat "$W/pid")" | head -n 1)"
-    nsenter -t "$p" -m -r /system/bin/setprop eidolon.graphics 1
-    say "graphics starting: run eidolon-android-window in the Wayland session"
+    [ "$(prop eidolon.boot.ready)" = 1 ] || die "the container is not ready yet (eidolon-android-mini status)"
+    inside /system/bin/setprop eidolon.graphics 1
+    why="$(await graphics)" || die "graphics not ready: $why"
+    f="$(prop eidolon.warning)"
+    [ -z "$f" ] || say "warning: $f" >&2
+    say "graphics ready: run eidolon-android-window in the Wayland session"
 }
 
 case "${1:-}" in
@@ -297,5 +440,6 @@ case "${1:-}" in
     graphics) graphics ;;
     stop) stop ;;
     status) status ;;
-    *) die "usage: eidolon-android-mini start|stop|status|graphics" ;;
+    exec) shift; running || die "not running"; inside "$@" ;;
+    *) die "usage: eidolon-android-mini start|stop|status|graphics|exec CMD..." ;;
 esac

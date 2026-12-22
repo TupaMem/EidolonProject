@@ -1,0 +1,41 @@
+#!/system/bin/sh
+# One boot step of the small Android (eidolon-android-mini writes the calls
+# into rc/eidolon-steps.rc). init runs it with "exec", so nothing after a
+# step starts before the step is done: the order is the same at every start.
+#
+#   eidolon-wait LIMIT NAME SERVICE...     until these binder services are registered
+#   eidolon-wait LIMIT --run NAME CMD...   a command that has to have run by now
+#
+# Properties, read by eidolon-android-mini start, graphics and status:
+#   eidolon.step        the step under way
+#   eidolon.steps       the steps done, in order
+#   eidolon.NAME.ready  1 once done
+#   eidolon.failed      the first step that failed, and why; later steps end at once
+#   eidolon.warning     a --run command that failed (the start goes on)
+PATH=/system/bin
+limit="$1"; shift
+run=0
+if [ "$1" = --run ]; then run=1; shift; fi
+name="$1"; shift
+[ -z "$(getprop eidolon.failed)" ] || exit 1
+setprop eidolon.step "$name"
+if [ "$run" = 1 ]; then
+    out="$("$@" 2>&1)" || { log -t eidolon-wait "$name: $out"; setprop eidolon.warning "$name: ${out:-failed}"; exit 0; }
+else
+    i=0
+    for s in "$@"; do
+        while :; do
+            case "$(service check "$s" 2>/dev/null)" in *": found") break ;; esac
+            i=$((i + 1))
+            if [ "$i" -gt $((limit * 10)) ]; then
+                log -t eidolon-wait "step $name: no $s in ${limit}s"
+                setprop eidolon.failed "step $name: no $s in ${limit}s"
+                exit 1
+            fi
+            sleep 0.1
+        done
+    done
+fi
+done="$(getprop eidolon.steps)"
+setprop eidolon.steps "${done:+$done }$name"
+setprop "eidolon.$name.ready" 1

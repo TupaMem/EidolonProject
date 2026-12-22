@@ -1,7 +1,6 @@
 # The only init script the small Android reads (androidboot.init_rc set by
 # eidolon-android-mini): the services the vendor HALs need and nothing else.
-# NOT TESTED ON A PHONE YET. LineageOS's own rc files are imported as they
-# are, so a newer LineageOS brings its own service lines along.
+# LineageOS's own rc files are imported as they are, so a newer LineageOS brings its own service lines along.
 # Written at start: mounts every APEX on /apex and writes the linker config.
 import /mnt/eidolon/apex.rc
 import /system/etc/init/logd.rc
@@ -11,21 +10,13 @@ import /system/etc/init/servicemanager.rc
 # turns autosuspend on, and no framework runs here; /sys/power stays
 # root-only, so it cannot write there anyway.
 import /system/etc/init/android.system.suspend-service.rc
-import /vendor/etc/init/vndservicemanager.rc
-# Sound: the ADSP audio PD listener (starts itself at early-init), the
-# audio HAL and audioserver.
-import /vendor/etc/init/vendor.qti.audio-adsprpc-service.rc
-import /vendor/etc/init/audiohalservice_qti.rc
+import /system/etc/init/android.system.suspend@1.0-service.rc
 import /system/etc/init/audioserver.rc
-# Windowed apps (started by eidolon.graphics=1, see eidolon-graphics.rc): the
-# vendor's graphics allocator, our display HAL and SurfaceFlinger. The
-# vendor composer is not imported: it takes DRM, which Arch owns.
-import /vendor/etc/init/vendor.qti.hardware.display.allocator-service.rc
-# Its post-fs-data script sets the gralloc properties (SnapAlloc, dma-buf
-# heaps) by SoC; without them the allocator and mapper disagree on handles.
-import /vendor/etc/init/init.qti.display_boot.rc
 import /system/etc/init/surfaceflinger.rc
-import /mnt/eidolon/rc/eidolon-graphics.rc
+# The vendor's own services come from the profile (RC=, docs/ANDROID_APPS.md).
+# What starts, in which order, and what each step waits for: written at
+# start from the profile.
+import /mnt/eidolon/rc/eidolon-steps.rc
 
 on early-init
     # Android's device daemon sets this once it has walked /sys; we run none (Arch's
@@ -78,11 +69,6 @@ on init
     mkdir /data/vendor/audio/acdbdata/delta 0770 media audio
     mkdir /data/vendor/audio/audio_feature_stats 0770 audio audio
     mkdir /data/vendor/audio/memlog 0770 audio audio
-    start logd
-    start servicemanager
-    start vndservicemanager
-    start system_suspend
-    start eidolon_binder_stub
 
 on late-init
     trigger post-fs-data
@@ -90,26 +76,18 @@ on late-init
 
 on boot
     chown media audio /sys/kernel/snd_card/card_state
-    start vendor.audio-hal-aidl
-    start audioserver
-    start eidolon_audio_volume
-
-# Without framework AudioService, AudioPolicy never gets stream volume
-# ranges or a media volume index; this waits for it and sets both.
-service eidolon_audio_volume /data/local/tmp/eidolon-audio-volume
-    disabled
-    oneshot
-    seclabel u:r:su:s0
 
 # Stand-ins for framework services that native services wait for by name
 # (audioserver waits for "activity" and "sensor_privacy"); every call fails.
-service eidolon_binder_stub /data/local/tmp/eidolon-binder-stub activity=android.app.IActivityManager sensor_privacy=android.hardware.ISensorPrivacyManager
+# eidolon-android-mini adds the profile's STUBS to this line.
+service eidolon_binder_stub /data/local/tmp/eidolon-binder-stub
     user system
     group system
     seclabel u:r:su:s0
 
 # Display HAL for windowed apps: frames go to eidolon-android-window on Arch.
-service eidolon_composer /data/local/tmp/eidolon-composer 1080x2400@420
+# eidolon-android-mini adds the display's size (SCREEN) to this line.
+service eidolon_composer /data/local/tmp/eidolon-composer
     class hal
     user system
     group graphics drmrpc

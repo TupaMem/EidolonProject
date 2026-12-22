@@ -6,9 +6,11 @@
  *
  *   eidolon-android-window [SOCKET]   (default /run/eidolon-android-sock/display)
  *
- * First version: the frame (a gralloc dma-buf) is copied by the CPU into
- * wl_shm. Input back to Android is not done yet.
- * NOT TESTED ON A PHONE YET (2026-12-20).
+ * The frame (a gralloc dma-buf) is copied by the CPU into wl_shm. Input back
+ * to Android is not done yet.
+ *
+ * EIDOLON_WINDOW_THUMB=SECONDS: every so often, when the picture changed, a
+ * small text picture of it on stderr, so that a log shows what was drawn.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -24,15 +26,19 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
 
 #define MAX_DISPLAYS 8
+#define WIRE_MAGIC 0x57444945 /* "EIDW" */
+#define WIRE_VERSION 2
+#define NBUF 4 /* the compositor may hold two; one more is always free */
 #define QTI_MAGIC 0x676d736d /* "gmsm": the Qualcomm gralloc handle */
 
-struct wire_frame {
-    uint32_t magic, type, display, width, height;
+struct wire_frame { /* WireFrame in eidolon-composer.cpp: change both */
+    uint32_t magic, version, seq, display, width, height, stride;
     int32_t format;
     uint32_t nfds, nints;
 };
@@ -44,9 +50,13 @@ struct win {
     struct xdg_surface *xs;
     struct xdg_toplevel *top;
     int configured, closed;
-    struct wl_buffer *buf[2];
-    void *mem[2];
-    int busy[2], next;
+    struct wl_buffer *buf[NBUF];
+    void *mem[NBUF];
+    int busy[NBUF];
+    int pending; /* drawn, not shown yet: the compositor has not placed the window */
+    uint64_t frames, dropped;
+    uint32_t last_sum;
+    time_t last_thumb;
 };
 
 static struct wl_display *dpy;
@@ -55,7 +65,7 @@ static struct wl_shm *shm;
 static struct xdg_wm_base *wm;
 static struct win wins[MAX_DISPLAYS];
 static int scale = 3;
-static int logged_handle;
+static int logged_handle, thumb_every;
 
 static void ping(void *d, struct xdg_wm_base *b, uint32_t serial) { xdg_wm_base_pong(b, serial); }
 static const struct xdg_wm_base_listener wm_l = {.ping = ping};
@@ -74,11 +84,21 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
 static void global_remove(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener reg_l = {.global = global, .global_remove = global_remove};
 
+static void present(struct win *w, int b)
+{
+    w->busy[b] = 1;
+    wl_surface_attach(w->surface, w->buf[b], 0, 0);
+    wl_surface_damage_buffer(w->surface, 0, 0, w->w, w->h);
+    wl_surface_commit(w->surface);
+}
+
 static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial)
 {
     struct win *w = d;
     xdg_surface_ack_configure(xs, serial);
     w->configured = 1;
+    if (w->pending >= 0) present(w, w->pending);
+    w->pending = -1;
 }
 static const struct xdg_surface_listener xs_l = {.configure = xs_configure};
 static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s) {}
@@ -106,8 +126,9 @@ static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
     win->id = id;
     win->w = w;
     win->h = h;
+    win->pending = -1;
     size_t size = (size_t)w * h * 4;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < NBUF; i++) {
         int fd = memfd_create("eidolon-android-window", MFD_CLOEXEC);
         if (fd < 0 || ftruncate(fd, size) < 0) { perror("memfd"); exit(1); }
         win->mem[i] = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -132,15 +153,51 @@ static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
     return win;
 }
 
-/* Copies one Android RGBA frame (dma-buf, rows of `stride` pixels) into the
- * window's free XRGB buffer and shows it. */
-static void show(struct win *win, int fd, uint32_t stride, uint32_t rows)
+/* A text picture of the frame, 48 columns, lighter = denser; and how much of
+ * it is not black. */
+static void thumb(struct win *win, const uint32_t *px)
 {
-    if (!win->configured || win->closed) return;
-    int b = win->busy[win->next] ? !win->next : win->next;
-    if (win->busy[b]) return; /* both still with the compositor: drop */
+    static const char ramp[] = " .:-=+*#%@";
+    time_t now = time(NULL);
+    if (!thumb_every || (win->last_thumb && now - win->last_thumb < thumb_every)) return;
+    enum { COLS = 48 };
+    int rows = (int)((uint64_t)COLS * win->h / win->w / 2);
+    if (rows < 1) rows = 1;
+    if (rows > 64) rows = 64;
+    char text[64 * (COLS + 1) + 1];
+    size_t n = 0;
+    uint32_t sum = 2166136261u;
+    unsigned lit = 0;
+    for (int r = 0; r < rows; r++) {
+        for (int c = 0; c < COLS; c++) {
+            uint32_t v = px[(size_t)(win->h * (2 * r + 1) / (2 * rows)) * win->w + win->w * (2 * c + 1) / (2 * COLS)];
+            unsigned y = ((v >> 16 & 255) * 3 + (v >> 8 & 255) * 6 + (v & 255)) / 10;
+            sum = (sum ^ (v & 0xffffff)) * 16777619u;
+            lit += y > 8;
+            text[n++] = ramp[y * 9 / 255];
+        }
+        text[n++] = '\n';
+    }
+    text[n] = 0;
+    if (win->last_thumb && sum == win->last_sum) return;
+    win->last_thumb = now;
+    win->last_sum = sum;
+    fprintf(stderr, "eidolon-android-window: display %u, frame %llu (%llu dropped), %u%% not black:\n%s", win->id,
+            (unsigned long long)win->frames, (unsigned long long)win->dropped, lit * 100 / (rows * COLS), text);
+}
+
+/* Copies one Android RGBA frame (dma-buf, rows of `stride` pixels) into a
+ * free XRGB buffer of the window and shows it. */
+static void show(struct win *win, int fd, uint32_t stride)
+{
+    if (win->closed) return;
+    int b = win->pending;
+    for (int i = 0; b < 0 && i < NBUF; i++)
+        if (!win->busy[i]) b = i;
+    win->frames++;
+    if (b < 0) { win->dropped++; return; }
     off_t size = lseek(fd, 0, SEEK_END);
-    size_t need = (size_t)stride * rows * 4;
+    size_t need = (size_t)stride * win->h * 4;
     if (size < 0 || (size_t)size < need) {
         fprintf(stderr, "eidolon-android-window: buffer %lld bytes, frame needs %zu\n", (long long)size, need);
         return;
@@ -150,7 +207,7 @@ static void show(struct win *win, int fd, uint32_t stride, uint32_t rows)
     struct dma_buf_sync sync = {DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
     ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
     uint32_t *dst = win->mem[b];
-    for (uint32_t y = 0; y < win->h && y < rows; y++) {
+    for (uint32_t y = 0; y < win->h; y++) {
         const uint8_t *s = src + (size_t)y * stride * 4;
         uint32_t *d = dst + (size_t)y * win->w;
         for (uint32_t x = 0; x < win->w; x++, s += 4)
@@ -159,11 +216,11 @@ static void show(struct win *win, int fd, uint32_t stride, uint32_t rows)
     sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
     ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
     munmap(src, need);
-    win->busy[b] = 1;
-    win->next = !b;
-    wl_surface_attach(win->surface, win->buf[b], 0, 0);
-    wl_surface_damage_buffer(win->surface, 0, 0, win->w, win->h);
-    wl_surface_commit(win->surface);
+    thumb(win, dst);
+    /* Before the compositor has placed the window it may not be drawn to:
+     * the newest frame waits for that. */
+    if (win->configured) present(win, b);
+    else win->pending = b;
 }
 
 static void frame(int conn)
@@ -178,34 +235,42 @@ static void frame(int conn)
         if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
             for (size_t i = 0; i < (c->cmsg_len - CMSG_LEN(0)) / sizeof(int) && nfd < 8; i++)
                 fds[nfd++] = ((int *)CMSG_DATA(c))[i];
-    struct wire_frame f;
-    if (n >= (ssize_t)sizeof f) {
-        memcpy(&f, data, sizeof f);
+    struct wire_frame f = {0};
+    if (n >= (ssize_t)sizeof f) memcpy(&f, data, sizeof f);
+    if (n > 0 && (f.magic != WIRE_MAGIC || f.version != WIRE_VERSION)) {
+        fprintf(stderr, "eidolon-android-window: eidolon-composer speaks another version of the protocol; "
+                        "update eidolon-android-window and the android-tools binaries together\n");
+        exit(1);
+    }
+    if (n > 0 && f.width && f.height && f.width <= 16384 && f.height <= 16384) {
         const int32_t *ints = (const int32_t *)(data + sizeof f);
         uint32_t nints = f.nints;
         if (sizeof f + nints * 4 > (size_t)n) nints = 0;
         if (!logged_handle) {
-            fprintf(stderr, "eidolon-android-window: first frame %ux%u, %u fds, handle ints:", f.width, f.height, nfd);
+            fprintf(stderr, "eidolon-android-window: first frame %ux%u, stride %u, %d fds, handle ints:", f.width, f.height, f.stride, nfd);
             for (uint32_t i = 0; i < nints; i++) fprintf(stderr, " %d", ints[i]);
             fprintf(stderr, "\n");
             logged_handle = 1;
         }
-        uint32_t stride = f.width, rows = f.height;
-        if (nints > 3 && (uint32_t)ints[0] == QTI_MAGIC) { /* magic, flags, width, height */
-            stride = ints[2];
-            rows = ints[3];
-        } else if (nints >= 16 && ints[0] == 0 && ints[1] == 1 && /* QTI SnapHandle (Android 16+) */
-                   ints[6] == (int)f.width && ints[7] == (int)f.height &&
-                   ints[4] >= ints[6] && ints[5] >= ints[7]) {
-            stride = ints[4]; /* aligned width in pixels */
-            rows = ints[5];
+        /* The stride gralloc itself named; for an image where it could not
+         * be asked, what Qualcomm's handles say, else no padding. */
+        uint32_t stride = f.stride;
+        if (stride < f.width) {
+            stride = f.width;
+            if (nints > 3 && (uint32_t)ints[0] == QTI_MAGIC) { /* magic, flags, width, height */
+                stride = ints[2];
+            } else if (nints >= 16 && ints[0] == 0 && ints[1] == 1 && /* QTI SnapHandle (Android 16+) */
+                       ints[6] == (int)f.width && ints[7] == (int)f.height &&
+                       ints[4] >= ints[6] && ints[5] >= ints[7]) {
+                stride = ints[4]; /* aligned width in pixels */
+            }
+            if (stride < f.width) stride = f.width;
         }
         struct win *win = window_for(f.display, f.width, f.height);
-        if (win && nfd > 0) show(win, fds[0], stride, rows);
+        if (win && nfd > 0) show(win, fds[0], stride);
     }
     for (int i = 0; i < nfd; i++) close(fds[i]);
-    char ack = 1;
-    if (n > 0) send(conn, &ack, 1, MSG_NOSIGNAL);
+    if (n > 0) send(conn, &f.seq, sizeof f.seq, MSG_NOSIGNAL);
 }
 
 int main(int argc, char **argv)
@@ -213,6 +278,7 @@ int main(int argc, char **argv)
     const char *path = argc > 1 ? argv[1] : "/run/eidolon-android-sock/display";
     if (getenv("EIDOLON_WINDOW_SCALE")) scale = atoi(getenv("EIDOLON_WINDOW_SCALE"));
     if (scale < 1) scale = 1;
+    if (getenv("EIDOLON_WINDOW_THUMB")) thumb_every = atoi(getenv("EIDOLON_WINDOW_THUMB"));
     dpy = wl_display_connect(NULL);
     if (!dpy) { fprintf(stderr, "eidolon-android-window: no Wayland display\n"); return 1; }
     struct wl_registry *reg = wl_display_get_registry(dpy);

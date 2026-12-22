@@ -5,7 +5,7 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=3
+pkgrel=4
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(any)
 url="https://github.com/TupaMem/EidolonProject"
@@ -14,8 +14,20 @@ license=(unknown)
 depends=(lxc device-mapper util-linux libarchive eidolon-lp)
 # The live boot loads the vendor modules itself; an installed system uses this.
 optdepends=('eidolon-modules: load the vendor modules at boot (installed system)')
-source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume init.eidolon.rc config eidolon-android.service)
-sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
+        init.eidolon.rc profile-qcom.conf profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service)
+# tools/pkg-sums.py writes these after a change.
+sha256sums=('f03f1a22facf6eba5973a84f67d8a58c8dbadaf081ce44226755ceff616fce1c'
+            '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
+            'fb726ec8bc6d17a91e7a2e265aa813ccaa2724ffeed8192ec33eb70ac16bc4e2'
+            '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
+            '0979a3f253833bf2dc38b377083e8bd1da1fbba471e1eb76690673abb2dcfaf9'
+            'd500964ec5f1de809b9ffd602b56acc1045a59f06a64ecc811fb0aa421f5710a'
+            'd99b3dcdf69fefce6d98ee3a97ae0f154915eb5b742b1c569ab3b5405a6affc6'
+            'c5376e1fee587b877ca567d5bb32fecda6b6206496618c62b210afe092c28f5c'
+            '301f2702d3e615b1734650717b1c6bceb29ea05da7a26160b198c85482cc29ea'
+            '4f3d4c9abffd7125fffeecc32e51a874e38fabdd076b17aa2c30f482be1b1577'
+            '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f')
 options=(!strip !debug)
 
 package() {
@@ -23,6 +35,10 @@ package() {
     install -Dm755 eidolon-android-binder "$pkgdir/usr/lib/eidolon/eidolon-android-binder"
     install -Dm755 eidolon-android-mini "$pkgdir/usr/lib/eidolon/eidolon-android-mini"
     install -Dm755 eidolon-audio-volume "$pkgdir/usr/lib/eidolon/android/eidolon-audio-volume"
+    install -Dm755 eidolon-wait "$pkgdir/usr/lib/eidolon/android/eidolon-wait"
+    install -Dm644 profile-qcom.conf "$pkgdir/usr/lib/eidolon/android/profiles/qcom.conf"
+    install -Dm644 profile-waydroid-x86_64.conf "$pkgdir/usr/lib/eidolon/android/profiles/waydroid-x86_64.conf"
+    install -Dm644 android-tools.lock "$pkgdir/usr/lib/eidolon/android/android-tools.lock"
     install -Dm644 init.eidolon.rc "$pkgdir/usr/lib/eidolon/android/init.eidolon.rc"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"

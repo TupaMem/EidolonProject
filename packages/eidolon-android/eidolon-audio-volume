@@ -1,18 +1,22 @@
 #!/system/bin/sh
-# No framework AudioService runs here, so nothing calls initStreamVolume()
-# and AudioPolicy leaves every stream range at -1/-1: checkAndSetVolume()
-# fails and output stays at index 0 (muted). Wait for AudioPolicyService,
-# give AUDIO_STREAM_MUSIC a 0..15 range, and set the speaker to 12/15.
+# The media volume of the small Android: no framework AudioService runs, so
+# nothing gives the streams a range and the output stays muted
+# (eidolon-audio-init says more). A step of the start: media.audio_policy is
+# registered by the time this runs.
 PATH=/system/bin
-while :; do
-    case "$(service check media.audio_policy)" in
-        *": found") break ;;
-    esac
-    sleep 1
-done
+dir="${0%/*}"
+why="$("$dir/eidolon-audio-init" 12 15 2>&1)" && exit 0
+# The same two calls by number, only on the versions those numbers were
+# checked for (LineageOS 23.2 and 24.0: 19 and 20 of IAudioPolicyService);
+# on another Android they would be other calls.
+case "$(getprop ro.build.version.sdk)" in
+    36|37) ;;
+    *) echo "$why"; exit 1 ;;
+esac
 # initStreamVolume(AUDIO_STREAM_MUSIC=3, min=0, max=15)
-service call media.audio_policy 19 i32 3 i32 0 i32 15 >/dev/null
+service call media.audio_policy 19 i32 3 i32 0 i32 15 >/dev/null || { echo "$why"; exit 1; }
 # setStreamVolumeIndex(stream=3, AudioDeviceDescription{OUT_SPEAKER=140, ""},
 #                      index=12, muted=false); the last four i32s are the
 # parcelable: non-null flag, byte size, device type, empty connection.
-service call media.audio_policy 20 i32 3 i32 1 i32 16 i32 140 i32 0 i32 0 i32 12 i32 0 >/dev/null
+service call media.audio_policy 20 i32 3 i32 1 i32 16 i32 140 i32 0 i32 0 i32 12 i32 0 >/dev/null || { echo "$why"; exit 1; }
+log -t eidolon-audio-volume "set by transaction number: $why"

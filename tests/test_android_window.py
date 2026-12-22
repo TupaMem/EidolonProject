@@ -1,0 +1,146 @@
+"""The socket between eidolon-composer and eidolon-android-window, without Android:
+window_link.h (the composer's end) is built for this machine and talks to a stand-in window."""
+import array
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LINK = ROOT / "packages/eidolon-android/composer/window_link.h"
+WINDOW = ROOT / "packages/eidolon-android-window/eidolon-android-window.c"
+
+# Reads lines "VALUE" on stdin and sends a 4x2 frame, rows of 6 pixels, filled with VALUE.
+SENDER = r"""
+#include <stdio.h>
+#include <sys/mman.h>
+#define LOG(...) (fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
+#define ERR(...) LOG(__VA_ARGS__)
+#include "window_link.h"
+int main(int argc, char** argv) {
+    static Window* w = new Window(argv[1]);
+    unsigned v;
+    while (scanf("%u", &v) == 1) {
+        uint32_t px[12];
+        for (auto& p : px) p = v;
+        int fd = memfd_create("frame", 0);
+        if (write(fd, px, sizeof px) != sizeof px) return 1;
+        w->send(0, Frame{4, 2, 6, {fd}, {7, 8, 9}});
+        printf("sent %u\n", v);
+        fflush(stdout);
+    }
+    usleep(200000);
+    _exit(0);
+}
+"""
+HEAD = struct.Struct("=7IiII")
+
+
+def take(conn):
+    data, anc, _, _ = conn.recvmsg(4096, socket.CMSG_SPACE(32))
+    fds = array.array("i")
+    for level, kind, raw in anc:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            fds.frombytes(raw)
+    f = HEAD.unpack_from(data)
+    px = os.pread(fds[0], 48, 0)
+    for fd in fds:
+        os.close(fd)
+    return {"magic": f[0], "version": f[1], "seq": f[2], "size": f[4:6], "stride": f[6],
+            "ints": struct.unpack_from("=3i", data, HEAD.size), "value": struct.unpack("=12I", px)[0]}
+
+
+@unittest.skipUnless(shutil.which("g++"), "no C++ compiler")
+class WindowLinkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        (cls.tmp / "sender.cpp").write_text(SENDER)
+        subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-pthread",
+                        "-I", str(LINK.parent), "-o", str(cls.tmp / "sender"), str(cls.tmp / "sender.cpp")], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def setUp(self):
+        self.path = self.tmp / "display"
+        self.path.unlink(missing_ok=True)
+        self.p = subprocess.Popen([str(self.tmp / "sender"), str(self.path)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def tearDown(self):
+        self.p.kill()
+        self.p.communicate()
+
+    def listen(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        s.settimeout(5)
+        s.bind(str(self.path))
+        s.listen(1)
+        self.addCleanup(s.close)
+        return s
+
+    def accept(self, s):
+        c, _ = s.accept()
+        c.settimeout(5)
+        self.addCleanup(c.close)
+        return c
+
+    def send(self, value):
+        self.p.stdin.write(f"{value}\n")
+        self.p.stdin.flush()
+
+    def sent(self):
+        return self.p.stdout.readline().strip()
+
+    def test_a_window_that_opens_late_gets_the_last_frame(self):
+        for v in (1, 2):
+            self.send(v)
+            self.assertEqual(self.sent(), f"sent {v}")  # nobody listens: not held up
+        c = self.accept(self.listen())
+        f = take(c)
+        self.assertEqual((f["value"], f["size"], f["stride"], f["ints"]), (2, (4, 2), 6, (7, 8, 9)))
+        c.sendall(struct.pack("=I", f["seq"]))
+
+    def test_the_composer_waits_for_the_answer_to_this_frame(self):
+        c = self.accept(self.listen())
+        self.send(1)
+        first = take(c)
+        self.assertEqual(self.sent(), "sent 1")  # gave up after 200 ms
+        self.send(2)
+        second = take(c)
+        self.assertEqual(second["seq"], first["seq"] + 1)
+        # The late answer to frame 1 does not count for frame 2.
+        c.sendall(struct.pack("=I", first["seq"]))
+        c.sendall(struct.pack("=I", second["seq"]))
+        self.assertEqual(self.sent(), "sent 2")
+        self.send(3)
+        self.assertEqual(take(c)["value"], 3)
+
+    def test_a_new_window_after_the_old_one_went(self):
+        s = self.listen()
+        c = self.accept(s)
+        self.send(5)
+        c.sendall(struct.pack("=I", take(c)["seq"]))
+        self.assertEqual(self.sent(), "sent 5")
+        c.close()
+        self.send(6)  # finds the socket closed
+        self.sent()
+        self.assertEqual(take(self.accept(s))["value"], 6)
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_both_ends_name_the_same_protocol(self):
+        link, window = LINK.read_text(), WINDOW.read_text()
+        self.assertIn("kMagic = 0x57444945, kWireVersion = 2;", link)
+        self.assertIn("#define WIRE_MAGIC 0x57444945", window)
+        self.assertIn("#define WIRE_VERSION 2\n", window)
+
+
+if __name__ == "__main__":
+    unittest.main()

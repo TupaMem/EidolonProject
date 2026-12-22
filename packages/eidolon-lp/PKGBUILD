@@ -14,7 +14,7 @@ license=(unknown)
 depends=(glibc)
 makedepends=(gcc)
 source=(eidolon-lp.c)
-sha256sums=(SKIP)
+sha256sums=('f7992ae8f7d330bc19842984eca9c535de43ccce61e31920e9e0f666335c40cd')
 options=(!debug)
 
 build() {

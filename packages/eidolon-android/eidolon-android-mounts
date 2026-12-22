@@ -12,6 +12,10 @@
 #                               together under $BASE/rootfs
 #   eidolon-android-mounts stop    undo all of it
 #
+# On a machine with no super partition (a PC), EIDOLON_ANDROID_IMAGES names a
+# folder with system.img and vendor.img instead: both are mounted read-only
+# under $BASE/rootfs, and nothing else here applies.
+#
 # Logical partitions are mapped with device-mapper (dm-linear, read-only)
 # from eidolon-lp's table, so a partition that fastbootd split into several
 # extents works too. Nothing here writes to super: every mapping is created
@@ -53,6 +57,8 @@ target() {
         *) echo "" ;;
     esac
 }
+
+IMAGES="${EIDOLON_ANDROID_IMAGES:-}"
 
 die() { echo "eidolon-android-mounts: $*" >&2; exit 1; }
 
@@ -117,7 +123,17 @@ map() {  # NAME: sets MAPPED to /dev/mapper/eidolon-NAME, read-only.
     waitdev
 }
 
+start_images() {
+    for f in system vendor; do [ -e "$IMAGES/$f.img" ] || die "no $IMAGES/$f.img"; done
+    mkdir -p "$BASE/rootfs"
+    "$MOUNT" -o ro "$IMAGES/system.img" "$BASE/rootfs" || die "cannot mount system.img"
+    [ -d "$BASE/rootfs/vendor" ] || die "system.img has no /vendor"
+    "$MOUNT" -o ro,nodev,nosuid "$IMAGES/vendor.img" "$BASE/rootfs/vendor" || die "cannot mount vendor.img"
+    echo "eidolon-android-mounts: images of $IMAGES ready under $BASE/rootfs"
+}
+
 start() {
+    if [ -n "$IMAGES" ]; then start_images; return; fi
     SLOT="$(slot)"
     case "$SLOT" in _a) LPSLOT=0 ;; _b) LPSLOT=1 ;; esac
     SUPER="$(super_dev)"

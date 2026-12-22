@@ -1,0 +1,16 @@
+# What the small Android's own binaries are built from, and what comes out.
+# ci/android/build_tools.sh reads the inputs and checks the result against
+# the sums below; the phone (eidolon-android-fetch) takes only files with
+# these sums. The same inputs give the same bytes: after a change to the
+# sources or the inputs, raise VERSION, run android-tools.yml and copy the
+# sums it prints.
+VERSION=2
+NDK=30.0.16248370
+BUILD_TOOLS=37.0.0
+AOSP_TAG=android-16.0.0_r4
+INTERFACES_COMMIT=
+NATIVE_COMMIT=
+sha256 0000000000000000000000000000000000000000000000000000000000000000 eidolon-aaudio-sink
+sha256 0000000000000000000000000000000000000000000000000000000000000000 eidolon-audio-init
+sha256 0000000000000000000000000000000000000000000000000000000000000000 eidolon-binder-stub
+sha256 0000000000000000000000000000000000000000000000000000000000000000 eidolon-composer

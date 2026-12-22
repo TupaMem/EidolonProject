@@ -1,0 +1,79 @@
+# Android apps in windows
+
+How the small Android next to Arch is built and started, and what is still
+missing before an app opens. Everything is in `packages/eidolon-android`
+(the container), `packages/eidolon-android-window` (the Wayland side) and
+`ci/android` (the binaries made with Google's NDK).
+
+## State (2026-12-22)
+
+| Part | State |
+| --- | --- |
+| Sound through Android's audio HAL | works on the phone |
+| SurfaceFlinger on our display HAL, frames in a Hyprland window | started on the phone; the picture after 745b858 is not confirmed yet |
+| Android's framework (zygote, system_server): needed to open any app | **not started by anything here yet** |
+| One window per app, touch | after the framework |
+
+One command puts a branch on the phone, starts all of it, shows the boot
+animation in a window and brings one log file back:
+
+```sh
+bash scripts/host/eidolon-android-try.sh
+```
+
+## The same result every time
+
+**Building.** `android-tools.lock` pins the NDK, the SDK's aidl, the AOSP tag
+and its commits, and names the SHA-256 of every binary that comes out.
+`ci/android/build_tools.sh` builds twice in two folders and stops when the
+two differ or are not what the lock file names. Before, CI took the newest
+of everything at the time of the run, and two builds of the same sources
+with the same tools still differed (runs 50588443128 and 50740899687),
+because the order of the generated files followed the file system. The
+phone (`eidolon-android-fetch`) checks against the lock file that came with
+the package, from a release that is never replaced. The PKGBUILDs carry
+checksums (`tools/pkg-sums.py`).
+
+Not pinned: `eidolon-android-window` and `eidolon-lp` are compiled with the
+Arch Linux ARM toolchain of the day, which has no archive to pin to.
+
+**Starting.** Android's init runs `rc/eidolon-steps.rc`, which
+`eidolon-android-mini` writes from the profile. Every step (`eidolon-wait`)
+holds init until the services it names have registered with binder, so the
+order is the same each time and nothing waits a fixed time and hopes. A step
+that gets no answer names itself and the missing service:
+
+```
+eidolon-android-mini: not ready: step services: no media.audio_policy in 60s
+```
+
+`eidolon-android-mini start` and `graphics` return when the steps are done, so
+they can be used one after another in a script. The composer keeps the last
+frame and hands it to a window that opens later; the window shows a frame
+that came before the compositor had placed it. Both used to be lost until
+Android drew again.
+
+## Profiles
+
+What an image's vendor side needs is data, one file per kind of image, in
+`/usr/lib/eidolon/android/profiles` (sources: `profile-NAME.conf`), as
+[`UNIVERSAL_LAYER.md`](UNIVERSAL_LAYER.md) asks. The scripts hold no vendor
+names. `eidolon-android-mini` takes the profile whose `MATCH` file is in the
+mounted root; `/etc/eidolon/android.conf` can name another (`PROFILE=qcom`)
+and overrides single values.
+
+| Key | What it is |
+| --- | --- |
+| `MATCH` | a file only this kind of image has |
+| `NODES` | device nodes the HALs open as Android users; opened while the container runs, put back after |
+| `RC` | the vendor's init files to import |
+| `STUBS` | framework services to stand in for while no framework runs, `NAME=INTERFACE` |
+| `START_INIT`, `START_BOOT` | services to start, before and after `/data` is ready |
+| `WAIT_BOOT` | binder services that have to be there before the start counts as done |
+| `AUDIO_VOLUME` | 1: give the media stream its range and volume |
+| `PROPS`, `GRAPHICS_PROPS` | properties set at early init, and before the graphics start |
+| `SCREEN` | the Android display, `WIDTHxHEIGHT@DPI` |
+
+`profile-waydroid-x86_64.conf` is a test bench: Waydroid's published images in
+a virtual machine, to check the start without the phone
+(`EIDOLON_ANDROID_IMAGES=DIR` for `eidolon-android-mounts`).
