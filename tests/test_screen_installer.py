@@ -626,7 +626,7 @@ class DesktopSetTests(unittest.TestCase):
             self.assertIn("AttrEventCode=-ABS_PRESSURE;-ABS_MT_WIDTH_MAJOR;-ABS_MT_PRESSURE;", q)
             r = (Path(d) / "usr/lib/udev/rules.d/71-eidolon-desktop.rules").read_text()
             self.assertIn('KERNEL=="card*-Virtual-1", ATTR{status}="off"', r)
-            self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"', r)
+            self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system|qcom,system|qcom,display", GROUP="video", MODE="0660"', r)
             self.assertIn('ACTION=="add", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/bin/chmod 0660 '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/local/bin/eidolon-desktop backlight"', r)

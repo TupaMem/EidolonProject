@@ -84,7 +84,9 @@ files() {
     # backlight() there turned the screen back on right after the UI slept.
     printf '%s\n%s%s%s\n' "# eidolon-desktop (profile data): connectors that are never a screen stay off," \
         "$rules" \
-        "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP\", GROUP=\"video\", MODE=\"0660\"
+        "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP|qcom,system|qcom,display\", GROUP=\"video\", MODE=\"0660\"
+KERNEL==\"kgsl-3d0\", MODE=\"0666\"
+KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\"
 " \
         "ACTION==\"add\", SUBSYSTEM==\"backlight\", RUN+=\"/usr/bin/chgrp video /sys/class/backlight/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/backlight/%k/brightness\", RUN+=\"/usr/local/bin/eidolon-desktop backlight\"
 " \

@@ -587,14 +587,16 @@ UNIT
     # and serial-getty does not wait 90 s for it.
     cat > "$u/eidolon-udev-trigger.service" <<'UNIT'
 [Unit]
-Description=Trigger udev for existing network and serial devices (eidolon live boot)
+Description=Trigger udev for existing network, serial, GPU and input devices (eidolon live boot)
 After=systemd-udevd.service
-Before=NetworkManager.service
+Before=NetworkManager.service systemd-user-sessions.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/udevadm trigger --subsystem-match=net --action=add
 ExecStart=/usr/bin/udevadm trigger --subsystem-match=tty --action=add
+ExecStart=/usr/bin/udevadm trigger --subsystem-match=drm --subsystem-match=dma_heap --subsystem-match=input --subsystem-match=backlight --action=add
+ExecStart=/usr/bin/udevadm trigger --sysname-match=kgsl-3d0 --sysname-match=uinput --action=add
 ExecStart=/usr/bin/udevadm settle -t 20
 
 [Install]
