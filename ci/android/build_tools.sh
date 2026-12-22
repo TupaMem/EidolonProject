@@ -31,6 +31,7 @@ sdk() {  # PATH-IN-SDK PACKAGE: this exact version, installed if it is not there
 NDK="$(sdk "ndk/$NDK_VER" "ndk;$NDK_VER")/toolchains/llvm/prebuilt/linux-x86_64/bin"
 AIDL="$(sdk "build-tools/$BT_VER" "build-tools;$BT_VER")/aidl"
 
+rc=0
 aosp() {  # PROJECT PIN DIR FOLDER...: these folders at the pinned tag and commit
     local url="https://android.googlesource.com/platform/$1" want got dir="$3"
     want="$(pin "$2")"; shift 3
@@ -41,7 +42,7 @@ aosp() {  # PROJECT PIN DIR FOLDER...: these folders at the pinned tag and commi
     got="$(git -C "$dir" rev-parse HEAD)"
     [ "$want" = "$got" ] && return 0
     echo "[!] $url $TAG is commit $got, the lock file says '$want'" >&2
-    [ "$NOLOCK" = --no-lock ] || exit 1
+    [ "$NOLOCK" = --no-lock ] || rc=1   # go on: the end prints all that the lock file needs
 }
 aosp hardware/interfaces INTERFACES_COMMIT "$WORK/hi" \
     graphics/composer/aidl graphics/common/aidl common/aidl drm/common/aidl
@@ -65,7 +66,7 @@ build() {  # DIR: everything from the pinned sources, with no path of this machi
             -I "$C3" -I "$GC" -I "$CM" -I "$DR" -o "$d/src" -h "$d/include"
     done
     cc="$NDK/aarch64-linux-android31-clang"; cxx="$NDK/aarch64-linux-android34-clang++"
-    local same=(-O2 -Wall "-ffile-prefix-map=$d=." "-ffile-prefix-map=$REPO=." "-ffile-prefix-map=$WORK=." -Wl,--build-id=none -s)
+    local same=(-O2 -Wall "-ffile-prefix-map=$REPO=." "-ffile-prefix-map=$WORK=." "-ffile-prefix-map=$d=." -Wl,--build-id=none -s)
     "$cc" "${same[@]}" -Wextra -o "$d/bin/eidolon-aaudio-sink" "$SRC/aaudio-sink/eidolon-aaudio-sink.c" -laaudio -lm
     "$cc" "${same[@]}" -Wextra -o "$d/bin/eidolon-binder-stub" "$SRC/aaudio-sink/eidolon-binder-stub.c" -lbinder_ndk -ldl
     "$cc" "${same[@]}" -Wextra -o "$d/bin/eidolon-audio-init" "$SRC/aaudio-sink/eidolon-audio-init.c" -ldl
@@ -81,13 +82,13 @@ build() {  # DIR: everything from the pinned sources, with no path of this machi
 }
 build "$WORK/one"
 build "$WORK/another-folder/two"
-rc=0
+same=1
 cd "$WORK/one/bin"
 for f in eidolon-*; do
     file -b "$f" | grep -q 'ELF 64-bit.*ARM aarch64' || { echo "[!] $f is not an aarch64 ELF" >&2; exit 1; }
-    cmp "$f" "$WORK/another-folder/two/bin/$f" || { echo "[!] two builds of $f differ" >&2; rc=1; }
+    cmp "$f" "$WORK/another-folder/two/bin/$f" || { echo "[!] two builds of $f differ" >&2; same=0; }
 done
-[ "$rc" = 0 ] || exit 1
+[ "$same" = 1 ] || exit 1
 echo "[+] two builds, the same bytes; for the lock file:"
 echo "INTERFACES_COMMIT=$(git -C "$WORK/hi" rev-parse HEAD)"
 echo "NATIVE_COMMIT=$(git -C "$WORK/fn" rev-parse HEAD)"
