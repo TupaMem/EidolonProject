@@ -2,7 +2,8 @@
 
 Status on 2026-12-21: **fixed in eidolon-ui** (commit 70cd176), checked on the
 OnePlus 13 (panel `AA569 P 3 A0019 dsc cmd`, stock LineageOS kernel
-`6.6.164`). Compositors still need the same setting (see "Desktops" below).
+`6.6.164`). Desktops get the same setting from `eidolon-desktop spr`, not yet
+checked on the phone (see "Desktops" below).
 
 ## What it looked like
 
@@ -113,8 +114,24 @@ reads `00000000`. Block offsets come from the SoC device tree
 
 ## Desktops
 
-A compositor that is DRM master after `eidolon-ui` normally keeps the CRTC's
-other properties, so SPR set by the installer should survive. Not checked yet
-with Hyprland or sway. If a desktop turns green after a screen off, the
-session has to set `SDE_SPR_INIT_CFG_V2` itself before the compositor starts
-(the same blob as `spr_dodge` in `eidolon-ui.c`).
+The installer's setting does not reach a desktop. When the last program with
+`card0` open closes it, the display driver clears every colour property
+(`msm_lastclose` → `sde_kms_lastclose` → `sde_cp_crtc_clear`, read in the
+LineageOS 23.2 source on 2026-12-22), and on an autostarted desktop
+`eidolon-ui` never runs at all. Only the DRM master can set the property.
+
+So `eidolon-desktop spr` runs beside the desktop as root (started by
+`eidolon-desktop session` under busybox init, by `eidolon-spr.service` under
+systemd). It is `eidolon-ui --spr`: it waits for a compositor that shows a
+picture on the panel, borrows that compositor's own `card0` with
+`pidfd_getfd`, sets the property once with the same values as above, and does
+it again for the next compositor. Its log lines start with `eidolon-spr:` in
+`/var/log/eidolon/desktop.log` or `journalctl -u eidolon-spr`.
+
+Checked on 2026-12-22 against a stand-in for the display driver only. **Not
+yet checked on the phone.** To check: turn the screen off and on in Hyprland;
+orange must stay orange, and the dump above must keep `00281127`.
+
+Desktops turn the screen off with backlight 0 (hyprphone's
+`hyprphone-screen`), as `eidolon-ui` does, never with DPMS: after DPMS off the
+panel did not answer again and the phone reset (2026-12-18).

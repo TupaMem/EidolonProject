@@ -28,6 +28,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -268,6 +270,120 @@ static int spr_apply(int fd, uint32_t crtc)
     }
     printf("eidolon-ui: SPR set on CRTC %u (blob %u, %zu bytes)\n", crtc, b.blob_id, sizeof(spr_dodge));
     return 1;
+}
+
+// SPR for a desktop (eidolon-ui --spr, run as root by eidolon-desktop). The
+// display driver drops every colour property when the last user of card0
+// closes it (msm_lastclose, sde_cp_crtc_clear), so what this program sets for
+// its own screen is gone when a compositor starts, and only the DRM master
+// may set it again. So this borrows the compositor's own card0
+// (pidfd_getfd: the same open file, the compositor stays master), sets the
+// property once, and does it again for the next compositor.
+
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_getfd
+#define SYS_pidfd_getfd 438
+#endif
+
+// The CRTC that shows a picture on the DSI panel, 0 if there is none (yet).
+static uint32_t spr_panel_crtc(int fd)
+{
+    uint32_t conns[64];
+    struct drm_mode_card_res res = {0};
+    if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) || res.count_connectors > 64)
+        return 0;
+    res = (struct drm_mode_card_res){.connector_id_ptr = (uintptr_t)conns, .count_connectors = 64};
+    if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res))
+        return 0;
+    for (uint32_t i = 0; i < res.count_connectors && i < 64; i++) {
+        // one mode asked for: with none the kernel would probe the connector
+        struct drm_mode_modeinfo mode;
+        struct drm_mode_get_connector c = {.connector_id = conns[i], .count_modes = 1, .modes_ptr = (uintptr_t)&mode};
+        if (ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) || c.connector_type != DRM_MODE_CONNECTOR_DSI || !c.encoder_id)
+            continue;
+        struct drm_mode_get_encoder enc = {.encoder_id = c.encoder_id};
+        if (ioctl(fd, DRM_IOCTL_MODE_GETENCODER, &enc) || !enc.crtc_id)
+            continue;
+        struct drm_mode_crtc crtc = {.crtc_id = enc.crtc_id};
+        if (ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &crtc) == 0 && crtc.mode_valid)
+            return enc.crtc_id;
+    }
+    return 0;
+}
+
+// A copy of process PID's descriptor for DEV if that one is the DRM master.
+static int spr_borrow(int pidfd, const char *pid, const char *dev)
+{
+    char path[300], to[64];
+    snprintf(path, sizeof(path), "/proc/%s/fd", pid);
+    DIR *d = opendir(path);
+    if (!d)
+        return -1;
+    int got = -1;
+    struct dirent *e;
+    while (got < 0 && (e = readdir(d))) {
+        snprintf(path, sizeof(path), "/proc/%s/fd/%.20s", pid, e->d_name);
+        ssize_t n = readlink(path, to, sizeof(to) - 1);
+        if (n <= 0)
+            continue;
+        to[n] = 0;
+        if (strcmp(to, dev))
+            continue;
+        got = (int)syscall(SYS_pidfd_getfd, pidfd, atoi(e->d_name), 0);
+        // libdrm's drmIsMaster: only the master may authenticate a magic
+        struct drm_auth a = {0};
+        if (got >= 0 && ioctl(got, DRM_IOCTL_AUTH_MAGIC, &a) && errno == EACCES) {
+            close(got);
+            got = -1;
+        }
+    }
+    closedir(d);
+    return got;
+}
+
+static int spr_session(const char *dev)
+{
+    prctl(PR_SET_NAME, "eidolon-spr");  // the installer ends "eidolon-ui" by name
+    printf("eidolon-spr: waiting for a compositor on %s\n", dev);
+    for (;; usleep(500000)) {
+        DIR *d = opendir("/proc");
+        if (!d)
+            return 1;
+        int pidfd = -1, done = 0;
+        struct dirent *e;
+        while (!done && (e = readdir(d))) {
+            int pid = atoi(e->d_name);
+            if (pid <= 0 || pid == getpid())
+                continue;
+            if ((pidfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0)
+                continue;
+            int fd = spr_borrow(pidfd, e->d_name, dev);
+            uint32_t crtc = fd >= 0 ? spr_panel_crtc(fd) : 0;
+            if (crtc) {
+                printf("eidolon-spr: process %d has the panel\n", pid);
+                int r = spr_apply(fd, crtc);
+                if (r == 0) {
+                    printf("eidolon-spr: nothing to set on this display\n");
+                    return 0;
+                }
+                done = r > 0;  // on an error: again in half a second
+            }
+            if (fd >= 0)
+                close(fd);  // not kept: it would hold card0 open
+            if (!done)
+                close(pidfd);
+        }
+        closedir(d);
+        if (done) {
+            struct pollfd p = {.fd = pidfd, .events = POLLIN};
+            while (poll(&p, 1, -1) < 0 && errno == EINTR)
+                ;
+            close(pidfd);
+            printf("eidolon-spr: that compositor ended\n");
+        }
+    }
 }
 
 // The panel is a command-mode DSI panel: it shows a frame when the display
@@ -4714,6 +4830,8 @@ int main(int argc, char **argv)
     const char *dev = "/dev/dri/card0";
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
+    if (argc > 1 && !strcmp(argv[1], "--spr"))
+        return spr_session(argc > 2 ? argv[2] : dev);
     if (argc > 2 && (!strcmp(argv[1], "--dump") || !strcmp(argv[1], "--shots"))) {
         dump_mode = 1;
         drm.w = 1440;

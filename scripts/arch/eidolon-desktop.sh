@@ -28,6 +28,11 @@
 #                             then the installer's screen comes back
 #   eidolon-desktop backlight    panel light to half when it is off (the
 #                             installer's screen leaves it at 0)
+#   eidolon-desktop spr          (as root, as long as the desktop runs) the
+#                             panel's sub-pixel setting for whatever
+#                             compositor has the screen; without it the
+#                             colours turn green after the first screen off
+#                             (docs/DISPLAY_SPR.md)
 #   eidolon-desktop run          the compositor by hand (the user session starts
 #                             the standard wayland-sessions entry through uwsm)
 #
@@ -269,6 +274,19 @@ ENV
           printf 'hl.on("hyprland.start", function () hl.exec_cmd("foot") end)\n'
         } > /usr/share/eidolon/hyprland.lua
     fi
+    # The panel's sub-pixel setting, as root beside the user's session.
+    cat > /etc/systemd/system/eidolon-spr.service <<'UNIT'
+# written by eidolon-desktop setup (docs/DISPLAY_SPR.md)
+[Unit]
+Description=Panel sub-pixel setting for the desktop
+[Service]
+ExecStart=/usr/local/bin/eidolon-desktop spr
+Restart=on-failure
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../eidolon-spr.service /etc/systemd/system/multi-user.target.wants/eidolon-spr.service
     # Plain links, the same as systemctl enable: busybox runs PID 1 here.
     ln -sf /usr/lib/systemd/system/seatd.service /etc/systemd/system/multi-user.target.wants/seatd.service
     # The installer's screen (and an old custom desktop service) give way to
@@ -320,6 +338,7 @@ session() {
     # and Hyprland failed to open it five times. The desktop user needs the video and input groups.
     [ -e "$DRM_CARD" ] && chgrp video "$DRM_CARD" && chmod 0660 "$DRM_CARD" || true
     for e in /dev/input/event*; do [ -e "$e" ] && chgrp input "$e" && chmod 0660 "$e" || true; done
+    [ -d /run/systemd/system ] || "$0" spr >> /var/log/eidolon/desktop.log 2>&1 < /dev/null &
     sleep 1
     if [ -z "$user" ] || [ "$user" = root ] || ! id "$user" >/dev/null 2>&1; then
         HOME=/root exec "$0" run
@@ -333,6 +352,19 @@ session() {
     exec runuser -u "$user" -- env -i PATH="$PATH" HOME="$home" USER="$user" LOGNAME="$user" \
         SHELL="$(getent passwd "$user" | cut -d: -f7)" XDG_RUNTIME_DIR="$rt" LANG="${LANG:-C.UTF-8}" \
         XDG_SEAT=seat0 "$0" run
+}
+
+# The values and the code are the installer screen's (eidolon-ui --spr). One at
+# a time: session starts it on every try, and systemd has its own unit.
+spr() {
+    local ui
+    exec 9> "${EIDOLON_SPR_LOCK:-/run/eidolon-spr.lock}"
+    flock -n 9 || { echo "eidolon-desktop: the panel setting is already looked after"; exit 0; }
+    # the same two places as screen-run
+    for ui in ${EIDOLON_UI:-/usr/lib/eidolon/eidolon-ui /usr/local/bin/eidolon-ui}; do
+        [ -x "$ui" ] && exec "$ui" --spr "$DRM_CARD"
+    done
+    die "no eidolon-ui: the panel's sub-pixel setting is not set"
 }
 
 backlight() {
@@ -397,6 +429,7 @@ case "${1:-}" in
     setup) shift; setup "$@" ;;
     backlight) backlight ;;
     run) run ;;
+    spr) spr ;;
     session) session ;;
-    *) echo "usage: eidolon-desktop files ROOT|setup [SET]|session|backlight|run" >&2; exit 2 ;;
+    *) echo "usage: eidolon-desktop files ROOT|setup [SET]|session|backlight|spr|run" >&2; exit 2 ;;
 esac

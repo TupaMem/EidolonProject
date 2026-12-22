@@ -1,5 +1,6 @@
 """./install.sh in the root, the phone building our packages itself, and the
 android-tools release the phone downloads from."""
+import fcntl
 import hashlib
 import os
 import shutil
@@ -458,6 +459,32 @@ class DesktopAutostartTests(unittest.TestCase):
         self.assertIn("printf 'COMPOSITOR=%s\\nAUTOSTART=1\\n' \"cage -- foot\"", d)
         self.assertIn("printf 'COMPOSITOR=%s\\nAUTOSTART=1\\n' \"$comp\"", d)
         self.assertIn('exec runuser -u "$user"', d)
+
+    def test_panel_setting_runs_beside_the_desktop(self) -> None:
+        # Without it the colours turn green after a screen off (docs/DISPLAY_SPR.md).
+        with tempfile.TemporaryDirectory() as d:
+            ui = Path(d) / "ui"
+            ui.write_text('#!/bin/sh\necho "ui $*"\n')
+            ui.chmod(0o755)
+            lock = Path(d) / "lock"
+            env = {"EIDOLON_UI": str(ui), "EIDOLON_SPR_LOCK": str(lock)}
+            r = run(["bash", str(DESKTOP), "spr"], env)
+            self.assertEqual((r.returncode, r.stdout), (0, "ui --spr /dev/dri/card0\n"), r.stderr)
+            with lock.open("w") as f:  # one at a time
+                fcntl.flock(f, fcntl.LOCK_EX)
+                r = run(["bash", str(DESKTOP), "spr"], env)
+            self.assertEqual(r.returncode, 0)
+            self.assertNotIn("ui --spr", r.stdout)
+            r = run(["bash", str(DESKTOP), "spr"], dict(env, EIDOLON_UI=str(Path(d) / "none")))
+            self.assertEqual(r.returncode, 1)
+        s = DESKTOP.read_text()
+        session = s[s.index("\nsession() {"):s.index("\nbacklight() {")]
+        self.assertLess(session.index('"$0" spr'), session.index("exec runuser"))
+        self.assertIn("ExecStart=/usr/local/bin/eidolon-desktop spr", s)
+        c = (ROOT / "ci/live/tools/eidolon-ui/eidolon-ui.c").read_text()
+        self.assertIn('!strcmp(argv[1], "--spr")', c)
+        # the installer ends its screen with pkill -x eidolon-ui: not this one
+        self.assertIn('prctl(PR_SET_NAME, "eidolon-spr")', c)
 
 
 if __name__ == "__main__":
