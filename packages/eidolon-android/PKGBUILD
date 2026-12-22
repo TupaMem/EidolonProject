@@ -5,32 +5,41 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=10
+pkgrel=11
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
-arch=(any)
+arch=(aarch64 x86_64)
 url="https://github.com/TupaMem/EidolonProject"
 # The project has no licence file yet; the owner picks one.
 license=(unknown)
-depends=(lxc device-mapper util-linux e2fsprogs libarchive eidolon-lp)
+depends=(lxc device-mapper util-linux e2fsprogs libarchive eidolon-lp python)
 # The live boot loads the vendor modules itself; an installed system uses this.
 optdepends=('eidolon-modules: load the vendor modules at boot (installed system)')
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
-        init.eidolon.rc profile-qcom.conf profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service)
+        init.eidolon.rc profile-qcom.conf profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
+        eidolon-android-selabel.c)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
-            '4e216138c448cd647c51b515e67cc4409f788fcf90d82edd4b884451682b1139'
+            'c66a176d26c158c4f86f72c2757f8ef54f4442ba603e0d9dd23b00f701213ed8'
             '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
             '959de9b66361e33aa30315e2015661e84f1f3907a899422814d5769e024120a3'
             '93f5dbe7e91f802c63b8b14f3972f317c465949187f997957121070dcf29a761'
-            '859a9ab21d67ad7243c80722137a59f3f47668f169504cb6be9d9abd5305bcd5'
+            'd70f70128eb19f3ce41127ec6a5fa03edb846b07f65ef468c4c959b631de68d3'
             'c5376e1fee587b877ca567d5bb32fecda6b6206496618c62b210afe092c28f5c'
             'f3967bb2e30a5d82b3320a427b21f95c52cbd5c061b23641d8fdce748f374a25'
             '4f3d4c9abffd7125fffeecc32e51a874e38fabdd076b17aa2c30f482be1b1577'
-            '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f')
+            '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f'
+            '9d35c7ba8aa8ff006e6e6ede6afc7e08b570c7910e6f3717a66729806c7163bc')
 options=(!strip !debug)
 
+build() {
+    # For Android's bionic, not this system: no libc, raw system call.
+    [ "$CARCH" != aarch64 ] || gcc -O2 -Wall -shared -fPIC -nostdlib -ffreestanding -fno-builtin -fno-stack-protector \
+        -mno-outline-atomics -Wl,-z,max-page-size=16384 -o libeidolon-selabel.so eidolon-android-selabel.c
+}
+
 package() {
+    [ "$CARCH" != aarch64 ] || install -Dm755 libeidolon-selabel.so "$pkgdir/usr/lib/eidolon/android/libeidolon-selabel.so"
     install -Dm755 eidolon-android-mounts "$pkgdir/usr/lib/eidolon/eidolon-android-mounts"
     install -Dm755 eidolon-android-binder "$pkgdir/usr/lib/eidolon/eidolon-android-binder"
     install -Dm755 eidolon-android-mini "$pkgdir/usr/lib/eidolon/eidolon-android-mini"

@@ -326,6 +326,8 @@ framework_rc() {  # zygote and system_server, only on "eidolon-android-mini fram
 # Not exec: zygote moves on to a mount namespace of its own, and if this one
 # then ended, its open files would lose their paths and system_server's fork
 # would refuse them.
+# system_server checks SELinux labels on its BPF pins, which bpffs cannot hold.
+[ ! -f /mnt/eidolon/libeidolon-selabel.so ] || export LD_PRELOAD=/mnt/eidolon/libeidolon-selabel.so
 /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
 exit $?
 END
@@ -338,6 +340,12 @@ export PATH=/system/bin
 umask 022   # system_server reads the unpacked ones
 mkdir -p /data/apex/eidolon
 chmod 755 /data/apex /data/apex/eidolon
+# toybox losetup -f waits 5 s for a node that is missing: make them all first.
+IFS=: read -r _ step < /sys/block/loop1/dev
+i=0; while [ "$i" -lt 256 ]; do
+    [ -b "/dev/block/loop$i" ] || mknod "/dev/block/loop$i" b 7 $((i * step))
+    i=$((i + 1))
+done
 while read -r name img path part; do
     [ "$img" != - ] || continue
     f="$path"
@@ -356,6 +364,15 @@ while read -r name img path part; do
     mount -o ro,nodev,nosuid "$dev" "/apex/$name@1" || echo "eidolon: cannot mount $name@1" > /dev/kmsg
     losetup -d "$dev"   # in use: it goes when the mount does
 done < /mnt/eidolon/rc/apex.list
+# The vendor names the phone's FRP partition, and system_server dies without
+# one: give it a file in RAM. An existing node is left alone.
+p="$(getprop ro.frp.pst)"
+if [ -n "$p" ] && [ ! -e "$p" ]; then
+    truncate -s 512K /data/eidolon-frp
+    mkdir -p "${p%/*}"
+    dev="$(losetup -f)"
+    losetup "$dev" /data/eidolon-frp && chown system:system "$dev" && chmod 660 "$dev" && ln -s "$dev" "$p"
+fi
 END
     # The daemons system_server waits for.
     : > "$W/rc/framework.rc"
@@ -378,6 +395,12 @@ service artd /system/bin/unshare -m /system/bin/sh /mnt/eidolon/rc/noselinux.sh 
     disabled
     oneshot
 
+service eidolon_framework_stub /data/local/tmp/eidolon-binder-stub $(for kv in $STUBS; do case "$kv" in activity=*|sensor_privacy=*) ;; *) printf '%s ' "$kv" ;; esac; done)
+    user system
+    group system
+    seclabel $LABEL
+    disabled
+
 service zygote /system/bin/unshare -n -m /system/bin/sh /mnt/eidolon/rc/zygote.sh
     user root
     group root readproc reserved_disk
@@ -388,6 +411,8 @@ service zygote /system/bin/unshare -n -m /system/bin/sh /mnt/eidolon/rc/zygote.s
     oneshot
 
 on property:eidolon.framework=1
+    stop eidolon_binder_stub
+    start eidolon_framework_stub
     mount tmpfs tmpfs /metadata nosuid nodev mode=0771
     mkdir /metadata/aconfig 0775 root system
     mkdir /metadata/aconfig/flags 0770 root system
@@ -411,15 +436,13 @@ END
     mkdir /data/vendor_de/0 0771 system system
     mkdir /data/vendor_ce/0 0771 system system
     mkdir /data/media/0 0770 media_rw media_rw
-    # Vendor HALs wait for Android's BPF programs. None are loaded: they
-    # would attach to the whole phone's networking.
-    setprop bpf.progs_loaded 1
     exec $LABEL system system -- /system/bin/aconfigd-system platform-init
-    exec $LABEL root root -- /apex/com.android.sdkext/bin/derive_classpath /data/system/environ/classpath
-    load_exports /data/system/environ/classpath
     exec $LABEL root root -- /system/bin/sh /mnt/eidolon/rc/apex-active.sh
     start tombstoned
     start apexd
+    wait_for_prop apexd.status activated
+    exec $LABEL root root -- /apex/com.android.sdkext/bin/derive_classpath /data/system/environ/classpath
+    load_exports /data/system/environ/classpath
     start installd
 $(for n in $FRAMEWORK_START; do echo "    start $n"; done)
     start zygote
@@ -591,6 +614,11 @@ for e in "$R"/* "$R"/.[!.]*; do
 done
 for d in $OWN; do mkdir -p "$N/$d"; done
 mount --rbind "$LIVE/dev" "$N/dev"
+# The phone's internal storage is not Android's here: cover the raw disk nodes
+# (against accidents; its root could still make nodes of its own).
+for d in "$N"/dev/sd[a-z]* "$N"/dev/sg[0-9]* "$N"/dev/bsg/*; do
+    [ ! -e "$d" ] || mount --bind "$LIVE/dev/null" "$d"
+done
 mount -t tmpfs -o mode=0755 socket "$N/dev/socket"
 mount -t ext4 -o nosuid,nodev,noatime "$LIVE$PROPS_DEV" "$N/dev/__properties__"
 # As in Android init.rc: binderfs makes its devices 0600 root.
@@ -604,6 +632,22 @@ if [ -e "$N/proc/sysrq-trigger" ]; then mount --bind "$LIVE/dev/null" "$N/proc/s
 # This shell becomes init: what Android does to /proc/1 is meant for init, not for Arch's.
 if [ "$PIDNS" = 0 ]; then mount --bind "$N/proc/$$" "$N/proc/1"; fi
 mount --rbind "$LIVE/sys" "$N/sys"
+# The kernel is one for Arch and Android, and Android's BPF programs attach to
+# a cgroup: the container gets a cgroup of its own, seen as the root, so they
+# reach only its processes, and a BPF file system of its own for their maps.
+# "framework" refuses to run without both.
+rm -f "$W/isolated"
+cg="$LIVE/sys/fs/cgroup"
+if [ -e "$cg/cgroup.controllers" ] && mkdir -p "$cg/eidolon-android" && echo $$ > "$cg/eidolon-android/cgroup.procs" &&
+    mkdir -p "$cg/eidolon-android/apps" "$cg/eidolon-android/system" &&   # init expects them
+    mount --bind "$cg/eidolon-android" "$N/sys/fs/cgroup" &&
+    [ -d "$N/sys/fs/bpf" ] && mount -t bpf bpf "$N/sys/fs/bpf"; then
+    : > "$W/isolated"
+    # A crash loop inside (crash_dump spawning crash_dump took all the memory
+    # on 2026-12-22) stays inside: half the RAM (Android's kernels have no pids controller).
+    read -r _ kb _ < "$LIVE/proc/meminfo"
+    echo $((kb * 512)) > "$cg/eidolon-android/memory.max" 2>/dev/null || true
+fi
 # init must start with SELinux off (an empty dir here): with selinuxfs
 # in view its property checks fail, as no policy is loaded. The
 # services get the real selinuxfs later, from init.eidolon.rc.
@@ -626,6 +670,7 @@ mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
 # Where eidolon-android-window (Arch) listens for the frames of eidolon-composer.
 mount --bind "$LIVE/run/eidolon-android-sock" "$N/mnt/eidolon/sock"
 cp "$W/init.rc" "$TOOLS/eidolon-wait" "$N/mnt/eidolon/"
+[ ! -f "$TOOLS/libeidolon-selabel.so" ] || cp "$TOOLS/libeidolon-selabel.so" "$N/mnt/eidolon/"
 cp -r "$W/rc" "$N/mnt/eidolon/rc"
 cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/eidolon/"
 echo 0 > "$N/mnt/eidolon/deny_unknown"
@@ -697,6 +742,9 @@ stop() {
     fi
     kill_rest
     rm -f "$W/pid" "$W/pidns"
+    # The container's cgroups, empty now, innermost first.
+    cg="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"
+    [ ! -d "$cg" ] || find "$cg" -depth -type d -exec rmdir {} + 2>/dev/null || true
     detach
     close_nodes
     for b in binder hwbinder vndbinder; do
@@ -719,9 +767,33 @@ status() {
     fi
 }
 
+bpf_load() {  # Android's BPF programs, pinned in the container's own bpffs; attaches nothing
+    [ "$(prop bpf.progs_loaded)" != 1 ] || return 0
+    # netbpfload refuses when the kernel holds any BPF object, and Arch's systemd
+    # has some: a seccomp filter answers "none" to PROG/MAP_GET_NEXT_ID for it.
+    # ANDROID_FILE__dev_kmsg is what init's "file /dev/kmsg w" would give.
+    timeout -s KILL 60 python3 -I -c '
+import ctypes, os, struct, sys
+nr = {"aarch64": 280, "x86_64": 321}[os.uname().machine]
+# nr != bpf: allow; cmd 11 or 12: ENOENT; else allow
+code = ((0x20, 0, 0, 0), (0x15, 0, 4, nr), (0x20, 0, 0, 16), (0x15, 1, 0, 11),
+        (0x15, 0, 1, 12), (0x06, 0, 0, 0x50002), (0x06, 0, 0, 0x7fff0000))
+buf = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *i) for i in code))
+prog = ctypes.create_string_buffer(struct.pack("HP", len(code), ctypes.addressof(buf)))
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(22, 2, prog, 0, 0):  # PR_SET_SECCOMP, FILTER
+    sys.exit("seccomp: " + os.strerror(ctypes.get_errno()))
+os.execv(sys.argv[1], sys.argv[1:])
+' "$0" exec /system/bin/unshare -m /system/bin/sh /mnt/eidolon/rc/noselinux.sh /system/bin/sh -c \
+        'exec 9>>/dev/kmsg; ANDROID_FILE__dev_kmsg=9 exec /apex/com.android.tethering/bin/netbpfload' &&
+        [ "$(prop bpf.progs_loaded)" = 1 ]
+}
+
 framework() {  # Android's framework on top of graphics and keys; follow it in logcat
     running || die "not running (eidolon-android-mini start first)"
     [ "$(prop eidolon.keys.ready)" = 1 ] || die "run graphics and keys first"
+    [ -e "$W/isolated" ] || die "no cgroup and BPF file system of its own: Android's network programs would reach Arch"
+    bpf_load || die "BPF programs not loaded (dmesg, BpfLoad)"
     inside /system/bin/setprop eidolon.framework 1
     say "framework starting; sys.boot_completed becomes 1 when it is up"
 }
@@ -763,6 +835,9 @@ case "${1:-}" in
     graphics) graphics ;;
     stop) stop ;;
     status) status ;;
-    exec) shift; running || die "not running"; inside "$@" ;;
+    exec) shift; running || die "not running"
+          # Under the container's limits too.
+          echo 0 2>/dev/null > "${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}/cgroup.procs" || true
+          inside "$@" ;;
     *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|exec CMD..." ;;
 esac
