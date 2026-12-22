@@ -482,6 +482,18 @@ class DesktopAutostartTests(unittest.TestCase):
             self.assertEqual(r.returncode, 3)
             self.assertIn("failed 5 times", r.stderr)
 
+    def test_session_gives_the_panel_light_to_video_before_the_desktop(self) -> None:
+        s = DESKTOP.read_text()
+        s = s[s.index("session() {"):s.index("backlight() {")]
+        self.assertIn('chgrp video "$b/brightness"', s)
+        self.assertLess(s.index('chgrp video "$b/brightness"'), s.index("exec runuser"))
+
+    def test_session_sets_the_panel_spr_before_the_desktop(self) -> None:
+        s = DESKTOP.read_text()
+        s = s[s.index("session() {"):s.index("backlight() {")]
+        self.assertIn('timeout 10 "$ui" --spr', s)
+        self.assertLess(s.index('"$ui" --spr'), s.index("exec runuser"))
+
     def test_screen_run_and_installer_hand_the_screen_over(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
         i = s.index('cat > "$root/usr/lib/eidolon-live/screen-run"')

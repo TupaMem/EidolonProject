@@ -57,6 +57,8 @@ static struct {
 // frame, never a page flip (a check for colours that change once flips start).
 
 static uint8_t *shadow;  // what LVGL draws into, copied to the panel per frame
+// --spr: first mode set + SPR, then DRM master goes back (session() runs it before the compositor).
+static int spr_only;
 
 static int xioctl(unsigned long req, void *arg)
 {
@@ -4720,8 +4722,21 @@ int main(int argc, char **argv)
         drm.h = 3168;
         if (!strcmp(argv[1], "--shots"))
             shots_dir = argv[2];
+    } else if (argc > 1 && !strcmp(argv[1], "--spr")) {
+        spr_only = 1;  // one try and out; an older binary takes the argument as a device and waits
     } else if (argc > 1) {
         dev = argv[1];
+    }
+    if (spr_only) {
+        if (drm_setup(dev) != 0)
+            return 1;
+        // Hand DRM master back to the compositor; the child keeps the fd (and the blob) open until the session ends.
+        if (ioctl(drm.fd, DRM_IOCTL_DROP_MASTER, 0))
+            fprintf(stderr, "eidolon-ui: drop master: %s\n", strerror(errno));
+        if (fork() != 0)
+            return 0;
+        for (;;)
+            pause();
     }
     // The display driver may come a little after boot (eidolon-display-on).
     for (int i = 0; !dump_mode && drm_setup(dev) != 0; i++) {
