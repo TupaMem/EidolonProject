@@ -94,7 +94,7 @@ inside() {  # a command in the container's namespaces, by its root
 prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
 
 profile() {  # the image's profile, then the machine's own settings over it
-    NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""
+    NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""; FRAMEWORK_VENDOR_RC=""; FRAMEWORK_START=""
     AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH="";
     PROFILE="${EIDOLON_ANDROID_PROFILE:-}"
     if [ -z "$PROFILE" ] && [ -f "$CONF" ]; then PROFILE="$(sed -n 's/^PROFILE="\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}$/\1/p' "$CONF")"; fi
@@ -329,10 +329,55 @@ framework_rc() {  # zygote and system_server, only on "eidolon-android-mini fram
 /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
 exit $?
 END
+    # apexd (PopulateFromMounts, ApexFile::Open) takes an APEX for active only
+    # when /apex/NAME@VERSION is mounted from a loop over the APEX file itself.
+    # Those come beside init's mounts; the number after @ does not matter.
+    if [ -f "$W/apex.list" ]; then cp "$W/apex.list" "$W/rc/apex.list"; else : > "$W/rc/apex.list"; fi
+    cat > "$W/rc/apex-active.sh" <<'END'
+export PATH=/system/bin
+umask 022   # system_server reads the unpacked ones
+mkdir -p /data/apex/eidolon
+chmod 755 /data/apex /data/apex/eidolon
+while read -r name img path part; do
+    [ "$img" != - ] || continue
+    f="$path"
+    case "$f" in
+        *.capex) f="/data/apex/eidolon/$name.apex"; unzip -p "$path" original_apex > "$f" ;;
+    esac
+    # The payload is stored in the zip as it is: find it by its local header.
+    at="$(grep -abo -m1 apex_payload.img "$f" | head -n 1)"; at="${at%%:*}"
+    extra="$(od -An -tu2 -j$((at - 2)) -N2 "$f")"; size="$(od -An -tu4 -j$((at - 8)) -N4 "$f")"
+    # apexd knows a loop only as /dev/block/loopN, which nothing on Arch makes.
+    # toybox says the free one's number also when it fails for want of that node.
+    free="$(losetup -f 2>&1)"; n="${free##*loop}"; n="${n%%:*}"; dev="/dev/block/loop$n"
+    [ -b "$dev" ] || { IFS=: read -r major minor < "/sys/block/loop$n/dev"; mknod "$dev" b "$major" "$minor"; }
+    losetup -r -o $((at + 16 + extra)) -S $((size)) "$dev" "$f" || { echo "eidolon: no loop for $name" > /dev/kmsg; continue; }
+    mkdir -p "/apex/$name@1"
+    mount -o ro,nodev,nosuid "$dev" "/apex/$name@1" || echo "eidolon: cannot mount $name@1" > /dev/kmsg
+    losetup -d "$dev"   # in use: it goes when the mount does
+done < /mnt/eidolon/rc/apex.list
+END
     # The daemons system_server waits for.
     : > "$W/rc/framework.rc"
-    for f in $FRAMEWORK_RC; do take_rc "$f" >> "$W/rc/framework.rc"; done
+    for f in $FRAMEWORK_RC $FRAMEWORK_VENDOR_RC; do take_rc "$f" >> "$W/rc/framework.rc"; done
+    # installd fails on every restorecon unless it sees SELinux off too.
+    cat > "$W/rc/noselinux.sh" <<'END'
+/system/bin/mount -o rprivate none /
+/system/bin/mount -t tmpfs -o ro noselinux /sys/fs/selinux
+exec "$@"
+END
+    [ ! -f "$W/rc/installd.rc" ] || sed -i 's|^service installd /system/bin/installd|service installd /system/bin/unshare -m /system/bin/sh /mnt/eidolon/rc/noselinux.sh /system/bin/installd|' "$W/rc/installd.rc"
     cat >> "$W/rc/framework.rc" <<END
+# artd comes from the ART APEX, whose rc has no seclabel, so init cannot start
+# it. Defined here first, this one is the one init keeps.
+service artd /system/bin/unshare -m /system/bin/sh /mnt/eidolon/rc/noselinux.sh /apex/com.android.art/bin/artd
+    interface aidl artd
+    user root
+    group root artd
+    seclabel $LABEL
+    disabled
+    oneshot
+
 service zygote /system/bin/unshare -n -m /system/bin/sh /mnt/eidolon/rc/zygote.sh
     user root
     group root readproc reserved_disk
@@ -353,12 +398,30 @@ END
     sed -n 's/^ *\(mkdir \/data\/.*\)$/    \1/p' "$R/system/etc/init/hw/init.rc" |
         sed 's/ encryption=[A-Za-z]*//; s/ key=[a-z_]*//' >> "$W/rc/framework.rc"
     cat >> "$W/rc/framework.rc" <<END
+    mkdir /data/user 0711 system system
+    mkdir /data/data 0771 system system
+    mkdir /data/user/0 0771 system system
+    mount none /data/data /data/user/0 bind rec
+    # User 0's folders, which vold makes on a phone; none runs here.
+    mkdir /data/user_de/0 0771 system system
+    mkdir /data/system_de/0 0770 system system
+    mkdir /data/system_ce/0 0770 system system
+    mkdir /data/misc_de/0 01771 system misc
+    mkdir /data/misc_ce/0 01771 system misc
+    mkdir /data/vendor_de/0 0771 system system
+    mkdir /data/vendor_ce/0 0771 system system
+    mkdir /data/media/0 0770 media_rw media_rw
+    # Vendor HALs wait for Android's BPF programs. None are loaded: they
+    # would attach to the whole phone's networking.
+    setprop bpf.progs_loaded 1
     exec $LABEL system system -- /system/bin/aconfigd-system platform-init
     exec $LABEL root root -- /apex/com.android.sdkext/bin/derive_classpath /data/system/environ/classpath
     load_exports /data/system/environ/classpath
+    exec $LABEL root root -- /system/bin/sh /mnt/eidolon/rc/apex-active.sh
     start tombstoned
     start apexd
     start installd
+$(for n in $FRAMEWORK_START; do echo "    start $n"; done)
     start zygote
 END
 }

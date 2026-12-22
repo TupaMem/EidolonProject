@@ -788,7 +788,9 @@ class AndroidMiniTests(unittest.TestCase):
             rc = (t / "android/mini/init.rc").read_text()
             self.assertIn("service eidolon_composer /data/local/tmp/eidolon-composer 1080x2400@420\n", rc)
             self.assertIn("eidolon-binder-stub activity=android.app.IActivityManager sensor_privacy="
-                          "android.hardware.ISensorPrivacyManager\n", rc)
+                          "android.hardware.ISensorPrivacyManager "
+                      "vendor.oplus.hardware.touch.IOplusTouch/default=vendor.oplus.hardware.touch.IOplusTouch "
+                      "vold=android.os.IVold netd=android.net.INetd\n", rc)
             self.assertIn("import /mnt/eidolon/rc/vndservicemanager.rc", rc)
             self.assertNotIn("critical", (t / "android/mini/rc/logd.rc").read_text())
             # The same again gives the same files.

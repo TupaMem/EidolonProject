@@ -131,6 +131,7 @@ and overrides single values.
 | `RC` | the vendor's init files to import |
 | `STUBS` | framework services to stand in for while no framework runs, `NAME=INTERFACE` |
 | `KEEP_HALS` | the only vendor HALs left in the manifests (a regular expression); nothing starts the others |
+| `FRAMEWORK_VENDOR_RC`, `FRAMEWORK_START` | vendor services for `eidolon-android-mini framework` |
 | `START_INIT`, `START_BOOT` | services to start, before and after `/data` is ready |
 | `WAIT_BOOT` | binder services that have to be there before the start counts as done |
 | `AUDIO_VOLUME` | 1: give the media stream its range and volume |
