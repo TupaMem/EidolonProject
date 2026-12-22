@@ -1,6 +1,13 @@
 name: LineageOS kernel rebuild for Arch (systemd) and Halium
 
 on:
+  # Rebuilt by itself when its inputs change; install.sh --kernel rebuilt
+  # takes the newest successful run.
+  push:
+    paths:
+      - ci/linux/**
+      - scripts/lineage/**
+      - .github/workflows/linux-kernel-build.yml
   workflow_dispatch:
 
 permissions:
@@ -78,4 +85,4 @@ jobs:
           name: eidolon-linux-kernel-${{ github.run_number }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/eidolon-kernel-artifacts/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 90

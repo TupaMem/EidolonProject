@@ -215,7 +215,7 @@ case "$KERNEL_MODE" in
             # the kernel inside is the same.
             KART="$(gh api "repos/$GH_REPO/actions/runs/$KRUN/artifacts" \
                 --jq "[.artifacts[] | select(.name | startswith(\"eidolon-linux-kernel-\") or startswith(\"$(old_name eidolon-linux-kernel-)\")) | select(.expired | not)][0].name")"
-            [ -n "$KART" ] && [ "$KART" != null ] || die "Kernel run $KRUN has no eidolon-linux-kernel artifact (they expire after 14 days)."
+            [ -n "$KART" ] && [ "$KART" != null ] || die "Kernel run $KRUN has no eidolon-linux-kernel artifact (they expire after 90 days)."
             say "downloading the rebuilt kernel $KART (run $KRUN)"
             rm -rf -- "$KDIR.part"
             gh run download "$KRUN" -R "$GH_REPO" -n "$KART" -D "$KDIR.part"
