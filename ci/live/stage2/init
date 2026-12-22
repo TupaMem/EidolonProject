@@ -603,6 +603,23 @@ ExecStart=/usr/bin/udevadm settle -t 20
 WantedBy=multi-user.target
 UNIT
     ln -sf ../eidolon-udev-trigger.service "$u/multi-user.target.wants/eidolon-udev-trigger.service"
+    # SPR before the compositor takes DRM master (docs/DISPLAY_SPR.md): without
+    # it the panel turns green. --spr forks a child that keeps the fd and blob.
+    cat > "$u/eidolon-spr.service" <<'UNIT'
+[Unit]
+Description=Panel SPR before the desktop session (eidolon live boot)
+After=eidolon-udev-trigger.service
+Before=systemd-user-sessions.service
+
+[Service]
+Type=forking
+ExecStart=/bin/sh -c 'ui=/usr/lib/eidolon/eidolon-ui; [ -x $$ui ] || ui=/usr/local/bin/eidolon-ui; exec $$ui --spr'
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../eidolon-spr.service "$u/multi-user.target.wants/eidolon-spr.service"
     # The panel comes on by itself once SSH is up (build 37: the bootloader's
     # panel from the command line, colour bars by eidolon-drm-test).
     cat > "$u/eidolon-display.service" <<'UNIT'

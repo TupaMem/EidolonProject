@@ -854,6 +854,8 @@ class SystemdHandOverTests(unittest.TestCase):
             self.assertIn("udevadm trigger --subsystem-match=net", trigger)
             self.assertIn("udevadm trigger --subsystem-match=tty", trigger)
             self.assertIn("--sysname-match=kgsl-3d0 --sysname-match=uinput", trigger)
+            self.assertTrue((u / "multi-user.target.wants/eidolon-spr.service").is_symlink())
+            self.assertIn("Before=systemd-user-sessions.service", (u / "eidolon-spr.service").read_text())
             self.assertIn("--autologin root", (u / "serial-getty@ttyGS0.service.d/eidolon-live.conf").read_text())
             self.assertEqual(os.readlink(u / "systemd-udev-trigger.service"), "/dev/null")
             self.assertEqual(os.readlink(u / "systemd-firstboot.service"), "/dev/null")
