@@ -1247,7 +1247,8 @@ upper_on_ext2() {
     dd if=/dev/zero of=/ram/rw.img bs=1k count=0 seek="$kb" 2>/dev/null &&
         mke2fs -F -m 0 -i 65536 -I 256 -L eidolonrw /ram/rw.img >/dev/null 2>&1 || return 1
     RWLOOP="$(losetup -f)" && losetup "$RWLOOP" /ram/rw.img || return 1
-    mount -t ext4 "$RWLOOP" /ram/rw 2>/dev/null || mount -t ext2 "$RWLOOP" /ram/rw 2>/dev/null ||
+    # discard: without it a removed file keeps its RAM (2.1 GB after two image pushes).
+    mount -t ext4 -o discard "$RWLOOP" /ram/rw 2>/dev/null || mount -t ext2 -o discard "$RWLOOP" /ram/rw 2>/dev/null ||
         { losetup -d "$RWLOOP"; return 1; }
     mkdir -p /ram/rw/upper /ram/rw/work
     log "overlay upper: ext2 in RAM ($((kb / 1024)) MiB, sparse)"
