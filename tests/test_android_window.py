@@ -111,7 +111,7 @@ class CtlTests(unittest.TestCase):
             r = subprocess.run(["sh", str(ROOT / "packages/eidolon-android/eidolon-android-ctl")], input=line + "\n",
                                capture_output=True, text=True, env={"EIDOLON_ANDROID_MINI": str(mini), "PATH": "/usr/bin:/bin"})
             log = Path(tmp) / "mini.log"
-            return r.stdout.strip(), log.read_text().strip() if log.exists() else ""
+            return r.stdout.strip(), log.read_text().replace("status\n", "").strip() if log.exists() else ""
 
     def test_only_open_and_size(self):
         self.assertEqual(self.ask("open com.example.app"), ("ok", "open com.example.app"))

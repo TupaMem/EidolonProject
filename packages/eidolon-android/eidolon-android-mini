@@ -737,7 +737,8 @@ kill_rest() {  # what still has the container's / as its root
 }
 
 stop() {
-    rm -f "$W/watchdog" "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
+    rm -f "$W/watchdog"
+    [ -e "$UNLOADED" ] || rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
     { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true   # a frozen init cannot stop
     if running; then
         p="$(pid)"
@@ -943,6 +944,7 @@ input_server() {
 }
 
 APPS="${EIDOLON_ANDROID_APPS:-/usr/share/applications}"
+UNLOADED="${EIDOLON_ANDROID_UNLOADED:-/run/eidolon-android.unloaded}"
 ICONS="${EIDOLON_ANDROID_ICONS:-/usr/share/eidolon/android-icons}"
 
 # A .desktop entry for every app with a launcher icon, as scrcpy-server names
@@ -964,7 +966,7 @@ desktop() {
     fi
     [ -n "$list" ] || die "Android listed no app"
     mkdir -p "$APPS" "$ICONS"
-    rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
+    rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png "$UNLOADED"
     printf '%s\n' "$list" | while read -r pkg name; do
         name="$(printf '%s' "$name" | tr -d '\\[:cntrl:]')"
         icon=android
@@ -983,6 +985,22 @@ resize() {  # WIDTH HEIGHT
     awake_lock -s || die "going to sleep, try again"
     ! frozen || die "frozen (eidolon-android-mini thaw first)"
     inside /system/bin/cmd window size "${1}x$2"
+}
+
+# Out of RAM while no window shows it (eidolon-power); the menu entries stay
+# and bring it back. Refuses what a restart would lose: apps installed into RAM.
+unload() {
+    running || return 0
+    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up"
+    ! frozen || die "frozen (eidolon-android-mini thaw first)"
+    mine="$(inside /system/bin/cmd package list packages -3)" || die "cannot list the apps"
+    [ -z "$mine" ] || die "apps installed into RAM would be lost"
+    mkdir -p "${UNLOADED%/*}" && : > "$UNLOADED"
+    if systemctl is-active -q eidolon-android-mini 2>/dev/null; then
+        systemctl stop eidolon-android-mini
+    else
+        "$0" stop && /usr/lib/eidolon/eidolon-android-mounts stop
+    fi
 }
 
 open_app() {  # PACKAGE: its window and its first screen
@@ -1011,6 +1029,7 @@ case "${1:-}" in
     stop) stop ;;
     status) status ;;
     size) shift; resize "$@" ;;
+    unload) unload ;;
     desktop) desktop ;;
     exec) shift; running || die "not running"
           awake_lock -s || die "going to sleep, try again"
@@ -1018,5 +1037,5 @@ case "${1:-}" in
           # Under the container's limits too.
           echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|desktop|size W H|exec CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|desktop|size W H|unload|exec CMD..." ;;
 esac

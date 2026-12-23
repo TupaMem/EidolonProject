@@ -107,7 +107,7 @@ class PowerTests(unittest.TestCase):
         for n in TOP:
             self.assertEqual(cap[n][0], 100)
             self.assertEqual(cap[n], sorted(cap[n], reverse=True))
-        self.assertEqual(prof["power"]["suspend"], "off")
+        self.assertEqual(prof["power"]["suspend"], "on")
         # Below the kernel's own first limit (95 C), or ours would come too late.
         self.assertLess(prof["power"]["cpu_hot"], 95)
 
@@ -155,6 +155,35 @@ class PowerTests(unittest.TestCase):
         time.sleep(1.5)
         self.end(d)
         self.assertFalse((t / "calls").exists())
+
+    def test_android_is_unloaded_without_a_window(self) -> None:
+        t = self.p.t
+        mini = t / "mini"
+        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
+        (t / "bin").mkdir()
+        (t / "bin/pgrep").write_text(f"#!/bin/sh\ntest -e {t}/window\n")
+        for f in (mini, t / "bin/pgrep"):
+            f.chmod(0o755)
+        self.p.put("cg/cgroup.freeze", 0)
+        self.p.put("cg/cgroup.events", "populated 1")
+        self.p.put("window", "")
+        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg",
+                        EIDOLON_POWER_ANDROID_UNLOAD="3", PATH=f"{t}/bin:{os.environ['PATH']}")
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        clock = [1000]
+
+        def later() -> bool:
+            clock[0] += 2
+            self.p.put("proc/uptime", f"{clock[0]}.00 0.00")
+            return (t / "calls").exists()
+
+        for _ in range(10):
+            self.assertFalse(later(), "unloaded with its window open")
+            time.sleep(0.05)
+        (t / "window").unlink()
+        self.until(later, "not unloaded")
+        self.assertEqual((t / "calls").read_text().split()[0], "unload")
+        self.end(d)
 
     def test_cool_phone_has_no_limit(self) -> None:
         d = self.daemon()
@@ -244,6 +273,7 @@ class PowerTests(unittest.TestCase):
         self.end(d)
 
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
+        self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "off"\n')
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         d = self.daemon()
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")

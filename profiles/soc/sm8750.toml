@@ -36,7 +36,7 @@ battery_hot = 40         # C: stands for the case; one step a minute
 battery_cool = 37
 dark_level = 3           # the step while the screen is off and nothing charges
 dark_after = 10          # s
-suspend = "off"          # "on" once a suspend was tried on the phone
+suspend = "on"           # 15 min tried on 2026-12-23: 896 s of 903 asleep, 94 mW
 suspend_after = 60       # s of a dark screen
 
 [power.cap]              # a value for each step, step 0 first

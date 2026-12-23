@@ -81,6 +81,8 @@ settings() {
     ZONE_GLOBS="$(prof power zones "")"
     GPU_CAPS="$(prof power.cap gpu "0")"
     local v
+    ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
+    int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
     for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
@@ -268,12 +270,28 @@ android_sleep() {
     APID=$!
 }
 
+# Android leaves RAM after ANDROID_UNLOAD seconds (0: never) without its window.
+# A dark screen alone keeps it: the app in the window would be lost.
+android_unload() {
+    local V=""
+    if [ "$ANDROID_UNLOAD" = 0 ] || android_window || ! grep -qs "^populated 1" "$ACG/cgroup.events"; then
+        UIDLE=""
+        return 0
+    fi
+    [ -n "$UIDLE" ] || UIDLE=$NOW
+    [ $((NOW - UIDLE)) -ge "$ANDROID_UNLOAD" ] || return 0
+    UIDLE=""   # refused (apps in RAM, still booting): asked again after as long
+    [ -z "$UPID" ] || ! kill -0 "$UPID" 2>/dev/null || return 0
+    { timeout 120 "$ANDROID" unload > /dev/null 2>&1 && say "Android unloaded"; } &
+    UPID=$!
+}
+
 daemon() {
     settings
     [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
     mkdir -p "$RUN" || die "cannot make $RUN"
     LEVEL=-1
-    AIDLE="" APID=""
+    AIDLE="" APID="" UIDLE="" UPID=""
     local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
     trap 'exit 0' TERM INT HUP
     release() {
@@ -336,6 +354,7 @@ daemon() {
         if [ "$is_dark" = 1 ] && [ "$saving" = 0 ]; then [ "$pause" -le 5 ] || pause=5; fi
         if [ -x "$ANDROID" ] && [ -e "$ACG/cgroup.freeze" ]; then
             android_sleep "$is_dark"
+            android_unload
             # A window that opens sends no event: look often while the screen is on.
             [ "$is_dark" = 1 ] || [ "$pause" -le 2 ] || pause=2
         fi

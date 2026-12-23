@@ -64,6 +64,7 @@ struct win {
     void *mem[NBUF];
     int busy[NBUF];
     int pending; /* drawn, not shown yet: the compositor has not placed the window */
+    int last;    /* the buffer shown last, -1 none */
     uint64_t frames, dropped;
     uint32_t last_sum;
     time_t last_thumb;
@@ -257,6 +258,7 @@ static const struct wl_registry_listener reg_l = {.global = global, .global_remo
 static void present(struct win *w, int b)
 {
     w->busy[b] = 1;
+    w->last = b;
     wl_surface_attach(w->surface, w->buf[b], 0, 0);
     wl_surface_damage_buffer(w->surface, 0, 0, w->w, w->h);
     wl_surface_commit(w->surface);
@@ -369,6 +371,7 @@ static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
     win->w = w;
     win->h = h;
     win->pending = -1;
+    win->last = -1;
     size_t size = (size_t)w * h * 4;
     for (int i = 0; i < NBUF; i++) {
         int fd = memfd_create("eidolon-android-window", MFD_CLOEXEC);
@@ -436,7 +439,7 @@ static void show(struct win *win, int fd, uint32_t stride)
 {
     int b = win->pending;
     for (int i = 0; b < 0 && i < NBUF; i++)
-        if (!win->busy[i]) b = i;
+        if (!win->busy[i] && i != win->last) b = i; /* the last one is compared with */
     win->frames++;
     if (b < 0) { win->dropped++; return; }
     off_t size = lseek(fd, 0, SEEK_END);
@@ -460,6 +463,8 @@ static void show(struct win *win, int fd, uint32_t stride)
     ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
     munmap(src, need);
     thumb(win, dst);
+    /* The same picture again: nothing to redraw, for the compositor or the panel. */
+    if (win->pending < 0 && win->last >= 0 && win->last != b && !memcmp(dst, win->mem[win->last], (size_t)win->w * win->h * 4)) return;
     /* Before the compositor has placed the window it may not be drawn to:
      * the newest frame waits for that. */
     if (win->configured) present(win, b);

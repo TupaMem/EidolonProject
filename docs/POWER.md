@@ -95,11 +95,12 @@ starts it again (the stock kernel's busybox boot does not). Stopped normally it 
 
 ## Suspend
 
-Off (`suspend = "off"`) until a long one was measured on the phone and the
-panel, the power key and calls are known to come back. When on, a phone that was dark for
-`suspend_after` seconds sleeps unless there is external power, an SSH session,
+On (`suspend = "on"`) since the 15 minute trial of 2026-12-23: 896 of 903 s
+asleep in two stretches, about 94 mW (565 mW awake with the screen off and the
+limits on), Wi-Fi still connected, and the clock's alarm woke it. One wakeup
+came from the touch panel. With the daemon on, the phone sleeps after `suspend_after` seconds unless there is external power, an SSH session,
 a running pacman or a systemd sleep inhibitor (`systemd-inhibit --what=sleep
-CMD` is our wakelock). Known gaps before it can be on: alarms do not wake the
+CMD` is our wakelock). Known gaps: alarms do not wake the
 phone, and the Android container, calls and music hold no inhibitor.
 
 The first try goes in steps, from the PC:
@@ -161,6 +162,11 @@ it to sleep (`eidolon-android-mini freeze`) when the screen is dark or
 `eidolon-android-window` is not running for that many seconds, and wakes it
 (`thaw`) when both are back. Asleep it takes no CPU, keeps its RAM, and no
 notification or sound comes from it.
+
+With the window closed for `android_unload` seconds (600, 0: never) the daemon
+takes Android out of RAM (`eidolon-android-mini unload`, about 1 GB back). The
+menu entries stay; opening one starts Android again (about 4 minutes, needs the
+`eidolon-android-mini` unit). It is kept while apps are installed into RAM.
 
 ## Commands
 
