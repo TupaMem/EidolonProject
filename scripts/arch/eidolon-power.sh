@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+# eidolon-power: what Android's thermal engine and power manager do for heat
+# and battery life, for Arch on the phone's kernel (docs/POWER.md).
+#
+#   eidolon-power daemon         limits by temperature and while the screen is off
+#   eidolon-power status         temperatures, limits and what keeps the phone awake
+#   eidolon-power measure [SEC]  read-only: average load, clocks, heat and battery draw
+#   eidolon-power trial [SEC]    on battery, screen dark: measure without, with and
+#                                without the daemon, SEC seconds each
+#
+# It only ever asks for less than the kernel allows. The CPU limit is
+# scaling_max_freq and the GPU's is max_pwrlevel: for both the kernel takes the
+# stricter of ours and its own thermal limit, so neither can loosen it. Cooling
+# devices, trip points and charging are never written.
+#
+# All facts about the chip and the phone come from the profiles
+# (profiles/soc, profiles/device; [power] and [power.cap], the phone's own
+# values first), in /usr/lib/eidolon/profile on the phone. Without a profile
+# nothing is limited.
+set -u
+LC_ALL=C; export LC_ALL
+
+SYS="${EIDOLON_POWER_SYS:-/sys}"
+PROC="${EIDOLON_POWER_PROC:-/proc}"
+RUN="${EIDOLON_POWER_RUN:-/run/eidolon/power}"
+PROFILE="${EIDOLON_POWER_PROFILE:-/usr/lib/eidolon/profile}"
+KMSG="${EIDOLON_POWER_KMSG:-/dev/kmsg}"
+PACMAN_LOCK="${EIDOLON_POWER_PACMAN_LOCK:-/var/lib/pacman/db.lck}"
+
+say() { echo "eidolon-power: $*"; { echo "eidolon-power: $*" > "$KMSG"; } 2>/dev/null || true; }
+die() { echo "eidolon-power: $*" >&2; exit 1; }
+
+rd() {  # FILE: its first line in $V, without a fork; empty if it cannot be read
+    V=""
+    { IFS= read -r V < "$1"; } 2>/dev/null || [ -n "$V" ]
+}
+int() { case "$1" in ''|-|*[!0-9-]*|?*-*) return 1 ;; esac; }
+put() {  # FILE VALUE: never blocks for long (a cpufreq write hung build 35)
+    timeout 10 sh -c 'echo "$2" > "$1"' sh "$1" "$2" 2>/dev/null || { say "could not write $2 to $1"; return 1; }
+}
+
+prof() {  # SECTION KEY DEFAULT: a number, a string or a one-line list from the profiles
+    local f out
+    for f in "$PROFILE/device.toml" "$PROFILE/soc.toml"; do
+        [ -r "$f" ] || continue
+        out="$(awk -v s="[$1]" -v k="$2" '
+            /^[ \t]*\[/ { sub(/[ \t]*(#.*)?$/, ""); on = ($0 == s); next }
+            on && index($0, "=") {
+                key = $0; sub(/[ \t]*=.*/, "", key); sub(/^[ \t]*/, "", key)
+                if (key != k) next
+                v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]*#.*$/, "", v)
+                gsub(/[][",]/, " ", v); gsub(/[ \t]+/, " ", v); sub(/^ /, "", v); sub(/ $/, "", v)
+                print v; exit
+            }' "$f")"
+        [ -z "$out" ] || { echo "$out"; return; }
+    done
+    echo "$3"
+}
+
+settings() {
+    GPU="$SYS/class/kgsl/$(prof power gpu none)"
+    WIFI="$(prof wifi interface "")"
+    CPU_HOT="$(prof power cpu_hot 0)"; CPU_COOL="$(prof power cpu_cool 0)"
+    BATT_HOT="$(prof power battery_hot 0)"; BATT_COOL="$(prof power battery_cool 0)"
+    DARK_LEVEL="$(prof power dark_level 0)"; DARK_AFTER="$(prof power dark_after 10)"
+    SUSPEND="$(prof power suspend off)"
+    [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
+    SUSPEND_AFTER="$(prof power suspend_after 60)"
+    # Globs of thermal zone types.
+    ZONE_GLOBS="$(prof power zones "")"
+    GPU_CAPS="$(prof power.cap gpu "0")"
+    local v
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER"; do
+        int "$v" || die "profile: '$v' in [power] is not a number"
+    done
+    [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
+    MAX_LEVEL=0
+    ZONES=(); POLICIES=(); CAPS=()
+    local z g p c n
+    set -f; local globs=($ZONE_GLOBS); set +f
+    for z in "$SYS"/class/thermal/thermal_zone*; do
+        rd "$z/type" || continue
+        for g in "${globs[@]}"; do
+            # shellcheck disable=SC2053
+            if [[ "$V" == $g ]]; then ZONES+=("$z/temp"); break; fi
+        done
+    done
+    for p in "$SYS"/devices/system/cpu/cpufreq/policy*; do
+        [ -e "$p/scaling_max_freq" ] || continue
+        c="$(prof power.cap "${p##*/}" "")"
+        [ -n "$c" ] || continue
+        for n in $c; do int "$n" && [ "$n" -ge 10 ] && [ "$n" -le 100 ] || die "profile: '$n' in [power.cap] is not 10 to 100 percent"; done
+        for n in $GPU_CAPS; do int "$n" && [ "$n" -ge 0 ] || die "profile: '$n' in [power.cap] gpu is not a number of steps"; done
+        POLICIES+=("$p"); CAPS+=("$c")
+        set -- $c; [ $(($# - 1)) -le "$MAX_LEVEL" ] || MAX_LEVEL=$(($# - 1))
+    done
+}
+
+hottest() {  # the hottest of the profile's zones in whole degrees, in $T; 0 if none reads
+    local f; T=0
+    for f in "${ZONES[@]}"; do
+        rd "$f" && int "$V" || continue
+        V=$((V / 1000))
+        [ "$V" -gt "$T" ] && [ "$V" -lt 150 ] && T=$V
+    done
+}
+battery() {  # the battery's folder in $B
+    local s; B=""
+    for s in "$SYS"/class/power_supply/*; do
+        rd "$s/type" && [ "$V" = Battery ] && [ -e "$s/capacity" ] && { B="$s"; return 0; }
+    done
+    return 1
+}
+battery_temp() {  # in whole degrees, in $T; 0 if there is none
+    T=0; battery && rd "$B/temp" && int "$V" && T=$((V / 10))
+    [ "$T" -lt 100 ] || T=0
+}
+external() {  # power from outside: a charger, a PC or a wireless pad
+    local s
+    for s in "$SYS"/class/power_supply/*; do
+        rd "$s/type" || continue
+        [ "$V" != Battery ] && rd "$s/online" && [ "$V" = 1 ] && return 0
+    done
+    return 1
+}
+dark() {  # every backlight at 0: how the screen is switched off here, never DPMS
+    local b some=1
+    for b in "$SYS"/class/backlight/*; do
+        rd "$b/brightness" || continue
+        [ "$V" = 0 ] || return 1
+        some=0
+    done
+    return $some
+}
+uptime_s() { rd "$PROC/uptime"; NOW="${V%%.*}"; int "$NOW" || NOW=0; }
+
+pick() {  # LEVEL VALUES...: the value for this level, the last one if there are fewer
+    local l="$1"; shift
+    [ "$l" -lt $# ] || l=$(($# - 1))
+    shift "$l"; PICK="$1"
+}
+
+gpu_base() {  # the GPU's own top level, kept over a restart of the daemon
+    if ! rd "$RUN/gpu-base" || ! int "$V"; then
+        rd "$GPU/max_pwrlevel" && int "$V" || return 1
+        echo "$V" > "$RUN/gpu-base"
+    fi
+    GPU_BASE="$V"
+}
+
+apply() {  # LEVEL: 0 is no limit
+    local i f n
+    for i in "${!POLICIES[@]}"; do
+        # shellcheck disable=SC2086
+        pick "$1" ${CAPS[$i]}
+        rd "${POLICIES[$i]}/cpuinfo_max_freq" && int "$V" || continue
+        f=$((V / 100 * PICK))
+        [ "$PICK" != 100 ] || f=$V
+        put "${POLICIES[$i]}/scaling_max_freq" "$f"
+    done
+    if [ -e "$GPU/max_pwrlevel" ] && gpu_base; then
+        # shellcheck disable=SC2086
+        pick "$1" $GPU_CAPS
+        n=$((GPU_BASE + PICK))
+        rd "$GPU/num_pwrlevels" && int "$V" && [ "$n" -ge "$V" ] && n=$((V - 1))
+        put "$GPU/max_pwrlevel" "$n"
+    fi
+    LEVEL="$1"
+    echo "$1" > "$RUN/level"
+}
+
+wifi_save() {  # on|off
+    [ -n "$WIFI" ] && [ -d "$SYS/class/net/$WIFI" ] && command -v iw > /dev/null || return 0
+    timeout 10 iw dev "$WIFI" set power_save "$1" 2>/dev/null || true
+}
+
+awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing speaks against it
+    WHY=""
+    if external; then WHY="external power"; return 0; fi
+    if [ -e "$PACMAN_LOCK" ]; then WHY="pacman is running"; return 0; fi
+    # An SSH session: port 22 (0016) on this side, established (01).
+    if awk '$2 ~ /:0016$/ && $4 == "01" { found = 1 } END { exit !found }' "$PROC/net/tcp" "$PROC/net/tcp6" 2>/dev/null; then
+        WHY="an SSH session"; return 0
+    fi
+    if [ -d /run/systemd/system ] && command -v systemd-inhibit > /dev/null &&
+        systemd-inhibit --list --no-legend --no-pager 2>/dev/null | awk '/sleep/ && $NF == "block" { f = 1 } END { exit !f }'; then
+        WHY="a program holds a sleep inhibitor"; return 0
+    fi
+    return 1
+}
+
+sleep_now() {
+    local count
+    say "suspend"
+    if [ -d /run/systemd/system ]; then
+        systemctl suspend || say "systemctl suspend failed"
+    else
+        # The kernel's own race check: a wakeup since the count was read stops it.
+        rd "$SYS/power/wakeup_count" || return 0
+        count="$V"
+        { echo "$count" > "$SYS/power/wakeup_count"; } 2>/dev/null && { echo mem > "$SYS/power/state"; } 2>/dev/null ||
+            say "the kernel did not suspend"
+    fi
+}
+
+# Waiting: a change of a backlight ends it at once (the limit must be gone
+# when the screen comes on), without looking every second.
+EV=""; EVPID=""
+watch_backlight() {
+    [ "${EIDOLON_POWER_NO_UDEV:-0}" != 1 ] && command -v udevadm > /dev/null || return 0
+    exec {EV}< <(exec udevadm monitor --kernel --subsystem-match=backlight 2>/dev/null)
+    EVPID=$!
+}
+nap() {  # SECONDS
+    local i=0
+    if [ -n "${EIDOLON_POWER_TICK:-}" ]; then sleep "$EIDOLON_POWER_TICK"; return; fi   # tests
+    if [ -n "$EV" ]; then
+        if IFS= read -r -t "$1" -u "$EV" _; then
+            # A slider sends many: take what is there already.
+            while [ "$i" -lt 200 ] && IFS= read -r -t 0.01 -u "$EV" _; do i=$((i + 1)); done
+            return 0
+        elif [ $? -gt 128 ]; then return 0; fi
+        say "no backlight events; looking every 3 s"
+        exec {EV}<&-; EV=""
+    fi
+    [ "$1" -le 3 ] || set -- 3
+    sleep "$1"
+}
+
+daemon() {
+    settings
+    [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
+    mkdir -p "$RUN" || die "cannot make $RUN"
+    LEVEL=-1
+    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
+    trap 'exit 0' TERM INT HUP
+    release() {
+        local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
+        [ -z "$EVPID" ] || kill "$EVPID" 2>/dev/null
+        apply 0
+        [ "$saving" = 0 ] || wifi_save off
+        say "stopped, no limits"
+    }
+    trap release EXIT
+    # Not before the boot's own governor switch (20 s after SSH): writing to
+    # cpufreq before USB was up hung build 35.
+    for ((i = 0; i < ${EIDOLON_POWER_WAIT:-120}; i++)); do
+        rd "${POLICIES[0]}/scaling_governor"; [ "$V" = performance ] || break
+        sleep 1
+    done
+    watch_backlight
+    say "limits from CPU/GPU $CPU_HOT C and battery $BATT_HOT C, dark level $DARK_LEVEL, suspend $SUSPEND, ${#ZONES[@]} zones"
+    while :; do
+        uptime_s
+        hottest; cpu=$T; battery_temp; batt=$T
+        # The chip heats and cools in seconds: one step each time.
+        if [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge "$CPU_HOT" ]; then [ "$cpu_level" -ge "$MAX_LEVEL" ] || cpu_level=$((cpu_level + 1))
+        elif [ "$cpu" -le "$CPU_COOL" ] && [ "$cpu_level" -gt 0 ]; then cpu_level=$((cpu_level - 1)); fi
+        # The battery stands for the case and takes minutes: one step a minute.
+        if [ $((NOW - batt_at)) -ge 60 ]; then
+            if [ "$BATT_HOT" -gt 0 ] && [ "$batt" -ge "$BATT_HOT" ]; then
+                [ "$batt_level" -ge "$MAX_LEVEL" ] || batt_level=$((batt_level + 1)); batt_at=$NOW
+            elif [ "$batt" -le "$BATT_COOL" ] && [ "$batt_level" -gt 0 ]; then batt_level=$((batt_level - 1)); batt_at=$NOW; fi
+        fi
+        if dark; then
+            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; skip=0; last_why=""; }
+        else is_dark=0; fi
+
+        want=$cpu_level
+        [ "$batt_level" -le "$want" ] || want=$batt_level
+        pause=10
+        if [ "$is_dark" = 1 ] && [ $((NOW - dark_at)) -ge "$DARK_AFTER" ] && ! external; then
+            [ "$want" -ge "$DARK_LEVEL" ] || want=$DARK_LEVEL
+            [ "$saving" = 1 ] || { saving=1; wifi_save on; }
+            pause=30
+        else
+            [ "$saving" = 0 ] || { saving=0; wifi_save off; }
+        fi
+        if [ "$want" != "$LEVEL" ]; then
+            say "level $want (CPU/GPU ${cpu} C, battery ${batt} C, screen $([ "$is_dark" = 1 ] && echo off || echo on))"
+            apply "$want"
+        fi
+        if [ "$saving" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ]; then
+            if [ "$skip" -gt 0 ]; then skip=$((skip - 1))   # awake for one round after each sleep
+            elif awake_reason; then
+                [ "$WHY" = "$last_why" ] || say "staying awake: $WHY"
+                last_why="$WHY"
+            else skip=1; sleep_now; fi
+        fi
+        # Close to a limit, or limited by heat: look often.
+        if [ "$cpu_level" -gt 0 ] || { [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge $((CPU_HOT - 10)) ]; }; then pause=2; fi
+        if [ "$is_dark" = 1 ] && [ "$saving" = 0 ]; then [ "$pause" -le 5 ] || pause=5; fi
+        nap "$pause"
+    done
+}
+
+status() {
+    settings
+    local p
+    hottest; echo "CPU/GPU: $T C (limits from $CPU_HOT, off at $CPU_COOL; ${#ZONES[@]} zones)"
+    battery_temp; echo "battery: $T C (limits from $BATT_HOT, off at $BATT_COOL)"
+    if rd "$RUN/level"; then echo "level: $V of $MAX_LEVEL"; else echo "level: the daemon is not running"; fi
+    for p in "${POLICIES[@]}"; do
+        rd "$p/scaling_cur_freq"; printf '%s: %s kHz' "${p##*/}" "$V"
+        rd "$p/scaling_max_freq"; printf ', at most %s' "$V"
+        rd "$p/cpuinfo_max_freq"; echo " of $V"
+    done
+    if dark; then echo "screen: off"; else echo "screen: on"; fi
+    if awake_reason; then echo "awake: $WHY"; else echo "awake: nothing would stop a suspend (suspend is $SUSPEND in the profile)"; fi
+}
+
+cpu_time() { local u n s i w q sq st; read -r _ u n s i w q sq st _ < "$PROC/stat"; BUSY=$((u + n + s + q + sq + st)); ALL=$((BUSY + i + w)); }
+milli() { # VALUE LIMIT: some drivers give mA and mV, most give uA and uV
+    M=${1#-}; [ "$M" -lt "$2" ] || M=$((M / 1000)); }
+
+measure() {  # SECONDS [NAME]
+    local secs="${1:-60}" name="${2:-now}" p f n=0 t_sum=0 t_max=0 p_n=0 p_sum=0 b0 a0 s0 s1 w end i
+    int "$secs" && [ "$secs" -ge 1 ] || die "measure: seconds"
+    [ "${ZONES+set}" ] || settings
+    local -a fsum=(); w="$(mktemp -d)" || return 1
+    local pol=("$SYS"/devices/system/cpu/cpufreq/policy*)
+    wakeups() { local i p; for i in "$SYS"/class/wakeup/*; do rd "$i/name" || continue; p="$V"; rd "$i/event_count" && echo "$p $V"; done | sort; }
+    wakeups > "$w/a"
+    s0=0; rd "$SYS/power/suspend_stats/success" && s0="$V"
+    cpu_time; b0=$BUSY; a0=$ALL
+    uptime_s; end=$((NOW + secs))
+    while :; do
+        for i in "${!pol[@]}"; do rd "${pol[$i]}/scaling_cur_freq" && int "$V" && fsum[$i]=$((${fsum[$i]:-0} + V / 1000)); done
+        hottest; t_sum=$((t_sum + T)); [ "$T" -le "$t_max" ] || t_max=$T
+        if battery && rd "$B/current_now" && int "$V"; then
+            milli "$V" 20000; f=$M
+            if rd "$B/voltage_now" && int "$V"; then milli "$V" 20000; p_sum=$((p_sum + f * M / 1000)); p_n=$((p_n + 1)); fi
+        fi
+        n=$((n + 1)); uptime_s; [ "$NOW" -lt "$end" ] || break
+        sleep "$([ "$secs" -ge 20 ] && echo 5 || echo 1)"
+    done
+    cpu_time
+    s1=0; rd "$SYS/power/suspend_stats/success" && s1="$V"
+    wakeups > "$w/b"
+    echo "== $name: $secs s, $n samples"
+    echo "screen: $(dark && echo off || echo on); power: $(external && echo 'external (the battery draw below says nothing)' || echo battery)"
+    [ "$ALL" -gt "$a0" ] && echo "CPU load: $(((BUSY - b0) * 1000 / (ALL - a0)))/1000"
+    for i in "${!pol[@]}"; do
+        rd "${pol[$i]}/scaling_governor"; p="$V"; rd "${pol[$i]}/scaling_max_freq"
+        echo "${pol[$i]##*/}: average $((${fsum[$i]:-0} / n)) MHz, at most $((V / 1000)), $p"
+    done
+    echo "CPU/GPU: average $((t_sum / n)) C, highest $t_max C"
+    battery_temp; echo "battery: $T C"
+    if [ "$p_n" -gt 0 ]; then echo "battery draw: average $((p_sum / p_n)) mW"; else echo "battery draw: no reading"; fi
+    echo "suspends: $((s1 - s0))"
+    echo "most wakeup events:"
+    join "$w/a" "$w/b" 2>/dev/null | awk '$3 > $2 { print "  " $3 - $2, $1 }' | sort -rn | head -n 5
+    rm -rf -- "$w"
+}
+
+trial() {  # SECONDS
+    local secs="${1:-120}" b i
+    child=""; was=0; levels=()   # not local: back() runs after this function has ended
+    int "$secs" && [ "$secs" -ge 1 ] || die "trial: seconds"
+    settings
+    [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
+    if [ -d /run/systemd/system ] && systemctl -q is-active eidolon-power.service; then was=1; systemctl stop eidolon-power.service; fi
+    back() {
+        local i IFS=$' \t\n'
+        [ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; }
+        for i in "${levels[@]}"; do put "${i%%=*}" "${i#*=}"; done
+        [ "$was" = 0 ] || systemctl start eidolon-power.service
+        echo "trial: done"
+    }
+    trap back EXIT; trap 'exit 1' TERM INT HUP
+    echo "trial: waiting up to 5 minutes for the cable to be pulled"
+    for ((i = 0; i < ${EIDOLON_POWER_UNPLUG:-300}; i++)); do external || break; sleep 1; done
+    ! external || { echo "trial: still on external power, nothing measured"; return 1; }
+    for b in "$SYS"/class/backlight/*; do
+        rd "$b/brightness" && [ "$V" != 0 ] && { levels+=("$b/brightness=$V"); put "$b/brightness" 0; }
+    done
+    sleep "${EIDOLON_POWER_SETTLE:-20}"
+    measure "$secs" "without the daemon"
+    # Never a suspend here: the trial is about the limits, and must end by itself.
+    EIDOLON_POWER_NO_SUSPEND=1 bash "$SELF" daemon & child=$!
+    sleep $((${EIDOLON_POWER_SETTLE:-20} + DARK_AFTER))
+    measure "$secs" "with the daemon"
+    kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; child=""
+    sleep "${EIDOLON_POWER_SETTLE:-20}"
+    measure "$secs" "without the daemon again"
+}
+
+SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+case "${1:-}" in
+    daemon) daemon ;;
+    status) status ;;
+    measure) measure "${2:-60}" ;;
+    trial) trial "${2:-120}" ;;
+    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC]" >&2; exit 2 ;;
+esac
