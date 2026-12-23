@@ -73,7 +73,7 @@ settings() {
     CPU_HOT="$(prof power cpu_hot 0)"; CPU_COOL="$(prof power cpu_cool 0)"
     BATT_HOT="$(prof power battery_hot 0)"; BATT_COOL="$(prof power battery_cool 0)"
     DARK_LEVEL="${EIDOLON_POWER_DARK_LEVEL:-$(prof power dark_level 0)}"; DARK_AFTER="$(prof power dark_after 10)"
-    ANDROID_AFTER="${EIDOLON_POWER_ANDROID_AFTER:-$(prof power android_after 10)}"
+    ANDROID_AFTER="${EIDOLON_POWER_ANDROID_AFTER:-$(prof power android_after 0)}"
     SUSPEND="$(prof power suspend off)"
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
@@ -250,12 +250,15 @@ android_window() { pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null; }
 android_frozen() { rd "$ACG/cgroup.freeze" && [ "$V" = 1 ]; }
 # The small Android sleeps when nobody can see it: the screen is dark or its
 # window is not open, for ANDROID_AFTER seconds. $1: the screen is dark.
+# 0 (the default) never: Android's watchdog killed system_server after a long
+# sleep (2026-12-23, after 8 min), and nothing restarts it.
 android_sleep() {
     if [ "$1" = 0 ] && android_window; then
         AIDLE=""
         ! android_frozen || { timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake"; }
         return 0
     fi
+    [ "$ANDROID_AFTER" -gt 0 ] || return 0
     [ -n "$AIDLE" ] || AIDLE=$NOW
     [ $((NOW - AIDLE)) -ge "$ANDROID_AFTER" ] && ! android_frozen || return 0
     # Its first sleep takes half a minute: not in the way of the limits.

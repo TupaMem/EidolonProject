@@ -11,7 +11,8 @@ missing before an app opens. Everything is in `packages/eidolon-android`
 | --- | --- |
 | Sound through Android's audio HAL | works on the phone |
 | Android's framework, an app in a Hyprland window | works on the phone |
-| Sleep with the window closed or the screen dark, `install`, `open` | works on the phone |
+| `install`, `open`, menu entries, resize with the window | works on the phone |
+| Automatic sleep | off: a long sleep kills `system_server` ([POWER.md](POWER.md)) |
 | Touch and left click in the window | scrcpy-server takes events on the phone; not yet tried with a finger |
 | Keys, scroll, one window per app | not done |
 

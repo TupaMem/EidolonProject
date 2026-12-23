@@ -151,11 +151,16 @@ the battery's charge counter and the chip's own sleep states (`qcom_stats`:
 
 ## The small Android
 
-While its container runs, the daemon puts all of it to sleep
-(`eidolon-android-mini freeze`) when the screen is dark or
-`eidolon-android-window` is not running for `android_after` seconds (10), and
-wakes it (`thaw`) when both are back. Asleep it takes no CPU, keeps its RAM,
-and no notification or sound comes from it.
+**Off by default** (`android_after = 0`): after a long sleep Android's own
+watchdog killed `system_server` (8 minutes, 2026-12-23), which nothing restarts.
+Putting the watchdog off through `watchdog_timeout_millis` did not stop that,
+and `ro.hw_timeout_multiplier` stops the boot from finishing.
+
+With `android_after` above 0 and the container running, the daemon puts all of
+it to sleep (`eidolon-android-mini freeze`) when the screen is dark or
+`eidolon-android-window` is not running for that many seconds, and wakes it
+(`thaw`) when both are back. Asleep it takes no CPU, keeps its RAM, and no
+notification or sound comes from it.
 
 ## Commands
 

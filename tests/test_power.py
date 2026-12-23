@@ -122,8 +122,15 @@ class PowerTests(unittest.TestCase):
         self.p.put("cg/cgroup.freeze", 0)
         self.p.put("window", "")
         d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg",
-                        EIDOLON_POWER_ANDROID_AFTER="0", PATH=f"{t}/bin:{os.environ['PATH']}")
-        frozen = lambda v: self.until(lambda: self.p.get("cg/cgroup.freeze") == v, f"freeze not {v}")
+                        EIDOLON_POWER_ANDROID_AFTER="1", PATH=f"{t}/bin:{os.environ['PATH']}")
+        clock = [1000]
+
+        def frozen(v):   # the phone's clock is a file here: it moves while we wait
+            def look():
+                clock[0] += 1
+                self.p.put("proc/uptime", f"{clock[0]}.00 0.00")
+                return self.p.get("cg/cgroup.freeze") == v
+            self.until(look, f"freeze not {v}")
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
         time.sleep(0.3)
         self.assertEqual(self.p.get("cg/cgroup.freeze"), "0")
@@ -135,6 +142,19 @@ class PowerTests(unittest.TestCase):
         frozen("1")
         self.end(d)
         self.assertEqual(self.p.get("cg/cgroup.freeze"), "0", "left asleep by a stopped daemon")
+
+    def test_android_is_not_put_to_sleep_by_default(self) -> None:
+        t = self.p.t
+        mini = t / "mini"
+        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
+        mini.chmod(0o755)
+        self.p.put("cg/cgroup.freeze", 0)
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg")
+        self.until(lambda: self.p.get("run/level") is not None, "not started")
+        time.sleep(1.5)
+        self.end(d)
+        self.assertFalse((t / "calls").exists())
 
     def test_cool_phone_has_no_limit(self) -> None:
         d = self.daemon()
