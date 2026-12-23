@@ -334,6 +334,10 @@ packages_for() {
         set_available "$p" || die "package set $id needs a package this image does not carry"
         pkgs="$pkgs $p"
     done
+    # Added here, not in the set: the set shows also where the image lacks it.
+    case " $pkgs " in *" hyprland "*)
+        ! set_available eidolon-aquamarine || pkgs="$pkgs eidolon-aquamarine" ;;
+    esac
     printf '%s\n' "${pkgs# }"
 }
 

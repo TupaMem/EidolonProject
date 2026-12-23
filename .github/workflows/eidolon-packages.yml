@@ -12,6 +12,7 @@ on:
   push:
     paths:
       - packages/eidolon-turnip-kgsl/**
+      - packages/eidolon-aquamarine/**
       - packages/eidolon-lp/**
       - packages/eidolon-android/**
       - packages/eidolon-android-window/**
@@ -44,7 +45,7 @@ jobs:
           persist-credentials: false
 
       - name: Build in Arch Linux ARM
-        run: sudo -E bash ci/packages/build_eidolon_packages.sh eidolon-turnip-kgsl eidolon-lp eidolon-android eidolon-android-window
+        run: sudo -E bash ci/packages/build_eidolon_packages.sh eidolon-turnip-kgsl eidolon-aquamarine eidolon-lp eidolon-android eidolon-android-window
         env:
           PKG_WORKSPACE: ${{ runner.temp }}/pkg-ws
           ARTIFACT_DIR: ${{ runner.temp }}/pkg-out

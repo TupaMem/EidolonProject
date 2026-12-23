@@ -1,0 +1,23 @@
+--- a/src/backend/drm/impl/Atomic.cpp
++++ b/src/backend/drm/impl/Atomic.cpp
+@@ -6,6 +6,7 @@
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
+ #include <sys/mman.h>
++#include <poll.h>
+ #include <sstream>
+ #include <optional>
+ #include "Shared.hpp"
+@@ -291,6 +292,12 @@
+ 
+         if (connector->output->supportsExplicit && (data.committed & COutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE) && STATE.explicitInFence >= 0)
+             add(connector->crtc->primary->id, connector->crtc->primary->props.values.in_fence_fd, STATE.explicitInFence);
++        else if ((data.committed & COutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE) && STATE.explicitInFence >= 0) {
++            // No syncobj timelines on this display driver (Qualcomm SDE): without a wait the
++            // panel scans a buffer the GPU is still drawing, which tears at the top.
++            pollfd p = {.fd = STATE.explicitInFence, .events = POLLIN, .revents = 0};
++            poll(&p, 1, 100);
++        }
+ 
+         if (connector->crtc->primary->props.values.fb_damage_clips)
+             add(connector->crtc->primary->id, connector->crtc->primary->props.values.fb_damage_clips, data.atomic.fbDamage);
