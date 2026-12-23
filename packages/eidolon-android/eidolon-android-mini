@@ -737,7 +737,7 @@ kill_rest() {  # what still has the container's / as its root
 }
 
 stop() {
-    rm -f "$W/watchdog" "$APPS"/eidolon-android-*.desktop
+    rm -f "$W/watchdog" "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
     { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true   # a frozen init cannot stop
     if running; then
         p="$(pid)"
@@ -920,9 +920,11 @@ provision() {  # no setup wizard here; the freeze, not a timeout, turns the scre
 # The window's touches and clicks go through scrcpy-server (control only). It
 # runs without the awake lock, so it sleeps with Android, and ends when the
 # window that used it closes.
-SCRCPY_RUN='export PATH=/system/bin
+# app_process needs system_server's own ANDROID_* and class paths.
+JAVA_ENV='export PATH=/system/bin
 export $(tr "\000" "\n" < /proc/$(pidof system_server)/environ | grep -E "^(ANDROID_[A-Z0-9_]*|BOOTCLASSPATH|DEX2OATBOOTCLASSPATH)=")
-v=$0
+'
+SCRCPY_RUN="$JAVA_ENV"'v=$0
 CLASSPATH=/data/local/tmp/scrcpy-server exec app_process / com.genymobile.scrcpy.Server "$v" cleanup=false "$@"'
 
 scrcpy_put() {  # the server into Android; sets ver
@@ -934,7 +936,6 @@ scrcpy_put() {  # the server into Android; sets ver
 input_server() {
     pgrep -f 'com\.genymobile\.scrcpy\.Server' > /dev/null && return 0
     scrcpy_put || { echo "eidolon-android-mini: no touch without scrcpy-server (eidolon-android-fetch)" >&2; return 0; }
-    # app_process needs system_server's own ANDROID_* and class paths.
     ( echo 0 2>/dev/null > "$CG/cgroup.procs" || true
       exec 9>&-
       inside /system/bin/sh -c "$SCRCPY_RUN" "$ver" tunnel_forward=true video=false audio=false control=true send_device_meta=false
@@ -942,6 +943,7 @@ input_server() {
 }
 
 APPS="${EIDOLON_ANDROID_APPS:-/usr/share/applications}"
+ICONS="${EIDOLON_ANDROID_ICONS:-/usr/share/eidolon/android-icons}"
 
 # A .desktop entry for every app with a launcher icon, as scrcpy-server names
 # them. /data is in RAM, so stop takes them away again.
@@ -949,16 +951,27 @@ desktop() {
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
     awake_lock -s || die "going to sleep, try again"
     ! frozen || die "frozen (eidolon-android-mini thaw first)"
-    scrcpy_put || die "no scrcpy-server (eidolon-android-fetch)"
-    list="$(inside /system/bin/sh -c "$SCRCPY_RUN" "$ver" list_apps=true 2>&1 |
-        sed -nE 's/^ +[*-] (.*[^ ]) +([A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+) *$/\2 \1/p')"
-    [ -n "$list" ] || die "scrcpy-server listed no app"
-    mkdir -p "$APPS"
-    rm -f "$APPS"/eidolon-android-*.desktop
+    # eidolon-apps draws the apps' own icons; without it scrcpy-server gives
+    # only their names.
+    if [ -f "$TOOLS/eidolon-apps.jar" ]; then
+        inside /system/bin/sh -c '/system/bin/cat > /data/local/tmp/eidolon-apps.jar' < "$TOOLS/eidolon-apps.jar" || die "cannot copy eidolon-apps"
+        list="$(inside /system/bin/sh -c "$JAVA_ENV"'CLASSPATH=/data/local/tmp/eidolon-apps.jar exec app_process / Apps /data/local/tmp/icons' |
+            sed -nE 's/^([A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+)\t(.+)$/\1 \3/p')"
+    else
+        scrcpy_put || die "no scrcpy-server (eidolon-android-fetch)"
+        list="$(inside /system/bin/sh -c "$SCRCPY_RUN" "$ver" list_apps=true 2>&1 |
+            sed -nE 's/^ +[*-] (.*[^ ]) +([A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+) *$/\2 \1/p')"
+    fi
+    [ -n "$list" ] || die "Android listed no app"
+    mkdir -p "$APPS" "$ICONS"
+    rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
     printf '%s\n' "$list" | while read -r pkg name; do
         name="$(printf '%s' "$name" | tr -d '\\[:cntrl:]')"
-        printf '[Desktop Entry]\nType=Application\nName=%s\nComment=Android\nExec=eidolon-android-app %s\nIcon=android\n' \
-            "$name" "$pkg" > "$APPS/eidolon-android-$pkg.desktop"
+        icon=android
+        if inside /system/bin/cat "/data/local/tmp/icons/$pkg.png" > "$ICONS/$pkg.png" 2>/dev/null < /dev/null &&
+            [ -s "$ICONS/$pkg.png" ]; then icon="$ICONS/$pkg.png"; else rm -f "$ICONS/$pkg.png"; fi
+        printf '[Desktop Entry]\nType=Application\nName=%s\nComment=Android\nExec=eidolon-android-app %s\nIcon=%s\n' \
+            "$name" "$pkg" "$icon" > "$APPS/eidolon-android-$pkg.desktop"
     done
 }
 
