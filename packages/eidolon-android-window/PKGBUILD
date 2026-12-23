@@ -11,14 +11,17 @@ depends=(wayland)
 makedepends=(wayland-protocols)
 source=(eidolon-android-window.c)
 # tools/pkg-sums.py writes this after a change.
-sha256sums=('a008d2ab7ce5273c36c9cf235cae692f7ec98f03c4d14eecda99cf0f81784890')
+sha256sums=('59b4621c85f0a5ed34e5967146d1aa94eecf8ac1da014e15d2cb890c3219a5e4')
 
 build() {
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
     wayland-scanner client-header "$xml" xdg-shell-client-protocol.h
     wayland-scanner private-code "$xml" xdg-shell-protocol.c
+    view=/usr/share/wayland-protocols/stable/viewporter/viewporter.xml
+    wayland-scanner client-header "$view" viewporter-client-protocol.h
+    wayland-scanner private-code "$view" viewporter-protocol.c
     ${CC:-cc} $CFLAGS -Wall -Wextra -Wno-unused-parameter -I. -o eidolon-android-window \
-        eidolon-android-window.c xdg-shell-protocol.c $LDFLAGS -lwayland-client
+        eidolon-android-window.c xdg-shell-protocol.c viewporter-protocol.c $LDFLAGS -lwayland-client
 }
 
 package() {

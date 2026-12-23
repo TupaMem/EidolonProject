@@ -2,7 +2,8 @@
  * eidolon-android-window: the Arch side of windowed Android apps. eidolon-composer
  * (the small Android's display HAL) sends each composed frame of an Android
  * display over a unix socket; this shows every display in its own Wayland
- * window (xdg-shell), so Hyprland places it like any other app.
+ * window (xdg-shell), so Hyprland places it like any other app. The picture is
+ * fitted into the window's size, keeping its shape (wp_viewporter).
  *
  *   eidolon-android-window [SOCKET]   (default /run/eidolon-android-sock/display)
  *
@@ -31,6 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include "viewporter-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #define MAX_DISPLAYS 8
@@ -51,6 +53,8 @@ struct win {
     struct wl_surface *surface;
     struct xdg_surface *xs;
     struct xdg_toplevel *top;
+    struct wp_viewport *view;
+    int dw, dh; /* the size the picture is shown at */
     int configured;
     struct wl_buffer *buf[NBUF];
     void *mem[NBUF];
@@ -65,6 +69,7 @@ static struct wl_display *dpy;
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm;
+static struct wp_viewporter *viewporter;
 static struct win wins[MAX_DISPLAYS];
 static int scale = 3;
 static int logged_handle, thumb_every;
@@ -128,9 +133,9 @@ static struct win *win_of(struct wl_surface *s)
     return NULL;
 }
 /* Surface coordinates to Android pixels. */
-static int pixel(wl_fixed_t v, int max)
+static int pixel(wl_fixed_t v, int max, int shown)
 {
-    int p = (int)(wl_fixed_to_double(v) * scale);
+    int p = (int)(wl_fixed_to_double(v) * max / shown);
     return p < 0 ? 0 : p >= max ? max - 1 : p;
 }
 static void press(struct finger *f, struct win *win, int x, int y)
@@ -157,7 +162,7 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, 
     for (int i = 0; win && i < FINGERS; i++)
         if (!fingers[i].down) {
             fingers[i].id = id;
-            press(&fingers[i], win, pixel(x, win->w), pixel(y, win->h));
+            press(&fingers[i], win, pixel(x, win->w, win->dw), pixel(y, win->h, win->dh));
             return;
         }
 }
@@ -170,8 +175,8 @@ static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_
 {
     struct finger *f = finger_of(id);
     if (!f) return;
-    f->x = pixel(x, f->win->w);
-    f->y = pixel(y, f->win->h);
+    f->x = pixel(x, f->win->w, f->win->dw);
+    f->y = pixel(y, f->win->h, f->win->dh);
     inject(2, f);
 }
 static void t_frame(void *d, struct wl_touch *t) {}
@@ -186,8 +191,8 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x,
 {
     struct finger *f = &fingers[FINGERS];
     if (!pointed) return;
-    ptr_x = pixel(x, pointed->w);
-    ptr_y = pixel(y, pointed->h);
+    ptr_x = pixel(x, pointed->w, pointed->dw);
+    ptr_y = pixel(y, pointed->h, pointed->dh);
     if (!f->down) return;
     f->x = ptr_x;
     f->y = ptr_y;
@@ -237,7 +242,9 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
     else if (!strcmp(iface, xdg_wm_base_interface.name)) {
         wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(wm, &wm_l, NULL);
-    } else if (!strcmp(iface, wl_seat_interface.name))
+    } else if (!strcmp(iface, wp_viewporter_interface.name))
+        viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+    else if (!strcmp(iface, wl_seat_interface.name))
         wl_seat_add_listener(wl_registry_bind(r, name, &wl_seat_interface, 1), &seat_l, NULL);
 }
 static void global_remove(void *d, struct wl_registry *r, uint32_t name) {}
@@ -256,11 +263,23 @@ static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial)
     struct win *w = d;
     xdg_surface_ack_configure(xs, serial);
     w->configured = 1;
+    wp_viewport_set_destination(w->view, w->dw, w->dh);
     if (w->pending >= 0) present(w, w->pending);
+    else wl_surface_commit(w->surface); /* a resize without a new frame */
     w->pending = -1;
 }
 static const struct xdg_surface_listener xs_l = {.configure = xs_configure};
-static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s) {}
+/* The largest size of the picture's shape inside the window's; 0: up to us. */
+static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s)
+{
+    struct win *win = d;
+    if (w <= 0 || h <= 0) return;
+    int wide = (int64_t)w * win->h > (int64_t)h * win->w;
+    win->dw = wide ? (int)((int64_t)h * win->w / win->h) : w;
+    win->dh = wide ? h : (int)((int64_t)w * win->h / win->w);
+    if (win->dw < 1) win->dw = 1;
+    if (win->dh < 1) win->dh = 1;
+}
 /* Closed by the user: no window left is what lets Android sleep (eidolon-power). */
 static void top_close(void *d, struct xdg_toplevel *t) { exit(0); }
 static const struct xdg_toplevel_listener top_l = {.configure = top_configure, .close = top_close};
@@ -299,7 +318,9 @@ static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
         close(fd);
     }
     win->surface = wl_compositor_create_surface(compositor);
-    wl_surface_set_buffer_scale(win->surface, scale);
+    win->view = wp_viewporter_get_viewport(viewporter, win->surface);
+    win->dw = w / scale ? w / scale : 1;
+    win->dh = h / scale ? h / scale : 1;
     win->xs = xdg_wm_base_get_xdg_surface(wm, win->surface);
     xdg_surface_add_listener(win->xs, &xs_l, win);
     win->top = xdg_surface_get_toplevel(win->xs);
@@ -443,7 +464,10 @@ int main(int argc, char **argv)
     struct wl_registry *reg = wl_display_get_registry(dpy);
     wl_registry_add_listener(reg, &reg_l, NULL);
     wl_display_roundtrip(dpy);
-    if (!compositor || !shm || !wm) { fprintf(stderr, "eidolon-android-window: compositor lacks xdg-shell or shm\n"); return 1; }
+    if (!compositor || !shm || !wm || !viewporter) {
+        fprintf(stderr, "eidolon-android-window: compositor lacks xdg-shell, shm or viewporter\n");
+        return 1;
+    }
 
     int ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     struct sockaddr_un a = {.sun_family = AF_UNIX};
