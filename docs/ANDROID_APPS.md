@@ -78,6 +78,14 @@ property area" when it cannot, so `/dev/__properties__` is an ext4 image in RAM
 (`props.img`, 1.4 MiB used of 128) on both kernels. Waydroid's images do not
 show the failure: their libc ignores it.
 
+## What `stop` leaves behind
+
+No loop device and no RAM: every loop device is made by `eidolon-android-mini` itself and listed,
+or goes with its mount, and Android's nodes under `/dev/block` are on a tmpfs of
+the container's own. Until 2026-12-23 the FRP stand-in of `framework` was a loop
+over a file of the container's `/data`; it stayed after `stop`, and with it all
+of `/data` in RAM until the next restart.
+
 ## When the phone goes down
 
 - **A DSP crash was a kernel panic.** Qualcomm's remoteproc driver starts with

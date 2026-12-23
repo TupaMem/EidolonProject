@@ -38,7 +38,7 @@
 #
 # / is a tmpfs with the Lineage root's dirs bound in (read-only as mounted).
 # Shared with Arch: /dev (the host's, plus the container's own binderfs and
-# two tmpfs dirs),
+# three tmpfs dirs),
 # /sys. Private: /proc (with a bootconfig that adds androidboot.init_rc),
 # /apex (init mounts the APEX payloads, read-only from RAM, on loop devices
 # set up here; see apex.rc), /linkerconfig, /data (tmpfs: nothing Android writes is kept), /mnt.
@@ -364,15 +364,6 @@ while read -r name img path part; do
     mount -o ro,nodev,nosuid "$dev" "/apex/$name@1" || echo "eidolon: cannot mount $name@1" > /dev/kmsg
     losetup -d "$dev"   # in use: it goes when the mount does
 done < /mnt/eidolon/rc/apex.list
-# The vendor names the phone's FRP partition, and system_server dies without
-# one: give it a file in RAM. An existing node is left alone.
-p="$(getprop ro.frp.pst)"
-if [ -n "$p" ] && [ ! -e "$p" ]; then
-    truncate -s 512K /data/eidolon-frp
-    mkdir -p "${p%/*}"
-    dev="$(losetup -f)"
-    losetup "$dev" /data/eidolon-frp && chown system:system "$dev" && chmod 660 "$dev" && ln -s "$dev" "$p"
-fi
 END
     # The daemons system_server waits for.
     : > "$W/rc/framework.rc"
@@ -578,7 +569,7 @@ start() {
     recover_dsps
     # Outside /run/eidolon (root-only): eidolon-android-window runs as the
     # desktop user and binds the socket here. Sticky so only its owner unlinks.
-    mkdir -p /dev/socket /dev/__properties__ /dev/binderfs /run/eidolon-android-sock
+    mkdir -p /dev/socket /dev/__properties__ /dev/binderfs /dev/block /run/eidolon-android-sock
     chmod 1777 /run/eidolon-android-sock
     # This kernel has binder only as binderfs (no /dev/binder). The
     # container mounts its own binderfs on /dev/binderfs; the links, made in
@@ -620,6 +611,10 @@ for d in "$N"/dev/sd[a-z]* "$N"/dev/sg[0-9]* "$N"/dev/bsg/*; do
     [ ! -e "$d" ] || mount --bind "$LIVE/dev/null" "$d"
 done
 mount -t tmpfs -o mode=0755 socket "$N/dev/socket"
+# Android's names for block devices (loopN, by-name) are its own, on top of
+# what is there: made in the shared /dev they outlived the container.
+mount -t tmpfs -o mode=0755 block "$N/dev/block"
+cp -a "$LIVE/dev/block/." "$N/dev/block/"
 mount -t ext4 -o nosuid,nodev,noatime "$LIVE$PROPS_DEV" "$N/dev/__properties__"
 # As in Android init.rc: binderfs makes its devices 0600 root.
 mount -t binder binder "$N/dev/binderfs"
@@ -789,10 +784,27 @@ os.execv(sys.argv[1], sys.argv[1:])
         [ "$(prop bpf.progs_loaded)" = 1 ]
 }
 
+frp() {  # the FRP partition that the vendor names: a file in RAM
+    # system_server dies without one. An existing node is left alone.
+    # The loop device is made here and listed in $W/loops, so that stop takes it
+    # off: over a file of the container's /data it kept all of that in RAM.
+    p="$(prop ro.frp.pst)"
+    case "$p" in /dev/block/*) ;; *) return 0 ;; esac
+    ! inside /system/bin/sh -c '[ -e "$1" ]' sh "$p" || return 0
+    rm -f "$W/frp.img"; truncate -s 512K "$W/frp.img"
+    d="$(losetup -f --show "$W/frp.img")" || return 1
+    echo "$d" >> "$W/loops"
+    n="$(cat "/sys/block/${d##*/}/dev")"
+    # /dev/block is the container's own (ns.sh), so this node ends with it.
+    inside /system/bin/sh -c 'mkdir -p "${1%/*}" && mknod "$1" b "$2" "$3" && chown system:system "$1" && chmod 660 "$1"' \
+        sh "$p" "${n%:*}" "${n#*:}"
+}
+
 framework() {  # Android's framework on top of graphics and keys; follow it in logcat
     running || die "not running (eidolon-android-mini start first)"
     [ "$(prop eidolon.keys.ready)" = 1 ] || die "run graphics and keys first"
     [ -e "$W/isolated" ] || die "no cgroup and BPF file system of its own: Android's network programs would reach Arch"
+    frp || die "no block device for $(prop ro.frp.pst)"
     bpf_load || die "BPF programs not loaded (dmesg, BpfLoad)"
     inside /system/bin/setprop eidolon.framework 1
     say "framework starting; sys.boot_completed becomes 1 when it is up"

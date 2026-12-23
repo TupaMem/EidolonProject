@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -738,6 +739,37 @@ class AndroidMiniTests(unittest.TestCase):
                     self.assertTrue(before.endswith("--next " + line.split()[1]), line)
             self.assertIn("on property:eidolon.services=1", lines[-3:][0])
             self.assertNotIn("on early-init", "\n".join(lines[-3:]))
+
+    def test_stop_takes_off_every_loop_device(self):
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        # What runs inside must not leave a loop device over a file of the
+        # container's /data: that kept all of /data in RAM after stop. The
+        # APEX ones go with their mounts (losetup -d while mounted).
+        inside = s[s.index('apex-active.sh" <<'):]
+        inside = inside[:inside.index("\nEND\n")]
+        self.assertEqual(inside.count('losetup -r -o'), 1)
+        self.assertEqual(len(re.findall(r'^\s*losetup ', inside, re.M)), 2)
+        self.assertIn('losetup -d "$dev"', inside)
+        # Android's block device nodes are not made in the shared /dev.
+        self.assertIn('mount -t tmpfs -o mode=0755 block "$N/dev/block"\n', s)
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            (t / "android/mini").mkdir(parents=True, exist_ok=True)
+            fake = ('losetup() { case "$1" in -d) echo "detached $2" ;; *) echo "$3" >&3; echo /dev/loop0 ;; esac; }\n'
+                    'inside() { case "$3" in "[ -e"*) return "$THERE" ;; esac; echo "node $5 $6:$7"; }\n'
+                    'prop() { echo "$FRP"; }\ncat() { case "$1" in /sys/block/loop0/dev) echo 7:0 ;; *) command cat "$@" ;; esac; }\n')
+            made = self.lib(fake + "exec 3>&1\nfrp; echo rc=$?; cat \"$W/loops\"\n",
+                            dict(env, FRP="/dev/block/by-name/frp", THERE="1"))
+            self.assertIn("frp.img", made.stdout, made.stderr)
+            self.assertIn("node /dev/block/by-name/frp 7:0\nrc=0\n/dev/loop0\n", made.stdout)
+            gone = self.lib("losetup() { echo \"$1 $2\"; }\ndetach\n", env)
+            self.assertEqual(gone.stdout, "-d /dev/loop0\n", gone.stderr)
+            # Nothing named, or the node is there already: nothing is made.
+            for more in (dict(FRP="", THERE="1"), dict(FRP="/dev/block/by-name/frp", THERE="0")):
+                r = self.lib(fake + "exec 3>&1\nfrp; echo rc=$?\n", dict(env, **more))
+                self.assertEqual(r.stdout, "rc=0\n", r.stderr)
+            self.assertFalse((t / "android/mini/loops").exists())
 
     def test_a_crash_of_a_dsp_is_not_one_of_the_phone(self):
         with tempfile.TemporaryDirectory() as temp:
