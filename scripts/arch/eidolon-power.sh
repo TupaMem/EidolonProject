@@ -5,8 +5,11 @@
 #   eidolon-power daemon         limits by temperature and while the screen is off
 #   eidolon-power status         temperatures, limits and what keeps the phone awake
 #   eidolon-power measure [SEC]  read-only: average load, clocks, heat and battery draw
-#   eidolon-power trial [SEC]    on battery, screen dark: measure without, with and
-#                                without the daemon, SEC seconds each
+#   eidolon-power trial [SEC [LEVEL...]]  on battery, screen dark: measure without the
+#                                daemon, with it (at each dark LEVEL), without, SEC seconds each
+#   eidolon-power suspend-test STAGE  one step of the kernel's own suspend test:
+#                                freezer, devices, platform, processors, core, or real
+#                                (asleep for 30 s); scripts/host/eidolon-suspend-try.sh
 #
 # It only ever asks for less than the kernel allows. The CPU limit is
 # scaling_max_freq and the GPU's is max_pwrlevel: for both the kernel takes the
@@ -62,7 +65,7 @@ settings() {
     WIFI="$(prof wifi interface "")"
     CPU_HOT="$(prof power cpu_hot 0)"; CPU_COOL="$(prof power cpu_cool 0)"
     BATT_HOT="$(prof power battery_hot 0)"; BATT_COOL="$(prof power battery_cool 0)"
-    DARK_LEVEL="$(prof power dark_level 0)"; DARK_AFTER="$(prof power dark_after 10)"
+    DARK_LEVEL="${EIDOLON_POWER_DARK_LEVEL:-$(prof power dark_level 0)}"; DARK_AFTER="$(prof power dark_after 10)"
     SUSPEND="$(prof power suspend off)"
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
@@ -319,7 +322,8 @@ measure() {  # SECONDS [NAME]
     [ "${ZONES+set}" ] || settings
     local -a fsum=(); w="$(mktemp -d)" || return 1
     local pol=("$SYS"/devices/system/cpu/cpufreq/policy*)
-    wakeups() { local i p; for i in "$SYS"/class/wakeup/*; do rd "$i/name" || continue; p="$V"; rd "$i/event_count" && echo "$p $V"; done | sort; }
+    # By folder: several sources can have one name (qrtr_ws).
+    wakeups() { local i p; for i in "$SYS"/class/wakeup/*; do rd "$i/name" || continue; p="${V// /_}"; rd "$i/event_count" && echo "${i##*/} $p $V"; done | sort; }
     wakeups > "$w/a"
     s0=0; rd "$SYS/power/suspend_stats/success" && s0="$V"
     cpu_time; b0=$BUSY; a0=$ALL
@@ -349,15 +353,17 @@ measure() {  # SECONDS [NAME]
     if [ "$p_n" -gt 0 ]; then echo "battery draw: average $((p_sum / p_n)) mW"; else echo "battery draw: no reading"; fi
     echo "suspends: $((s1 - s0))"
     echo "most wakeup events:"
-    join "$w/a" "$w/b" 2>/dev/null | awk '$3 > $2 { print "  " $3 - $2, $1 }' | sort -rn | head -n 5
+    join "$w/a" "$w/b" 2>/dev/null | awk '$5 > $3 { print "  " $5 - $3, $2 " (" $1 ")" }' | sort -rn | head -n 5
     rm -rf -- "$w"
 }
 
 trial() {  # SECONDS
-    local secs="${1:-120}" b i
+    local secs="${1:-120}" b i l
     child=""; was=0; levels=()   # not local: back() runs after this function has ended
     int "$secs" && [ "$secs" -ge 1 ] || die "trial: seconds"
     settings
+    [ $# -gt 1 ] && shift || set -- "$DARK_LEVEL"
+    for l in "$@"; do int "$l" && [ "$l" -ge 0 ] && [ "$l" -le "$MAX_LEVEL" ] || die "trial: levels are 0 to $MAX_LEVEL"; done
     [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
     if [ -d /run/systemd/system ] && systemctl -q is-active eidolon-power.service; then was=1; systemctl stop eidolon-power.service; fi
     back() {
@@ -376,13 +382,56 @@ trial() {  # SECONDS
     done
     sleep "${EIDOLON_POWER_SETTLE:-20}"
     measure "$secs" "without the daemon"
-    # Never a suspend here: the trial is about the limits, and must end by itself.
-    EIDOLON_POWER_NO_SUSPEND=1 bash "$SELF" daemon & child=$!
-    sleep $((${EIDOLON_POWER_SETTLE:-20} + DARK_AFTER))
-    measure "$secs" "with the daemon"
-    kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; child=""
+    for l in "$@"; do
+        # Never a suspend here: the trial is about the limits, and must end by itself.
+        EIDOLON_POWER_NO_SUSPEND=1 EIDOLON_POWER_DARK_LEVEL="$l" bash "$SELF" daemon & child=$!
+        sleep $((${EIDOLON_POWER_SETTLE:-20} + DARK_AFTER))
+        measure "$secs" "with the daemon, dark level $l"
+        kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; child=""
+    done
     sleep "${EIDOLON_POWER_SETTLE:-20}"
     measure "$secs" "without the daemon again"
+}
+
+suspend_test() {  # STAGE: the kernel's pm_test stops there and comes back after 5 s
+    local stage="${1:-}" p="$SYS/power" rtc="" r ok0 ok1 t0 rc=0 f
+    [ -w "$p/state" ] || die "suspend-test: this kernel has no $p/state"
+    if [ -s "${EIDOLON_ANDROID_BASE:-/run/eidolon/android}/mini/pid" ]; then die "suspend-test: stop the Android container first (eidolon-android-mini stop)"; fi
+    rd "$p/mem_sleep"; echo "mem_sleep: $V"
+    ok0=0; rd "$p/suspend_stats/success" && ok0="$V"
+    case "$stage" in
+        freezer|devices|platform|processors|core)
+            rd "$p/pm_test" && case " $V " in *"$stage"*) ;; *) die "suspend-test: this kernel has no pm_test $stage" ;; esac
+            rd "$p/mem_sleep"
+            case "$stage:$V" in processors:*"[s2idle]"*|core:*"[s2idle]"*) echo "suspend-test: $stage is not part of s2idle, skipped"; return 0 ;; esac
+            trap 'echo none > "$SYS/power/pm_test"' EXIT
+            echo "$stage" > "$p/pm_test" || die "suspend-test: cannot set pm_test"
+            ;;
+        real)
+            for r in "$SYS"/class/rtc/rtc*; do [ -w "$r/wakealarm" ] && rtc="$r" && break; done
+            [ -n "$rtc" ] || die "suspend-test: no clock that can wake the phone, not trying"
+            rd "$p/pm_test" && case "$V" in *"[none]"*) ;; *) die "suspend-test: pm_test is still set" ;; esac
+            echo 0 > "$rtc/wakealarm"; echo "+${EIDOLON_POWER_SLEEP:-30}" > "$rtc/wakealarm" || die "suspend-test: cannot set the alarm of ${rtc##*/}"
+            rd "$rtc/wakealarm" && [ -n "$V" ] || die "suspend-test: ${rtc##*/} did not take the alarm, not trying"
+            ;;
+        *) die "suspend-test: freezer, devices, platform, processors, core or real" ;;
+    esac
+    say "suspend-test $stage: begin"
+    sync
+    uptime_s; t0=$NOW
+    { echo mem > "$p/state"; } 2>/dev/null || rc=1
+    [ "$stage" != real ] || echo 0 > "$rtc/wakealarm" 2>/dev/null
+    uptime_s; ok1=0
+    if rd "$p/suspend_stats/success"; then
+        ok1="$V"
+        # A wakeup at the last moment can end a sleep that never was.
+        [ "$stage" != real ] || [ "$ok1" -gt "$ok0" ] || rc=1
+    fi
+    say "suspend-test $stage: back after $((NOW - t0)) s, $([ "$rc" = 0 ] && echo ok || echo refused), successes $ok0 -> $ok1"
+    for f in failed_freeze failed_prepare failed_suspend failed_suspend_late failed_suspend_noirq failed_resume failed_resume_early failed_resume_noirq last_failed_dev last_failed_errno last_failed_step last_hw_sleep; do
+        rd "$p/suspend_stats/$f" && [ -n "$V" ] && [ "$V" != 0 ] && echo "$f: $V"
+    done
+    return "$rc"
 }
 
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
@@ -390,6 +439,7 @@ case "${1:-}" in
     daemon) daemon ;;
     status) status ;;
     measure) measure "${2:-60}" ;;
-    trial) trial "${2:-120}" ;;
-    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC]" >&2; exit 2 ;;
+    trial) shift; trial "$@" ;;
+    suspend-test) suspend_test "${2:-}" ;;
+    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE" >&2; exit 2 ;;
 esac

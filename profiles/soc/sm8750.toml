@@ -25,7 +25,8 @@ interface = "wlan0"
 # Heat and battery life (eidolon-power reads this one itself; docs/POWER.md).
 # The kernel's own protection starts at 95 C for the GPU and 108 C for a CPU
 # core (sun-thermal.dtsi); below that Android limits from user space, and so do
-# we. These numbers are our choice, not measured on a phone yet (2026-12-23).
+# we. The temperatures are our choice. dark_level 3 was measured on 2026-12-23:
+# 565 mW against 785 without it (docs/POWER.md).
 [power]
 gpu = "kgsl-3d0"
 zones = ["cpu-*", "cpuss-*", "gpuss-*"]   # thermal zone types that count as the chip

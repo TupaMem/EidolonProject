@@ -261,7 +261,7 @@ class PowerTests(unittest.TestCase):
         dark = []
         env = self.p.env(EIDOLON_POWER_SETTLE="0", EIDOLON_POWER_UNPLUG="2")
         for stop_early in (False, True):
-            with subprocess.Popen(["bash", str(SCRIPT), "trial", "3"], env=env, stdout=subprocess.PIPE,
+            with subprocess.Popen(["bash", str(SCRIPT), "trial", "3", "2", "4"], env=env, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True) as x:
                 if stop_early:
                     self.until_dark()
@@ -274,7 +274,9 @@ class PowerTests(unittest.TestCase):
             self.assertEqual({n: self.p.max(n) for n in TOP}, TOP)
         done.set()
         th.join()
-        self.assertEqual(dark[0].count("== with"), 3)
+        self.assertEqual(dark[0].count("== with"), 4)
+        self.assertIn("eidolon-power: level 2 ", dark[0])
+        self.assertIn("eidolon-power: level 4 ", dark[0])
         self.assertIn("screen off", dark[0])
 
     def until_dark(self) -> None:
@@ -283,6 +285,44 @@ class PowerTests(unittest.TestCase):
                 return
             time.sleep(0.02)
         self.fail("the trial did not switch the screen off")
+
+    def suspend_test(self, stage: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(SCRIPT), "suspend-test", stage], capture_output=True, text=True, timeout=20,
+                              env=self.p.env(EIDOLON_ANDROID_BASE=str(self.p.t / "android")))
+
+    def test_suspend_test_goes_only_as_far_as_asked(self) -> None:
+        self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
+        self.p.put("sys/power/mem_sleep", "[s2idle]")
+        r = self.suspend_test("devices")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.p.get("sys/power/state"), "mem")
+        self.assertEqual(self.p.get("sys/power/pm_test"), "none")   # put back, or no suspend would ever be real
+        self.p.put("sys/power/state", "")
+        self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
+        self.assertIn("skipped", self.suspend_test("core").stdout)
+        # Without a clock to wake it, or with the container running, it does not try.
+        self.assertIn("no clock", self.suspend_test("real").stderr)
+        self.p.put("sys/class/rtc/rtc0/wakealarm", "")
+        self.p.put("android/mini/pid", "1 2")
+        self.assertIn("container", self.suspend_test("real").stderr)
+        self.assertEqual(self.p.get("sys/power/state"), "")
+        (self.p.t / "android/mini/pid").unlink()
+        self.assertEqual(self.suspend_test("real").returncode, 0)
+        self.assertEqual(self.p.get("sys/power/state"), "mem")
+        # The kernel counted no sleep: not a success.
+        self.p.put("sys/power/suspend_stats/success", 3)
+        self.assertEqual(self.suspend_test("real").returncode, 1)
+
+    def test_wakeups_of_one_name_are_kept_apart(self) -> None:
+        for i, n in enumerate((13000, 5, 7)):
+            self.p.put(f"sys/class/wakeup/wakeup{i}/name", "qrtr_ws")
+            self.p.put(f"sys/class/wakeup/wakeup{i}/event_count", n)
+        with subprocess.Popen(["bash", str(SCRIPT), "measure", "1"], env=self.p.env(), stdout=subprocess.PIPE, text=True) as m:
+            time.sleep(0.5)
+            self.p.put("sys/class/wakeup/wakeup1/event_count", 9)
+            self.p.put("proc/uptime", "1002.00 1")
+            out, _ = m.communicate(timeout=20)
+        self.assertEqual(out.split("most wakeup events:\n")[1], "  4 qrtr_ws (wakeup1)\n")
 
     def test_trial_measures_nothing_on_the_cable(self) -> None:
         self.p.put("sys/class/power_supply/usb/online", 1)
