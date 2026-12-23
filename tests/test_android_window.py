@@ -75,7 +75,7 @@ class BuildTests(unittest.TestCase):
     def test_window_compiles(self):
         with tempfile.TemporaryDirectory() as tmp:
             protocols = []
-            for name in ("xdg-shell", "viewporter"):
+            for name in ("xdg-shell", "viewporter", "presentation-time"):
                 xml = f"/usr/share/wayland-protocols/stable/{name}/{name}.xml"
                 subprocess.run(["wayland-scanner", "client-header", xml, f"{tmp}/{name}-client-protocol.h"], check=True)
                 subprocess.run(["wayland-scanner", "private-code", xml, f"{tmp}/{name}.c"], check=True)
@@ -100,6 +100,22 @@ class ResizeTests(unittest.TestCase):
             subprocess.run(["gcc", "-o", str(c.with_suffix("")), str(c)], check=True)
             out = subprocess.run([str(c.with_suffix(""))], capture_output=True, text=True, check=True).stdout
         self.assertEqual(out.split(), ["1080x2293", "2293x1080", "1080x1080", "1080x2400"])
+
+
+class VsyncTests(unittest.TestCase):
+    def test_vsync_locks_to_the_panel(self):
+        main = '''int main() { int64_t n = 8333, t = 100000;
+            // the panel's own rate, 5 us off the grid; then 60 Hz; then unknown
+            printf("%ld ", long(next_vsync(t, n, 3, 8338, 0)));
+            printf("%ld %ld ", long(next_vsync(t, n, 108433, 16667, 0)), long(next_vsync(t, n, 116666, 16667, 0)));
+            printf("%ld %ld", long(next_vsync(t, n, 0, 0, 0)), long(next_vsync(t, n, 0, 0, 900000))); }'''
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Path(tmp) / "t.cpp"
+            c.write_text('#include <stdio.h>\n#define LOG(...)\n#define ERR(...)\n#include "window_link.h"\n' + main)
+            subprocess.run(["g++", "-std=c++17", "-pthread", f"-I{LINK.parent}", "-o", f"{tmp}/t", str(c)], check=True)
+            out = subprocess.run([f"{tmp}/t"], capture_output=True, text=True, check=True).stdout.split()
+        # 13 * 8338 = 108397 (+3); 108433 is the panel's; 116666 - 16667 is too far off: kept
+        self.assertEqual(out, ["108397", "108433", "108333", "108333", "900000"])
 
 
 class CtlTests(unittest.TestCase):

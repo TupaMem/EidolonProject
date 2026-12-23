@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -41,6 +42,27 @@ struct WireFrame {        // followed by `nints` int32, fds by SCM_RIGHTS
 };
 static constexpr uint32_t kMagic = 0x57444945, kWireVersion = 2;
 
+// The window's answer. An older window sends only `seq`; an older composer
+// reads only `seq` of the longer datagram: no new WIRE_VERSION.
+struct WireAck {
+    uint32_t seq;
+    uint32_t refresh_ns;  // the panel's frame time, 0 = not known
+    uint64_t present_ns;  // when the panel last started a frame, CLOCK_MONOTONIC
+};
+
+// The vsync after `prev`: `nominal` later, moved onto the panel's own vsync
+// (`at` + k * `panel`) when one is that close.
+static inline int64_t next_vsync(int64_t prev, int64_t nominal, int64_t at, int64_t panel, int64_t now) {
+    int64_t t = prev + nominal;
+    if (t < now) t = now;  // fell behind: no burst of late ticks
+    if (panel <= 0) return t;
+    int64_t off = (t - at) % panel;
+    if (off < 0) off += panel;
+    int64_t grid = t - off + (off > panel / 2 ? panel : 0);
+    int64_t far = grid > t ? grid - t : t - grid;
+    return far < nominal / 2 && grid > prev ? grid : t;
+}
+
 struct Frame {  // owns its fds: the gralloc buffer's
     uint32_t w = 0, h = 0, stride = 0;
     std::vector<int> fds;
@@ -64,6 +86,12 @@ class Window {  // lives as long as the process
   public:
     explicit Window(std::string sock) : sock_(std::move(sock)) {
         std::thread([this] { connectLoop(); }).detach();
+    }
+
+    // The panel's timing as the window last reported it.
+    void panel(int64_t* at, int64_t* period) const {
+        *period = panel_ns_;
+        *at = present_ns_;
     }
 
     // Sends one composed frame and waits (briefly) until the window has
@@ -121,9 +149,14 @@ class Window {  // lives as long as the process
                 ERR("the window took no frame %u in 200 ms", seq_);
                 return;
             }
-            uint32_t ack = 0;
-            if (read(fd_, &ack, sizeof ack) != sizeof ack) { drop_(); return; }
-            if (ack == seq_) return;
+            WireAck ack{};
+            ssize_t got = read(fd_, &ack, sizeof ack);
+            if (got < ssize_t(sizeof ack.seq)) { drop_(); return; }
+            if (got == sizeof ack && ack.refresh_ns) {
+                present_ns_ = int64_t(ack.present_ns);
+                panel_ns_ = ack.refresh_ns;
+            }
+            if (ack.seq == seq_) return;
         }
     }
     bool connect_() {
@@ -152,5 +185,6 @@ class Window {  // lives as long as the process
     std::map<uint32_t, Frame> last_;
     int fd_ = -1;
     uint32_t seq_ = 0;
+    std::atomic<int64_t> present_ns_{0}, panel_ns_{0};
     bool warned_ = false;
 };

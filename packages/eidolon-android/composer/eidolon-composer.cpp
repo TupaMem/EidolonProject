@@ -243,7 +243,7 @@ class Client : public c3::BnComposerClient {
     ScopedAStatus getLuts(int64_t, const std::vector<c3::Buffer>&, std::vector<c3::Luts>*) override { return unsupported(); }
 
   private:
-    static constexpr int32_t kVsync = 16666666;  // 60 Hz
+    static constexpr int32_t kVsync = 8333333;  // 120 Hz, the panel's fastest
 
     Display* find(int64_t d) {
         auto it = displays_.find(d);
@@ -308,7 +308,9 @@ class Client : public c3::BnComposerClient {
     void vsyncLoop() {
         int64_t next = now_ns();
         while (!stop_) {
-            next += kVsync;
+            int64_t at, panel;
+            window_.panel(&at, &panel);
+            next = next_vsync(next, kVsync, at, panel, now_ns());
             timespec ts{time_t(next / 1000000000), long(next % 1000000000)};
             clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
             std::shared_ptr<c3::IComposerCallback> cb;

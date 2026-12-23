@@ -34,6 +34,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include "viewporter-client-protocol.h"
+#include "presentation-time-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #define MAX_DISPLAYS 8
@@ -73,6 +74,10 @@ struct win {
 static struct wl_display *dpy;
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
+static struct wp_presentation *presentation;
+/* The panel's timing, for eidolon-composer's vsync (WireAck in window_link.h). */
+static uint32_t refresh_ns;
+static uint64_t present_ns;
 static struct xdg_wm_base *wm;
 static struct wp_viewporter *viewporter;
 static struct win wins[MAX_DISPLAYS];
@@ -242,6 +247,8 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
 {
     if (!strcmp(iface, wl_compositor_interface.name))
         compositor = wl_registry_bind(r, name, &wl_compositor_interface, 4);
+    else if (!strcmp(iface, wp_presentation_interface.name))
+        presentation = wl_registry_bind(r, name, &wp_presentation_interface, 1);
     else if (!strcmp(iface, wl_shm_interface.name))
         shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
     else if (!strcmp(iface, xdg_wm_base_interface.name)) {
@@ -255,12 +262,26 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
 static void global_remove(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener reg_l = {.global = global, .global_remove = global_remove};
 
+static void fb_output(void *d, struct wp_presentation_feedback *f, struct wl_output *o) {}
+static void fb_presented(void *d, struct wp_presentation_feedback *f, uint32_t hi, uint32_t lo, uint32_t nsec,
+                         uint32_t refresh, uint32_t seq_hi, uint32_t seq_lo, uint32_t flags)
+{
+    present_ns = ((uint64_t)hi << 32 | lo) * 1000000000 + nsec;
+    refresh_ns = refresh;
+    wp_presentation_feedback_destroy(f);
+}
+static void fb_discarded(void *d, struct wp_presentation_feedback *f) { wp_presentation_feedback_destroy(f); }
+static const struct wp_presentation_feedback_listener fb_l = {
+    .sync_output = fb_output, .presented = fb_presented, .discarded = fb_discarded};
+
 static void present(struct win *w, int b)
 {
     w->busy[b] = 1;
     w->last = b;
     wl_surface_attach(w->surface, w->buf[b], 0, 0);
     wl_surface_damage_buffer(w->surface, 0, 0, w->w, w->h);
+    if (presentation)
+        wp_presentation_feedback_add_listener(wp_presentation_feedback(presentation, w->surface), &fb_l, NULL);
     wl_surface_commit(w->surface);
 }
 
@@ -518,7 +539,9 @@ static void frame(int conn)
         if (win && nfd > 0) show(win, fds[0], stride);
     }
     for (int i = 0; i < nfd; i++) close(fds[i]);
-    if (n > 0) send(conn, &f.seq, sizeof f.seq, MSG_NOSIGNAL);
+    /* Hyprland's clock for these times is CLOCK_MONOTONIC, the composer's own. */
+    struct { uint32_t seq, refresh_ns; uint64_t present_ns; } ack = {f.seq, refresh_ns, present_ns};
+    if (n > 0) send(conn, &ack, sizeof ack, MSG_NOSIGNAL);
 }
 
 int main(int argc, char **argv)
