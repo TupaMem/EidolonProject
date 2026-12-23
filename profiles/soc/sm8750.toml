@@ -21,3 +21,25 @@ fake_connectors = ["Virtual-1", "Virtual-2"]
 
 [wifi]
 interface = "wlan0"
+
+# Heat and battery life (eidolon-power reads this one itself; docs/POWER.md).
+# The kernel's own protection starts at 95 C for the GPU and 108 C for a CPU
+# core (sun-thermal.dtsi); below that Android limits from user space, and so do
+# we. The temperatures are our choice. dark_level 3 was measured on 2026-12-23:
+# 565 mW against 785 without it (docs/POWER.md).
+[power]
+gpu = "kgsl-3d0"
+zones = ["cpu-*", "cpuss-*", "gpuss-*"]   # thermal zone types that count as the chip
+cpu_hot = 75             # C: one step down each 2 s from here
+cpu_cool = 62            # C: one step back up
+battery_hot = 40         # C: stands for the case; one step a minute
+battery_cool = 37
+dark_level = 3           # the step while the screen is off and nothing charges
+dark_after = 10          # s
+suspend = "off"          # "on" once a suspend was tried on the phone
+suspend_after = 60       # s of a dark screen
+
+[power.cap]              # a value for each step, step 0 first
+policy0 = [100, 85, 70, 55, 45]   # % of the top clock: six cores, 3.53 GHz
+policy6 = [100, 75, 60, 45, 35]   # two cores, 4.32 GHz
+gpu = [0, 1, 2, 4, 6]             # power levels below the GPU's top one

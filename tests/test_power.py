@@ -1,0 +1,416 @@
+"""eidolon-power on a fake /sys: limits only ever get stricter than the kernel's, and go again."""
+import os
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/arch/eidolon-power.sh"
+SOC = ROOT / "profiles/soc/sm8750.toml"
+DEVICE = ROOT / "profiles/device/oneplus-dodge.toml"
+TOP = {"policy0": 3532800, "policy6": 4320000}
+
+
+class Phone:
+    def __init__(self, t: Path) -> None:
+        self.t = t
+        for n, top in TOP.items():
+            d = f"sys/devices/system/cpu/cpufreq/{n}"
+            self.put(f"{d}/cpuinfo_max_freq", top)
+            self.put(f"{d}/scaling_max_freq", top)
+            self.put(f"{d}/scaling_cur_freq", 384000)
+            self.put(f"{d}/scaling_governor", "schedutil")
+        for i, (typ, c) in enumerate({"cpu-0-0-0": 50, "cpu-1-0-0": 50, "gpuss-0": 45, "pm8550-bcl-lvl0": 90}.items()):
+            self.put(f"sys/class/thermal/thermal_zone{i}/type", typ)
+            self.put(f"sys/class/thermal/thermal_zone{i}/temp", c * 1000)
+        self.put("sys/class/power_supply/battery/type", "Battery")
+        self.put("sys/class/power_supply/battery/capacity", 80)
+        self.put("sys/class/power_supply/battery/temp", 300)
+        self.put("sys/class/power_supply/battery/current_now", -250)
+        self.put("sys/class/power_supply/battery/voltage_now", 4000)
+        self.put("sys/class/power_supply/usb/type", "USB")
+        self.put("sys/class/power_supply/usb/online", 0)
+        self.put("sys/class/backlight/panel0/brightness", 1000)
+        self.put("sys/class/kgsl/kgsl-3d0/max_pwrlevel", 0)
+        self.put("sys/class/kgsl/kgsl-3d0/num_pwrlevels", 5)
+        self.put("sys/power/wakeup_count", 7)
+        self.put("sys/power/state", "")
+        self.put("proc/uptime", "1000.00 5000.00")
+        self.put("proc/stat", "cpu  10 0 10 1000 0 0 0 0 0 0")
+        self.put("proc/net/tcp", "  sl  local_address rem_address   st")
+        self.put("proc/net/tcp6", "  sl  local_address rem_address   st")
+        self.put("profile/soc.toml", SOC.read_text())
+        self.put("profile/device.toml", DEVICE.read_text())
+
+    def put(self, path: str, value: object) -> None:
+        p = self.t / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"{value}\n")
+
+    def get(self, path: str) -> str:
+        return (self.t / path).read_text().strip()
+
+    def env(self, **extra: str) -> dict:
+        t = self.t
+        return {**os.environ, "EIDOLON_POWER_SYS": f"{t}/sys", "EIDOLON_POWER_PROC": f"{t}/proc",
+                "EIDOLON_POWER_RUN": f"{t}/run", "EIDOLON_POWER_PROFILE": f"{t}/profile", "EIDOLON_POWER_KMSG": "/dev/null",
+                "EIDOLON_POWER_PACMAN_LOCK": f"{t}/db.lck", "EIDOLON_POWER_NO_UDEV": "1", "EIDOLON_POWER_TICK": "0.05",
+                "EIDOLON_POWER_WAIT": "0", **extra}
+
+    def max(self, policy: str) -> int:
+        return int(self.get(f"sys/devices/system/cpu/cpufreq/{policy}/scaling_max_freq"))
+
+    def gpu(self) -> int:
+        return int(self.get("sys/class/kgsl/kgsl-3d0/max_pwrlevel"))
+
+
+class PowerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.p = Phone(Path(d.name))
+
+    def daemon(self, **env: str) -> subprocess.Popen:
+        log = open(self.p.t / "log", "w")
+        self.addCleanup(log.close)
+        d = subprocess.Popen(["bash", str(SCRIPT), "daemon"], env=self.p.env(**env), stdout=log, stderr=log)
+        self.addCleanup(lambda: (d.poll() is None and d.kill(), d.wait()))
+        return d
+
+    def until(self, what, why: str) -> None:
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            try:
+                if what():
+                    return
+            except (ValueError, FileNotFoundError):   # a file caught while it is written
+                pass
+            time.sleep(0.03)
+        self.fail(f"{why}\n{(self.p.t / 'log').read_text()}")
+
+    def end(self, d: subprocess.Popen) -> None:
+        d.send_signal(signal.SIGTERM)
+        self.assertEqual(d.wait(20), 0)
+        self.assertEqual({n: self.p.max(n) for n in TOP}, TOP)
+        self.assertEqual(self.p.gpu(), 0)
+
+    def test_profile_is_sane(self) -> None:
+        prof = tomllib.loads(SOC.read_text())
+        cap = prof["power"]["cap"]
+        self.assertEqual(cap["gpu"][0], 0)
+        self.assertEqual(cap["gpu"], sorted(cap["gpu"]))
+        for n in TOP:
+            self.assertEqual(cap[n][0], 100)
+            self.assertEqual(cap[n], sorted(cap[n], reverse=True))
+        self.assertEqual(prof["power"]["suspend"], "off")
+        # Below the kernel's own first limit (95 C), or ours would come too late.
+        self.assertLess(prof["power"]["cpu_hot"], 95)
+
+    def test_cool_phone_has_no_limit(self) -> None:
+        d = self.daemon()
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.assertEqual({n: self.p.max(n) for n in TOP}, TOP)
+        self.end(d)
+
+    def test_heat_steps_down_and_back(self) -> None:
+        d = self.daemon()
+        self.p.put("sys/class/thermal/thermal_zone1/temp", 80000)
+        self.until(lambda: self.p.get("run/level") == "4", "not limited")
+        self.until(lambda: self.p.max("policy6") == 43200 * 35, "policy6")
+        self.assertEqual(self.p.max("policy0"), 35328 * 45)
+        self.assertEqual(self.p.gpu(), 4)   # 6 steps asked, 5 levels there
+        # Between cool and hot it holds.
+        self.p.put("sys/class/thermal/thermal_zone1/temp", 70000)
+        time.sleep(0.5)
+        self.assertEqual(self.p.get("run/level"), "4")
+        self.p.put("sys/class/thermal/thermal_zone1/temp", 50000)
+        self.until(lambda: self.p.get("run/level") == "0" and self.p.max("policy6") == TOP["policy6"], "not released")
+        self.end(d)
+
+    def test_battery_steps_once_a_minute(self) -> None:
+        d = self.daemon()
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("sys/class/power_supply/battery/temp", 410)
+        self.until(lambda: self.p.get("run/level") == "1", "not limited")
+        time.sleep(0.5)
+        self.assertEqual(self.p.get("run/level"), "1")
+        self.p.put("proc/uptime", "1061.00 1")
+        self.until(lambda: self.p.get("run/level") == "2", "no second step")
+        self.end(d)
+
+    def test_dark_screen_limits_only_on_battery(self) -> None:
+        d = self.daemon()
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("sys/class/power_supply/usb/online", 1)
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        time.sleep(0.4)
+        self.p.put("proc/uptime", "1020.00 1")
+        time.sleep(0.4)
+        self.assertEqual(self.p.get("run/level"), "0")
+        self.p.put("sys/class/power_supply/usb/online", 0)
+        self.until(lambda: self.p.get("run/level") == "3", "not limited in the dark")
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        self.until(lambda: self.p.get("run/level") == "0", "still limited with the screen on")
+        self.end(d)
+
+    def test_a_backlight_event_ends_the_wait_and_stop_releases(self) -> None:
+        # As on the phone: udevadm monitor, waits of 10 s, and a stop in the middle of one.
+        fake = self.p.t / "bin/udevadm"
+        self.p.put("bin/udevadm", "#!/bin/sh\necho header\nuntil [ -e %s/event ]; do sleep 0.05; done\necho change\nexec sleep 60"
+                   % self.p.t)
+        fake.chmod(0o755)
+        env = {"PATH": f"{fake.parent}:{os.environ['PATH']}", "EIDOLON_POWER_NO_UDEV": "0", "EIDOLON_POWER_TICK": ""}
+        d = self.daemon(**env)
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        time.sleep(0.5)
+        self.p.put("sys/class/thermal/thermal_zone1/temp", 80000)
+        start = time.monotonic()
+        self.p.put("event", "")
+        self.until(lambda: self.p.max("policy6") == 43200 * 75, "no reaction")
+        self.assertLess(time.monotonic() - start, 5)
+        time.sleep(0.3)
+        self.end(d)
+        self.assertEqual(subprocess.run(["pgrep", "-f", str(fake)], capture_output=True).returncode, 1)
+
+    def suspend_profile(self) -> None:
+        self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "on"\n')
+
+    @unittest.skipIf(Path("/run/systemd/system").is_dir(), "would suspend this machine")
+    def test_suspend_waits_for_ssh_and_pacman(self) -> None:
+        self.suspend_profile()   # the phone's own value wins over the chip's
+        ssh = "  sl\n 0: 0100007F:0016 0100007F:9999 01 0"
+        self.p.put("proc/net/tcp", ssh)
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        d = self.daemon()
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1100.00 1")
+        self.until(lambda: "an SSH session" in (self.p.t / "log").read_text(), "SSH did not keep it awake")
+        self.p.put("db.lck", "")
+        self.p.put("proc/net/tcp", "  sl")
+        time.sleep(0.4)
+        self.assertEqual(self.p.get("sys/power/state"), "")
+        (self.p.t / "db.lck").unlink()
+        self.until(lambda: self.p.get("sys/power/state") == "mem", "no suspend")
+        self.end(d)
+
+    def test_no_suspend_unless_the_profile_says_so(self) -> None:
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        d = self.daemon()
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "5000.00 1")
+        self.until(lambda: self.p.get("run/level") == "3", "not dark")
+        time.sleep(0.4)
+        self.assertEqual(self.p.get("sys/power/state"), "")
+        self.end(d)
+
+    def test_a_killed_daemon_does_not_lower_the_gpu_for_good(self) -> None:
+        self.p.put("sys/class/thermal/thermal_zone1/temp", 80000)
+        d = self.daemon()
+        self.until(lambda: self.p.gpu() == 4, "gpu not limited")
+        d.kill()
+        d.wait()
+        self.p.put("sys/class/thermal/thermal_zone1/temp", 50000)
+        self.end_after_cool = self.daemon()
+        self.until(lambda: self.p.gpu() == 0, "gpu still limited")
+        self.end(self.end_after_cool)
+
+    def test_never_touches_the_kernels_protection(self) -> None:
+        s = SCRIPT.read_text()
+        for word in ("thermal_pwrlevel", "cooling_device", "trip_point", "cur_state", "max_gpuclk", "input_current", "charge_control"):
+            self.assertNotIn(word, s)
+        for line in s.splitlines():
+            if "put " in line and "$" in line and not line.lstrip().startswith("#"):
+                self.assertNotIn("thermal", line)
+
+    def test_no_profile_no_limits(self) -> None:
+        for f in ("soc", "device"):
+            (self.p.t / f"profile/{f}.toml").unlink()
+        r = subprocess.run(["bash", str(SCRIPT), "daemon"], env=self.p.env(), capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no [power.cap]", r.stderr)
+        self.assertEqual({n: self.p.max(n) for n in TOP}, TOP)
+
+    def test_measure_reads_only(self) -> None:
+        before = {f: f.read_bytes() for f in self.p.t.rglob("*") if f.is_file()}
+        env = self.p.env()
+        with subprocess.Popen(["bash", str(SCRIPT), "measure", "1"], env=env, stdout=subprocess.PIPE, text=True) as m:
+            time.sleep(0.3)
+            self.p.put("proc/uptime", "1002.00 1")
+            out, _ = m.communicate(timeout=20)
+        self.assertIn("battery draw: average 1000 mW", out)   # 250 mA at 4 V
+        self.assertIn("highest 50 C", out)
+        after = {f: f.read_bytes() for f in self.p.t.rglob("*") if f.is_file()}
+        before.pop(self.p.t / "proc/uptime"), after.pop(self.p.t / "proc/uptime")
+        self.assertEqual(before, after)
+
+    def test_trial_gives_the_screen_and_the_clocks_back(self) -> None:
+        done = threading.Event()
+
+        def clock() -> None:   # ten times real time
+            t = 1000
+            while not done.wait(0.1):
+                self.p.put("proc/uptime", f"{t}.00 1")
+                t += 1
+        th = threading.Thread(target=clock)
+        th.start()
+        dark = []
+        env = self.p.env(EIDOLON_POWER_SETTLE="0", EIDOLON_POWER_UNPLUG="2")
+        for stop_early in (False, True):
+            with subprocess.Popen(["bash", str(SCRIPT), "trial", "3", "2", "4"], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True) as x:
+                if stop_early:
+                    self.until_dark()
+                    x.terminate()
+                out, _ = x.communicate(timeout=60)
+            dark.append(out)
+            self.assertIn("trial: done", out)
+            self.assertNotIn("unbound", out)
+            self.assertEqual(self.p.get("sys/class/backlight/panel0/brightness"), "1000")
+            self.assertEqual({n: self.p.max(n) for n in TOP}, TOP)
+        done.set()
+        th.join()
+        self.assertEqual(dark[0].count("== with"), 4)
+        self.assertIn("eidolon-power: level 2 ", dark[0])
+        self.assertIn("eidolon-power: level 4 ", dark[0])
+        self.assertIn("screen off", dark[0])
+
+    def until_dark(self) -> None:
+        for _ in range(400):
+            if self.p.get("sys/class/backlight/panel0/brightness") == "0":
+                return
+            time.sleep(0.02)
+        self.fail("the trial did not switch the screen off")
+
+    def suspend_test(self, stage: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(SCRIPT), "suspend-test", stage], capture_output=True, text=True, timeout=20,
+                              env=self.p.env(PATH=self.fakes(), EIDOLON_ANDROID_BASE=str(self.p.t / "android")))
+
+    def test_suspend_test_goes_only_as_far_as_asked(self) -> None:
+        self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
+        self.p.put("sys/power/mem_sleep", "[s2idle]")
+        r = self.suspend_test("devices")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.p.get("sys/power/state"), "mem")
+        self.assertEqual(self.p.get("sys/power/pm_test"), "none")   # put back, or no suspend would ever be real
+        self.p.put("sys/power/state", "")
+        self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
+        self.assertIn("skipped", self.suspend_test("core").stdout)
+        # Without a clock to wake it, or with the container running, it does not try.
+        self.assertIn("no clock", self.suspend_test("real").stderr)
+        self.p.put("sys/class/rtc/rtc0/wakealarm", "")
+        self.p.put("android/mini/pid", "1 2")
+        self.assertIn("container", self.suspend_test("real").stderr)
+        self.assertEqual(self.p.get("sys/power/state"), "")
+        (self.p.t / "android/mini/pid").unlink()
+        self.assertEqual(self.suspend_test("real").returncode, 0)
+        self.assertEqual(self.p.get("sys/power/state"), "mem")
+        # The kernel counted no sleep: not a success.
+        self.p.put("sys/power/suspend_stats/success", 3)
+        self.assertEqual(self.suspend_test("real").returncode, 1)
+
+    def fakes(self) -> str:
+        # Never the real ones: they would change the Wi-Fi of the PC the tests run on.
+        for n in ("iw", "nmcli"):
+            self.p.put(f"bin/{n}", f'#!/bin/sh\necho "{n} $*" >> "{self.p.t}/calls"\n[ ! -e "{self.p.t}/{n}-fails" ]')
+            (self.p.t / "bin" / n).chmod(0o755)
+        self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
+        self.p.put("calls", "")
+        return f"{self.p.t}/bin:{os.environ['PATH']}"
+
+    def suspend_trial(self, **env: str) -> str:
+        env = {"PATH": self.fakes(), "EIDOLON_POWER_ENDED": "0", **env}
+        r = subprocess.run(["bash", str(SCRIPT), "suspend-trial"], capture_output=True, text=True, timeout=30,
+                           env=self.p.env(EIDOLON_ANDROID_BASE=str(self.p.t / "android"), EIDOLON_POWER_UNPLUG="1",
+                                          EIDOLON_POWER_STEP="0", EIDOLON_POWER_BLINK="0.01", **env))
+        self.assertIn("trial: done", r.stdout)
+        self.assertEqual(self.p.get("sys/class/backlight/panel0/brightness"), "1000")
+        return r.stdout
+
+    def test_suspend_trial_only_without_the_cable(self) -> None:
+        usb = "sys/bus/platform/devices/a600000.dwc3/power/runtime_status"
+        self.p.put(usb, "active")
+        self.p.put("sys/class/power_supply/usb/online", 1)
+        self.assertIn("still on external power", self.suspend_trial())
+        self.p.put("sys/class/power_supply/usb/online", 0)
+        self.assertIn("USB stays awake", self.suspend_trial())
+        self.assertEqual(self.p.get("sys/power/state"), "")
+
+    def test_suspend_trial_stops_at_the_first_failure(self) -> None:
+        self.p.put("sys/power/pm_test", "[none] core platform freezer")   # no "devices" here
+        self.p.put("sys/power/mem_sleep", "s2idle [deep]")
+        out = self.suspend_trial()
+        self.assertIn("######## 2 devices", out)
+        self.assertIn("devices failed, stopping here", out)
+        self.assertNotIn("######## 3", out)
+        self.assertEqual(out.count("-- devices, try"), 3)
+        calls = self.p.get("calls").splitlines()   # Wi-Fi off for the last try only, and back on
+        self.assertEqual([c for c in calls if c.startswith("nmcli")], ["nmcli radio wifi off", "nmcli radio wifi on"])
+
+    def test_wifi_stays_connected_asleep(self) -> None:
+        self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
+        self.p.put("sys/power/mem_sleep", "s2idle [deep]")
+        self.assertIn("stays connected", self.suspend_test("devices").stdout)
+        self.assertEqual(self.p.get("calls"), "iw phy phy0 wowlan enable any")
+        self.p.put("iw-fails", "")
+        self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
+        r = self.suspend_test("devices")   # no trigger is no reason not to test
+        self.assertIn("no wake trigger", r.stdout)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.p.get("calls").splitlines()[1:], ["iw phy phy0 wowlan enable magic-packet"])
+
+    def test_sleep_trial_measures_the_battery(self) -> None:
+        self.p.put("sys/class/rtc/rtc0/wakealarm", "")
+        self.p.put("sys/power/suspend_stats/success", 3)
+        self.p.put("sys/class/power_supply/battery/charge_counter", 3000000)
+        self.p.put("sys/kernel/debug/qcom_stats/cxsd", "Count: 5")
+        r = subprocess.run(["bash", str(SCRIPT), "sleep-trial", "1"], capture_output=True, text=True, timeout=30,
+                           env=self.p.env(PATH=self.fakes(), EIDOLON_ANDROID_BASE=str(self.p.t / "android"), EIDOLON_POWER_UNPLUG="1",
+                                          EIDOLON_POWER_STEP="0", EIDOLON_POWER_SETTLE="0", EIDOLON_POWER_ENDED="0", EIDOLON_POWER_TRIES="2"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sleep 2: called off", r.stdout)     # the count of the kernel did not grow
+        self.assertIn("battery charge: 3000000 -> 3000000, 4000 mV", r.stdout)
+        self.assertEqual(r.stdout.count("Count: 5"), 2)
+        self.assertIn("trial: done", r.stdout)
+        self.assertEqual(self.p.get("sys/power/state"), "mem")
+        self.assertEqual(self.p.get("sys/class/rtc/rtc0/wakealarm"), "0")
+        self.assertEqual(self.p.get("sys/class/backlight/panel0/brightness"), "1000")
+
+    def test_wakeups_of_one_name_are_kept_apart(self) -> None:
+        for i, n in enumerate((13000, 5, 7)):
+            self.p.put(f"sys/class/wakeup/wakeup{i}/name", "qrtr_ws")
+            self.p.put(f"sys/class/wakeup/wakeup{i}/event_count", n)
+        with subprocess.Popen(["bash", str(SCRIPT), "measure", "1"], env=self.p.env(), stdout=subprocess.PIPE, text=True) as m:
+            time.sleep(0.5)
+            self.p.put("sys/class/wakeup/wakeup1/event_count", 9)
+            self.p.put("proc/uptime", "1002.00 1")
+            out, _ = m.communicate(timeout=20)
+        self.assertEqual(out.split("most wakeup events:\n")[1], "  4 qrtr_ws (wakeup1)\n")
+
+    def test_trial_measures_nothing_on_the_cable(self) -> None:
+        self.p.put("sys/class/power_supply/usb/online", 1)
+        r = subprocess.run(["bash", str(SCRIPT), "trial", "1"], env=self.p.env(EIDOLON_POWER_UNPLUG="1"),
+                           capture_output=True, text=True, timeout=20)
+        self.assertIn("still on external power", r.stdout)
+        self.assertEqual(self.p.get("sys/class/backlight/panel0/brightness"), "1000")
+
+    def test_status(self) -> None:
+        r = subprocess.run(["bash", str(SCRIPT), "status"], env=self.p.env(), capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("the daemon is not running", r.stdout)
+        self.assertIn("3 zones", r.stdout)
+
+    def test_in_the_root(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        self.assertIn('"once /usr/local/bin/eidolon-power daemon"', s)
+        self.assertIn("multi-user.target.wants/eidolon-power.service", s)
+        self.assertIn("After=eidolon-governor.service", s)
+        self.assertIn('"$root/usr/lib/eidolon/profile/soc.toml"', s)
+
+
+if __name__ == "__main__":
+    unittest.main()

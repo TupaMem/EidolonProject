@@ -1,0 +1,169 @@
+# Heat and battery life
+
+State (2026-12-23): the limits for a dark screen were measured on the phone;
+the ones for heat ran on a fake `/sys` only, their temperatures are our choice.
+Suspend was never tried.
+
+## Measured
+
+OnePlus 13, on battery, backlight 0, nothing running, 2 minutes each
+(`eidolon-power-20261223-144544.txt`):
+
+| | Battery draw | Chip, average / highest | CPU clocks, average |
+| --- | --- | --- | --- |
+| without | 806 mW | 44 / 58 C | 3122 and 2696 MHz |
+| `dark_level` 3 | 565 mW | 39 / 41 C | 1511 and 1608 MHz |
+| without again | 765 mW | 41 / 47 C | 2996 and 2319 MHz |
+
+28 % less than the mean of the two runs without. One run only. The clocks are
+those at the moment of a reading, which itself wakes the CPU, so they are not
+what an idle CPU ran at. The wakeup counts of that log are wrong (sources of the
+same name were mixed up), fixed since.
+
+What is left in the dark is likely the panel, which stays on with its backlight
+at 0: LineageOS's power profile for this phone gives a lit panel 93 mA without
+backlight, about 0.36 W. That is a table value, not our measurement.
+
+## What the phone lacked
+
+Read from the code of this repository, LineageOS's kernel (the commit in
+`ci/linux/pins-lineage-24.0.env`) and its device trees:
+
+- **Nothing limited heat before the emergency.** The kernel slows the GPU from
+  95 C and takes CPU cores out at 108 C, with 115 C as the last trip
+  (`sun-thermal.dtsi`). Everything below that is left to user space: Android's
+  thermal engine. Arch had none; only `eidolon-build` paused itself. (The CPU's
+  own limit in firmware, LMh, was not looked at.)
+- **A dark screen changed nothing.** Off is backlight 0 (never DPMS, which hung
+  the panel), so every limit, Wi-Fi mode and clock stayed as with the screen on.
+- **No suspend.** The kernel can (`CONFIG_PM_WAKELOCKS`, autosleep), nothing
+  asked for it, and it was never tried.
+- **Wi-Fi power save is off**, on purpose: with it on downloads fell from 3-5 to
+  0.4 MB/s (2026-12-19).
+- **The governor** boots as `performance` (66 C after a minute, against 55 C with
+  `schedutil`; docs/LIVE_MODE.md). Switched 20 s after SSH since build 36.
+
+## Android's services and ours
+
+| Android | Its job | Here | State |
+| --- | --- | --- | --- |
+| `thermal-engine`, Thermal HAL, OnePlus's `horae` | slow down before it is hot | `eidolon-power daemon` | not yet reached on the phone |
+| Power HAL, `perfd` | clocks for the moment | `schedutil`; uclamp by `eidolon-diag` | works |
+| PowerManager, screen off | less of everything in the dark | `eidolon-power daemon` (limits, Wi-Fi power save) | measured, see above |
+| `system_suspend`, wakelocks | sleep unless something holds the phone awake | `eidolon-power daemon` with systemd's sleep inhibitors | new, **off** in the profile |
+| `lmkd` | end apps when memory runs out | `systemd-oomd` | works on a kernel with cgroup PSI |
+| Cached apps freezer, Doze | stop background apps | `eidolon-app` and systemd's freezer, by hand | not automatic yet |
+| zram | memory compressed instead of apps killed | kernel module there, not set up | open |
+| SurfaceFlinger's idle refresh rate | fewer frames when nothing moves | `eidolon-refreshd` | written, never run on the phone |
+| Charger HAL, `horae` while charging | charge slower when hot | the kernel's and the charger's own rules only | we do not touch charging |
+
+Ready-made tools, by what is known of them and not tried here: Intel's `thermald` is for Intel's CPUs, and
+`power-profiles-daemon` and `tuned` choose profiles but have no limit by the
+phone's temperature or a dark backlight, and need systemd, which the stock
+kernel's boot does not run. So this one part is ours; for the rest we use
+systemd's and the kernel's.
+
+## How `eidolon-power` works
+
+One engine for every phone (docs/UNIVERSAL_LAYER.md). It holds no fact about a
+chip: `[power]` and `[power.cap]` are in `profiles/soc/sm8750.toml`, and a
+device profile can override single values. On the phone both are in
+`/usr/lib/eidolon/profile`, chosen when the root is made (`EIDOLON_DEVICE`,
+`oneplus-dodge` by default). No profile, no limits.
+
+A **level** is a column of `[power.cap]`; 0 is no limit. The highest of three
+wins:
+
+- **Chip:** from `cpu_hot` one level up every 2 s, from `cpu_cool` down again,
+  in between it holds.
+- **Battery:** the same with `battery_hot` and `battery_cool`, one level a
+  minute. It stands for how warm the case is; the phone has no skin sensor that
+  the kernel names as one.
+- **Dark screen:** `dark_level`, `dark_after` seconds after every backlight is
+  at 0, and only on battery. Wi-Fi power save is on for that time.
+
+It looks every 10 s, every 30 s in the dark, every 2 s near a limit. A change
+of the backlight wakes it at once (`udevadm monitor`), so the limit is gone
+when the screen comes on.
+
+**It cannot make the phone less safe.** It writes `scaling_max_freq` and the
+GPU's `max_pwrlevel`. For both the kernel takes the stricter of that value and
+its own thermal limit (`freq_qos` in `cpufreq.c`, `kgsl_pwrctrl.c`). It never
+writes a cooling device, a trip point or anything of the charger; a test keeps
+it so. If it dies its last limit stays, which is slower, not hotter; systemd
+starts it again (the stock kernel's busybox boot does not). Stopped normally it removes its limits.
+
+## Suspend
+
+Off (`suspend = "off"`) until a long one was measured on the phone and the
+panel, the power key and calls are known to come back. When on, a phone that was dark for
+`suspend_after` seconds sleeps unless there is external power, an SSH session,
+a running pacman or a systemd sleep inhibitor (`systemd-inhibit --what=sleep
+CMD` is our wakelock). Known gaps before it can be on: alarms do not wake the
+phone, and the Android container, calls and music hold no inhibitor.
+
+The first try goes in steps, from the PC:
+
+```sh
+bash scripts/host/eidolon-suspend-try.sh
+```
+
+The cable has to be out: as a PC's device the USB controller refuses every
+suspend (`dwc3_core_prepare`, seen on the phone on 2026-12-23). So this works
+only on battery, which the daemon asks for anyway.
+
+It uses the kernel's own test mode (`/sys/power/pm_test`): programs are frozen,
+then devices are put to sleep, then the platform, the other CPU cores and the
+core system, each for 5 s and back. When all of them came back, the phone really
+sleeps for 30 s with an alarm of its clock set. Before each step the screen
+blinks as many times as the step's number: with the cable out and pstore empty
+after restarts, that is the only sign of the step that hung. If a driver hangs,
+the phone has to be restarted by hand and what was open on it is lost; nothing
+is written to its partitions.
+
+One long dark of 4 s is the end of the test, however it went. A refused step is
+tried again, the third time with Wi-Fi off, which stays off until the end.
+
+Seen on the phone on 2026-12-23: freezing the programs came back. Putting the
+devices to sleep was refused with the cable out and no device named, right after
+Wi-Fi had been disconnected. From the source: with no wake trigger set, the
+kernel leaves the network on the way to sleep (`wiphy_suspend`), and the Wi-Fi
+driver takes timed wake locks for that (`target_if_wake_lock_timeout_acquire`,
+`wlan_mgmt_txrx_desc_get`), which call the sleep off (`pm_system_wakeup`). So
+`eidolon-power` sets a trigger (`iw phy ... wowlan enable any`) before a sleep,
+and Wi-Fi stays connected.
+
+With that the phone went through every step on 2026-12-23 and slept for 30 s:
+the clock's alarm woke it, all DSPs were still running and Wi-Fi was up. Three
+steps needed a second try. In each the Wi-Fi chip's wake interrupt came while
+the devices were being put to sleep (`hif_wake_interrupt_handler`), so a packet
+at that moment calls a sleep off. The daemon tries again by itself.
+
+What a sleep costs, and what ends it, is the next measurement:
+
+```sh
+bash scripts/host/eidolon-suspend-try.sh long        # 15 minutes, cable out
+```
+
+It sleeps again after each wakeup until the time is over, and logs the reasons,
+the battery's charge counter and the chip's own sleep states (`qcom_stats`:
+`cxsd` and `aosd` have to grow, or the chip only stopped its CPUs).
+
+## Commands
+
+```sh
+eidolon-power status            # on the phone
+eidolon-power measure 60        # read-only averages: load, clocks, heat, draw, wakeups
+bash scripts/host/eidolon-power-try.sh   # on the PC: without, with, without
+```
+
+The last one needs no new image and writes only to the phone's RAM. The cable
+has to be out while it measures, because on external power the battery's
+current says nothing about the phone's use.
+
+## Next, in this order
+
+1. The suspend test above.
+2. The trial at `dark_level` 4 (`eidolon-power-try.sh 120 3 4`), and which wakeups are left.
+3. Freeze background apps in the dark (`background.slice`).
+4. `eidolon-refreshd` under Hyprland.

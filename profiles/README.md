@@ -8,7 +8,9 @@ Facts about one chip (`soc/`) or one phone (`device/`), kept as data, as
 which the image check reads (`scripts/ci/image_check.py`, docs/IMAGE_CHECK.md),
 and `[match]` and `[install]`, which `./install.sh` in the repository's root
 reads: it finds the phone by its codename (or a name in `products`) and runs
-the profile's `engine`. Today each fact still sits in the script
+the profile's `engine`, and `[power]` and `[power.cap]` (and `[wifi]
+interface`), which `eidolon-power` reads on the phone from
+`/usr/lib/eidolon/profile` (docs/POWER.md). Today each fact still sits in the script
 that uses it, at the top, under a `# profile:` comment; the files here copy
 those values so a second phone can be described side by side. The next step
 moves the scripts to read them. Until then, when a `# profile:` value

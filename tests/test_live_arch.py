@@ -308,7 +308,7 @@ class MicroSystemTests(unittest.TestCase):
     def test_scripts_parse(self) -> None:
         for n in ("eidolon-firstboot", "eidolon-logs", "eidolon-klog", "eidolon-doctor", "eidolon-pacman-init",
                   "eidolon-coproc", "eidolon-modem-start", "eidolon-modem-auto", "eidolon-netd", "eidolon-wifi",
-                  "eidolon-diag", "eidolon-app"):
+                  "eidolon-diag", "eidolon-app", "eidolon-power"):
             subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
 
     def test_wifi_password_is_never_in_the_image(self) -> None:
