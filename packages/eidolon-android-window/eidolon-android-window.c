@@ -262,6 +262,7 @@ static void present(struct win *w, int b)
     wl_surface_commit(w->surface);
 }
 
+static void apply_view(struct win *win);
 static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial)
 {
     struct win *w = d;

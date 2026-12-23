@@ -69,6 +69,22 @@ class TouchMessageTests(unittest.TestCase):
         self.assertEqual(out, struct.pack(">BBqiiHHHii", 2, 0, 3, 540, 800, 1080, 2400, 0xFFFF, 0, 0))
 
 
+@unittest.skipUnless(shutil.which("gcc") and shutil.which("wayland-scanner")
+                     and Path("/usr/share/wayland-protocols/stable").is_dir(), "no Wayland build tools")
+class BuildTests(unittest.TestCase):
+    def test_window_compiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            protocols = []
+            for name in ("xdg-shell", "viewporter"):
+                xml = f"/usr/share/wayland-protocols/stable/{name}/{name}.xml"
+                subprocess.run(["wayland-scanner", "client-header", xml, f"{tmp}/{name}-client-protocol.h"], check=True)
+                subprocess.run(["wayland-scanner", "private-code", xml, f"{tmp}/{name}.c"], check=True)
+                protocols.append(f"{tmp}/{name}.c")
+            r = subprocess.run(["gcc", "-Wall", "-Werror=implicit-function-declaration", f"-I{tmp}", "-o", f"{tmp}/w",
+                                str(WINDOW), *protocols, "-lwayland-client"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 @unittest.skipUnless(shutil.which("gcc"), "no C compiler")
 class ResizeTests(unittest.TestCase):
     def test_android_takes_the_windows_shape(self):
