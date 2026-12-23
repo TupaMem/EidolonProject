@@ -696,6 +696,21 @@ class AndroidMiniTests(unittest.TestCase):
         s = s[:s.rindex('case "${1:-}" in')]
         return subprocess.run(["sh", "-c", s + code], env=dict(os.environ, **env), capture_output=True, text=True)
 
+    def test_freeze_puts_the_watchdog_off_and_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            code = """
+running() { true; }
+prop() { echo 1; }
+inside() { echo "$*" >&2; }
+freeze 1; cat "$CG/cgroup.freeze"; freeze 0; cat "$CG/cgroup.freeze"
+"""
+            r = self.lib(code, {"EIDOLON_ANDROID_CGROUP": d, "EIDOLON_ANDROID_WATCHDOG_WAIT": "0"})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.split(), ["1", "0"])
+            put, delete = r.stderr.splitlines()
+            self.assertIn("put global watchdog_timeout_millis", put)
+            self.assertIn("delete global watchdog_timeout_millis", delete)
+
     def android_root(self, t):
         """A stand-in for the mounted Android root and the package's folders."""
         r = t / "android/rootfs"

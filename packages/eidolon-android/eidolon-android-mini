@@ -11,6 +11,7 @@
 #                             Returns once every boot step has reported ready,
 #                             or fails and names the step and what it waited for
 #   eidolon-android-mini stop    stop that init (and so every service under it)
+#   eidolon-android-mini freeze|thaw  all of Android asleep (cgroup freezer) and awake again
 #   eidolon-android-mini status  whether it runs, its boot steps and services
 #   eidolon-android-mini graphics  start SurfaceFlinger on eidolon-composer, whose
 #                             displays eidolon-android-window shows as windows;
@@ -50,6 +51,7 @@ R="$BASE/rootfs"
 W="$BASE/mini"
 INITRC="${EIDOLON_ANDROID_RC:-/usr/lib/eidolon/android/init.eidolon.rc}"
 LOG=/var/log/eidolon/android-mini.log
+CG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"   # Android's own
 LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
 PROFILES="${EIDOLON_ANDROID_PROFILES:-/usr/lib/eidolon/android/profiles}"
 RPROC="${EIDOLON_ANDROID_RPROC:-/sys/class/remoteproc}"
@@ -411,9 +413,11 @@ on property:eidolon.framework=1
     mkdir /metadata/aconfig/boot 0775 root system
 END
     # The /data folders Android's own init.rc makes; there is no encryption here.
-    sed -n 's/^ *\(mkdir \/data\/.*\)$/    \1/p' "$R/system/etc/init/hw/init.rc" |
+    cat "$R/system/etc/init/hw/init.rc" "$R/system/etc/init/hw/init.usb.rc" 2>/dev/null |
+        sed -n 's/^ *\(mkdir \/data\/.*\)$/    \1/p' |
         sed 's/ encryption=[A-Za-z]*//; s/ key=[a-z_]*//' >> "$W/rc/framework.rc"
     cat >> "$W/rc/framework.rc" <<END
+    mkdir /mnt/expand 0771 system system
     mkdir /data/user 0711 system system
     mkdir /data/data 0771 system system
     mkdir /data/user/0 0771 system system
@@ -721,6 +725,7 @@ kill_rest() {  # what still has the container's / as its root
 }
 
 stop() {
+    { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true   # a frozen init cannot stop
     if running; then
         p="$(pid)"
         # Killing init ends every process of its PID namespace, if it has
@@ -738,8 +743,7 @@ stop() {
     kill_rest
     rm -f "$W/pid" "$W/pidns"
     # The container's cgroups, empty now, innermost first.
-    cg="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"
-    [ ! -d "$cg" ] || find "$cg" -depth -type d -exec rmdir {} + 2>/dev/null || true
+    [ ! -d "$CG" ] || find "$CG" -depth -type d -exec rmdir {} + 2>/dev/null || true
     detach
     close_nodes
     for b in binder hwbinder vndbinder; do
@@ -796,7 +800,7 @@ frp() {  # the FRP partition that the vendor names: a file in RAM
     echo "$d" >> "$W/loops"
     n="$(cat "/sys/block/${d##*/}/dev")"
     # /dev/block is the container's own (ns.sh), so this node ends with it.
-    inside /system/bin/sh -c 'mkdir -p "${1%/*}" && mknod "$1" b "$2" "$3" && chown system:system "$1" && chmod 660 "$1"' \
+    inside /system/bin/sh -c 'export PATH=/system/bin; mkdir -p "${1%/*}" && mknod "$1" b "$2" "$3" && chown system:system "$1" && chmod 660 "$1"' \
         sh "$p" "${n%:*}" "${n#*:}"
 }
 
@@ -839,8 +843,27 @@ keys() {  # keystore2 with eidolon-keymint
     say "keys ready: keystore2 on eidolon-keymint (software, in RAM)"
 }
 
+frozen() { grep -qx 1 "$CG/cgroup.freeze" 2>/dev/null; }
+freeze() {  # put all of Android to sleep, or wake it: it keeps its RAM, takes no CPU
+    running || die "not running"
+    # The framework's watchdog counts the time asleep as a hang and kills
+    # system_server: give it 24 days while frozen. It takes the new timeout at
+    # its next round, at most 30 s away.
+    if [ "$1" = 1 ] && ! frozen && [ "$(prop sys.boot_completed)" = 1 ]; then
+        inside /system/bin/cmd settings put global watchdog_timeout_millis 2000000000 || die "cannot put the watchdog off"
+        sleep "${EIDOLON_ANDROID_WATCHDOG_WAIT:-35}"
+    fi
+    echo "$1" > "$CG/cgroup.freeze" || die "no cgroup of its own to freeze"
+    if [ "$1" = 0 ] && [ "$(prop sys.boot_completed)" = 1 ]; then
+        sleep "${EIDOLON_ANDROID_WATCHDOG_WAIT:-35}"   # let what waited through the sleep finish
+        inside /system/bin/cmd settings delete global watchdog_timeout_millis > /dev/null || true
+    fi
+}
+
 case "${1:-}" in
     start) start ;;
+    freeze) freeze 1 ;;
+    thaw) freeze 0 ;;
     services) services ;;
     keys) keys ;;
     framework) framework ;;
@@ -848,8 +871,9 @@ case "${1:-}" in
     stop) stop ;;
     status) status ;;
     exec) shift; running || die "not running"
+          ! frozen || die "frozen (eidolon-android-mini thaw first)"   # it would freeze too
           # Under the container's limits too.
-          echo 0 2>/dev/null > "${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}/cgroup.procs" || true
+          echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|exec CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|freeze|thaw|exec CMD..." ;;
 esac
