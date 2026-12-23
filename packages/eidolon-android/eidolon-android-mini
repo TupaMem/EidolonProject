@@ -1030,7 +1030,14 @@ open_app() {  # PACKAGE: its window and its first screen
     provision
     wake
     input_server
-    inside /system/bin/cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$1"
+    # By name: an intent for the package alone finds only activities that also
+    # declare DEFAULT, which a launcher's need not (Files, AudioFX).
+    launch="-a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
+    # shellcheck disable=SC2086
+    act="$(inside /system/bin/cmd package resolve-activity --brief $launch -p "$1" | tail -n 1)"
+    case "$act" in "$1"/*) ;; *) die "no app $1 to open" ;; esac
+    # shellcheck disable=SC2086
+    inside /system/bin/cmd activity start-activity $launch -n "$act"
 }
 
 case "${1:-}" in
