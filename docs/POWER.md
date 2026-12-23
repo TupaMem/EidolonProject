@@ -93,6 +93,20 @@ writes a cooling device, a trip point or anything of the charger; a test keeps
 it so. If it dies its last limit stays, which is slower, not hotter; systemd
 starts it again (the stock kernel's busybox boot does not). Stopped normally it removes its limits.
 
+## Real-time clock boost
+
+The daemon sets `kernel.sched_util_clamp_min_rt_default` to 0 (Android does the
+same). At the kernel's 1024 every real-time thread, the display's and the GPU's
+among them, runs at the top clock. Measured on 2026-12-24, screen on and
+nothing to do, two times 60 s each:
+
+| | Six small cores, average | at 3.5 GHz |
+| --- | --- | --- |
+| 1024 | 1.1 GHz | 23 % of the time |
+| 0 | 0.43 GHz | never |
+
+Battery draw and smoothness were not measured.
+
 ## Suspend
 
 On (`suspend = "on"`) since the 15 minute trial of 2026-12-23: 896 of 903 s

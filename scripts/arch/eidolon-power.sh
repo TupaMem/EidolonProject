@@ -356,7 +356,7 @@ daemon() {
     settings
     [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
     mkdir -p "$RUN" || die "cannot make $RUN"
-    LEVEL=-1
+    LEVEL=-1 RT_UNDO=()
     AIDLE="" APID="" UIDLE="" UPID=""
     local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
     trap 'exit 0' TERM INT HUP
@@ -364,6 +364,7 @@ daemon() {
         local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
         [ -z "$EVPID" ] || kill "$EVPID" 2>/dev/null
         undo_sleep
+        UNDO=("${RT_UNDO[@]}"); undo_sleep
         apply 0
         [ "$saving" = 0 ] || wifi_save off
         [ -z "$APID" ] || kill "$APID" 2>/dev/null
@@ -371,6 +372,10 @@ daemon() {
         say "stopped, no limits"
     }
     trap release EXIT
+    # The kernel runs every real-time thread (display, GPU) at the top clock
+    # unless told otherwise; Android sets this to 0 too (docs/POWER.md).
+    local rt="$PROC/sys/kernel/sched_util_clamp_min_rt_default"
+    if rd "$rt" && [ "$V" != 0 ]; then change "$rt" "$V" 0; RT_UNDO=("${UNDO[@]}"); UNDO=(); fi
     # Not before the boot's own governor switch (20 s after SSH): writing to
     # cpufreq before USB was up hung build 35.
     for ((i = 0; i < ${EIDOLON_POWER_WAIT:-120}; i++)); do

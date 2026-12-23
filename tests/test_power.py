@@ -272,6 +272,14 @@ class PowerTests(unittest.TestCase):
         self.until(lambda: self.p.get("sys/power/state") == "mem", "no suspend")
         self.end(d)
 
+    def test_real_time_threads_get_no_clock_boost_while_it_runs(self) -> None:
+        rt = "proc/sys/kernel/sched_util_clamp_min_rt_default"
+        self.p.put(rt, 1024)
+        d = self.daemon()
+        self.until(lambda: self.p.get(rt) == "0", "boost not off")
+        self.end(d)
+        self.assertEqual(self.p.get(rt), "1024")
+
     def test_wifi_sleep_drops_usb_and_puts_it_back(self) -> None:
         self.suspend_profile()
         self.p.put("sys/class/power_supply/usb/online", 1)   # a cable does not keep it awake
