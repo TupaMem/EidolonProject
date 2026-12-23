@@ -714,6 +714,14 @@ awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
             self.assertLess(r.stderr.index("KEYCODE_SLEEP"), r.stderr.index("KEYCODE_WAKEUP"))
             self.assertIn("in use", r.stderr)
 
+    def test_trim_list_stays_inside_android(self):
+        lines = [x for x in (self.PKG / "trim.list").read_text().splitlines() if x and not x.startswith("#")]
+        self.assertTrue(lines)
+        for x in lines:   # the images script removes these: never outside its folders
+            self.assertRegex(x, r"^(system|system_ext|product|vendor|odm)/[A-Za-z0-9_./*-]+$")
+            self.assertNotIn("..", x)
+            self.assertGreaterEqual(len(x.split("/")), 3, x)
+
     def android_root(self, t):
         """A stand-in for the mounted Android root and the package's folders."""
         r = t / "android/rootfs"

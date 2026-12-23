@@ -39,13 +39,20 @@ fakeroot sh -euc '
                  rm -rf odm/etc/camera odm/lib64/camera odm/lib64/aiframe \
                         odm/lib64/libarcsoft* odm/lib64/libAnc* odm/lib64/libcvface* ;;
             *) debugfs -R "rdump / $p" "raw/$p.img" >/dev/null 2>&1
-               [ -n "$(ls -A "$p")" ] || { echo "[!] nothing came out of $p.img" >&2; exit 1; } ;;
+                [ -n "$(ls -A "$p")" ] || { echo "[!] nothing came out of $p.img" >&2; exit 1; } ;;
         esac
+        # What trim.list leaves out. The system image is Android root itself.
+        while read -r t; do
+            case "$t" in "$p"/*) ;; *) continue ;; esac
+            case "$t" in *..*) continue ;; esac
+            [ "$p" != system ] || t="system/$t"
+            rm -rf -- $t
+        done < "$2"
         mkfs.erofs --quiet -zlz4hc "$p.img" "$p"
         rm -rf "$p" "raw/$p.img"
     done
     mv raw/vendor.img . && rmdir raw
     sha256sum ./*.img > SHA256SUMS
-' sh "$W"
+' sh "$W" "$HERE/packages/eidolon-android/trim.list"
 rm -rf -- "$OUT"; mv -- "$W" "$OUT"
 du -sh "$OUT"

@@ -16,20 +16,21 @@ depends=(lxc device-mapper util-linux e2fsprogs libarchive eidolon-lp python)
 optdepends=('eidolon-modules: load the vendor modules at boot (installed system)')
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
         init.eidolon.rc profile-qcom.conf profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
-        eidolon-android-selabel.c)
+        eidolon-android-selabel.c trim.list)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
-            '8d1d3eef3effee92899d62107cb9e1e2b68bef5eed8d39ab27bb91a78d5928c1'
+            '18e65b1c95643ddc15ed595583c703f9bb1e2eaba555f88d03c21d17b2172438'
             '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
             '959de9b66361e33aa30315e2015661e84f1f3907a899422814d5769e024120a3'
             '93f5dbe7e91f802c63b8b14f3972f317c465949187f997957121070dcf29a761'
-            'd70f70128eb19f3ce41127ec6a5fa03edb846b07f65ef468c4c959b631de68d3'
+            'ac5a797e92bdac79c159be221c0b37923272ab5274bad324a3938b65745c83ec'
             'c5376e1fee587b877ca567d5bb32fecda6b6206496618c62b210afe092c28f5c'
             'f3967bb2e30a5d82b3320a427b21f95c52cbd5c061b23641d8fdce748f374a25'
             '4f3d4c9abffd7125fffeecc32e51a874e38fabdd076b17aa2c30f482be1b1577'
             '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f'
-            '3ee6d878a207964aff10c88f27650b5e615008dc8d9c376aa0b7d03f01c16947')
+            '3ee6d878a207964aff10c88f27650b5e615008dc8d9c376aa0b7d03f01c16947'
+            'b2f10a96b7493c7451f90c3abb5000e6d2f79d07c6a6964568c84313bb92931b')
 options=(!strip !debug)
 
 build() {
@@ -49,6 +50,7 @@ package() {
     install -Dm644 profile-waydroid-x86_64.conf "$pkgdir/usr/lib/eidolon/android/profiles/waydroid-x86_64.conf"
     install -Dm644 android-tools.lock "$pkgdir/usr/lib/eidolon/android/android-tools.lock"
     install -Dm644 init.eidolon.rc "$pkgdir/usr/lib/eidolon/android/init.eidolon.rc"
+    install -Dm644 trim.list "$pkgdir/usr/lib/eidolon/android/trim.list"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"
     install -dm700 "$pkgdir/var/lib/eidolon/android/data"

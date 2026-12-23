@@ -609,6 +609,16 @@ for e in "$R"/* "$R"/.[!.]*; do
     else : > "$N/$b"; mount --bind "$e" "$N/$b"; fi
 done
 for d in $OWN; do mkdir -p "$N/$d"; done
+# The profile of a window-only Android: trim.list's files are not there.
+if [ -f "$TOOLS/trim.list" ]; then
+    while read -r p; do
+        case "$p" in ''|'#'*|/*|*..*) continue ;; esac
+        for x in "$N"/$p; do
+            if [ -d "$x" ]; then mount -t tmpfs -o ro trimmed "$x"
+            elif [ -f "$x" ]; then mount --bind "$LIVE/dev/null" "$x"; fi
+        done
+    done < "$TOOLS/trim.list"
+fi
 mount --rbind "$LIVE/dev" "$N/dev"
 # The phone's internal storage is not Android's here: cover the raw disk nodes
 # (against accidents; its root could still make nodes of its own).

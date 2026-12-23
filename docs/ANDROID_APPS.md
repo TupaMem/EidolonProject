@@ -21,6 +21,15 @@ animation in a window and brings one log file back:
 bash scripts/host/eidolon-android-try.sh
 ```
 
+## Only app windows
+
+Nothing of Android's own interface is needed, so `packages/eidolon-android/trim.list`
+takes out the system bar, the launcher, the setup wizard, telephony, NFC, the
+camera and their hardware features, and the profile sets `ro.config.low_ram`.
+The container does not see these files, and the images script leaves them out
+of the images too (but not out of `vendor`), which saves their RAM: 1.9 GB of
+images became 1.5 GB. Settings stays: it is the home Android falls back to.
+
 ## Our own Android
 
 The container does not use what the phone has installed. Its `system`,
