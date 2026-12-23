@@ -16,11 +16,12 @@ depends=(lxc device-mapper util-linux e2fsprogs libarchive eidolon-lp python)
 optdepends=('eidolon-modules: load the vendor modules at boot (installed system)')
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
         init.eidolon.rc profile-qcom.conf profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
-        eidolon-android-selabel.c trim.list)
+        eidolon-android-selabel.c trim.list
+        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
-            'aa4ed5bfae45566175b3f1584a6e0ebd3fcd2a07d598b8cbeed57482a9fd8c69'
+            '8f064639d814ab2d3877412158f127db933ddd4ed38c3ea37b18b89b7ebef00b'
             '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
             '959de9b66361e33aa30315e2015661e84f1f3907a899422814d5769e024120a3'
             '93f5dbe7e91f802c63b8b14f3972f317c465949187f997957121070dcf29a761'
@@ -30,7 +31,11 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '4f3d4c9abffd7125fffeecc32e51a874e38fabdd076b17aa2c30f482be1b1577'
             '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f'
             '3ee6d878a207964aff10c88f27650b5e615008dc8d9c376aa0b7d03f01c16947'
-            '9f81cb3049d9c374c3900ea25f3a02d2b52c8cec4ab2a70f3036e451c637832f')
+            '9f81cb3049d9c374c3900ea25f3a02d2b52c8cec4ab2a70f3036e451c637832f'
+            '0d2089bb27c2ddb2072c5aca419bbc5b335fe5d9eee98333d05c7135d84ee0a3'
+            '98dc38b2e20ba8c19deeced7916e101f1afd9f845851d04fec58b9ce325aada4'
+            '2e3ff433adc8f7a763eb4b0980f3c61deedb7dcea9ca6fa77b2369d2f80073ff'
+            'c06fe0c15d901f90cea4289ad8088103a3c924fe57ffa19d93773f82a6fdb2d6')
 options=(!strip !debug)
 
 build() {
@@ -50,6 +55,11 @@ package() {
     install -Dm644 profile-waydroid-x86_64.conf "$pkgdir/usr/lib/eidolon/android/profiles/waydroid-x86_64.conf"
     install -Dm644 android-tools.lock "$pkgdir/usr/lib/eidolon/android/android-tools.lock"
     install -Dm644 init.eidolon.rc "$pkgdir/usr/lib/eidolon/android/init.eidolon.rc"
+    install -Dm755 eidolon-android-ctl "$pkgdir/usr/lib/eidolon/eidolon-android-ctl"
+    install -Dm755 eidolon-android-app "$pkgdir/usr/bin/eidolon-android-app"
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/system" eidolon-android-ctl.socket eidolon-android-ctl@.service
+    install -d "$pkgdir/usr/lib/systemd/system/sockets.target.wants"
+    ln -s ../eidolon-android-ctl.socket "$pkgdir/usr/lib/systemd/system/sockets.target.wants/"
     install -Dm644 trim.list "$pkgdir/usr/lib/eidolon/android/trim.list"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"

@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""eidolon-android-app PACKAGE: what an Android app's .desktop entry runs."""
+import socket
+import subprocess
+import sys
+
+try:
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(60)
+    s.connect("/run/eidolon/android-ctl.sock")
+    s.sendall(f"open {sys.argv[1]}\n".encode())
+    ok = s.recv(16).startswith(b"ok")
+except (OSError, IndexError):
+    ok = False
+if not ok:
+    subprocess.run(["notify-send", "Android", "Android is not running (eidolon-android-mini framework)"], check=False)
+    sys.exit(1)

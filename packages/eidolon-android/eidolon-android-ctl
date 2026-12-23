@@ -1,0 +1,14 @@
+#!/bin/sh
+# What the desktop user may ask of the small Android, one line on the socket
+# eidolon-android-ctl.socket: "open PACKAGE" or "size WIDTH HEIGHT". Nothing
+# else gets to root.
+M="${EIDOLON_ANDROID_MINI:-/usr/lib/eidolon/eidolon-android-mini}"
+IFS=' ' read -r cmd a b rest || exit 1
+ok=0
+case "$cmd" in
+    open) case "$a" in ''|-*|*[!A-Za-z0-9._]*) ;; *) [ -z "$b" ] && "$M" open "$a" >&2 && ok=1 ;; esac ;;
+    size) case "$a$b" in ''|*[!0-9]*) ;; *)
+        [ -z "$rest" ] && [ "${#a}" -le 4 ] && [ "${#b}" -le 4 ] && [ "${a:-0}" -ge 200 ] && [ "${b:-0}" -ge 200 ] &&
+            "$M" size "$a" "$b" >&2 && ok=1 ;; esac ;;
+esac
+if [ "$ok" = 1 ]; then echo ok; else echo error; fi

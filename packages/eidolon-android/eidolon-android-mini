@@ -737,7 +737,7 @@ kill_rest() {  # what still has the container's / as its root
 }
 
 stop() {
-    rm -f "$W/watchdog"
+    rm -f "$W/watchdog" "$APPS"/eidolon-android-*.desktop
     { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true   # a frozen init cannot stop
     if running; then
         p="$(pid)"
@@ -905,7 +905,8 @@ install_apk() {  # FILE.apk; /data is in RAM: gone with stop
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
     thaw
     awake_lock -s || die "going to sleep, try again"
-    inside /system/bin/cmd package install -r -S "$(stat -c %s "$1")" < "$1"
+    inside /system/bin/cmd package install -r -S "$(stat -c %s "$1")" < "$1" || die "not installed"
+    ( desktop ) || echo "eidolon-android-mini: installed, but no menu entry" >&2
 }
 
 provision() {  # no setup wizard here; the freeze, not a timeout, turns the screen off
@@ -919,18 +920,56 @@ provision() {  # no setup wizard here; the freeze, not a timeout, turns the scre
 # The window's touches and clicks go through scrcpy-server (control only). It
 # runs without the awake lock, so it sleeps with Android, and ends when the
 # window that used it closes.
+SCRCPY_RUN='export PATH=/system/bin
+export $(tr "\000" "\n" < /proc/$(pidof system_server)/environ | grep -E "^(ANDROID_[A-Z0-9_]*|BOOTCLASSPATH|DEX2OATBOOTCLASSPATH)=")
+v=$0
+CLASSPATH=/data/local/tmp/scrcpy-server exec app_process / com.genymobile.scrcpy.Server "$v" cleanup=false "$@"'
+
+scrcpy_put() {  # the server into Android; sets ver
+    [ -f "$TOOLS/scrcpy-server" ] || return 1
+    inside /system/bin/sh -c '/system/bin/cat > /data/local/tmp/scrcpy-server' < "$TOOLS/scrcpy-server" || return 1
+    ver="$(sed -n 's/^SCRCPY=//p' "$TOOLS/android-tools.lock")"
+}
+
 input_server() {
     pgrep -f 'com\.genymobile\.scrcpy\.Server' > /dev/null && return 0
-    [ -f "$TOOLS/scrcpy-server" ] || { echo "eidolon-android-mini: no touch without scrcpy-server (eidolon-android-fetch)" >&2; return 0; }
-    inside /system/bin/sh -c '/system/bin/cat > /data/local/tmp/scrcpy-server' < "$TOOLS/scrcpy-server" || return 0
-    ver="$(sed -n 's/^SCRCPY=//p' "$TOOLS/android-tools.lock")"
+    scrcpy_put || { echo "eidolon-android-mini: no touch without scrcpy-server (eidolon-android-fetch)" >&2; return 0; }
     # app_process needs system_server's own ANDROID_* and class paths.
     ( echo 0 2>/dev/null > "$CG/cgroup.procs" || true
       exec 9>&-
-      inside /system/bin/sh -c 'export PATH=/system/bin
-export $(tr "\000" "\n" < /proc/$(pidof system_server)/environ | grep -E "^(ANDROID_[A-Z0-9_]*|BOOTCLASSPATH|DEX2OATBOOTCLASSPATH)=")
-CLASSPATH=/data/local/tmp/scrcpy-server exec app_process / com.genymobile.scrcpy.Server "$0" tunnel_forward=true video=false audio=false control=true cleanup=false send_device_meta=false' "$ver"
+      inside /system/bin/sh -c "$SCRCPY_RUN" "$ver" tunnel_forward=true video=false audio=false control=true send_device_meta=false
     ) < /dev/null > "$W/input.log" 2>&1 &
+}
+
+APPS="${EIDOLON_ANDROID_APPS:-/usr/local/share/applications}"
+
+# A .desktop entry for every app with a launcher icon, as scrcpy-server names
+# them. /data is in RAM, so stop takes them away again.
+desktop() {
+    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
+    awake_lock -s || die "going to sleep, try again"
+    ! frozen || die "frozen (eidolon-android-mini thaw first)"
+    scrcpy_put || die "no scrcpy-server (eidolon-android-fetch)"
+    list="$(inside /system/bin/sh -c "$SCRCPY_RUN" "$ver" list_apps=true 2>&1 |
+        sed -nE 's/^ +[*-] (.*[^ ]) +([A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+) *$/\2 \1/p')"
+    [ -n "$list" ] || die "scrcpy-server listed no app"
+    mkdir -p "$APPS"
+    rm -f "$APPS"/eidolon-android-*.desktop
+    printf '%s\n' "$list" | while read -r pkg name; do
+        name="$(printf '%s' "$name" | tr -d '\\[:cntrl:]')"
+        printf '[Desktop Entry]\nType=Application\nName=%s\nComment=Android\nExec=eidolon-android-app %s\nIcon=android\n' \
+            "$name" "$pkg" > "$APPS/eidolon-android-$pkg.desktop"
+    done
+}
+
+# Android's screen takes the window's shape; its own panel stays as it is and
+# shows this centred, which the window cuts out.
+resize() {  # WIDTH HEIGHT
+    case "${1:-}${2:-}" in ''|*[!0-9]*) die "usage: eidolon-android-mini size WIDTH HEIGHT" ;; esac
+    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
+    awake_lock -s || die "going to sleep, try again"
+    ! frozen || die "frozen (eidolon-android-mini thaw first)"
+    inside /system/bin/cmd window size "${1}x$2"
 }
 
 open_app() {  # PACKAGE: its window and its first screen
@@ -958,11 +997,13 @@ case "${1:-}" in
     graphics) graphics ;;
     stop) stop ;;
     status) status ;;
+    size) shift; resize "$@" ;;
+    desktop) desktop ;;
     exec) shift; running || die "not running"
           awake_lock -s || die "going to sleep, try again"
           ! frozen || die "frozen (eidolon-android-mini thaw first)"   # it would freeze too
           # Under the container's limits too.
           echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|exec CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|desktop|size W H|exec CMD..." ;;
 esac

@@ -153,6 +153,24 @@ hyprphone_setup() {
     echo "hyprphone installed for ${user:-root}"
 }
 
+# The screen goes off after a minute without a touch or key, the way the power
+# key turns it off. The shell's "keep awake" switch holds it on.
+idle_setup() {
+    local user="${1:-root}" home
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    [ -n "$home" ] || home="${HOME:-/root}"
+    mkdir -p "$home/.config/hypr" "$home/.config/systemd/user/graphical-session.target.wants"
+    [ -e "$home/.config/hypr/hypridle.conf" ] || cat > "$home/.config/hypr/hypridle.conf" <<'IDLE'
+# Seconds without input before the screen goes off.
+listener {
+    timeout = 60
+    on-timeout = ~/.local/bin/hyprphone-screen off
+}
+IDLE
+    ln -sfn /usr/lib/systemd/user/hypridle.service "$home/.config/systemd/user/graphical-session.target.wants/hypridle.service"
+    [ "$user" = root ] || chown -hR "$user:" "$home/.config/hypr" "$home/.config/systemd"
+}
+
 setup() {
     local set="${1:-desktop}" comp user home="" uid="" gid="" ud l
     local links dirs seat
@@ -179,6 +197,7 @@ setup() {
     getent group input >/dev/null || groupadd -r input
     if [ "$comp" = hyprland ]; then
         hyprphone_setup "$user"
+        idle_setup "$user"
     fi
     mkdir -p /etc/eidolon
     if [ -n "$uid" ]; then

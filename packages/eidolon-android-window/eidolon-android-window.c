@@ -28,6 +28,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -55,6 +56,9 @@ struct win {
     struct xdg_toplevel *top;
     struct wp_viewport *view;
     int dw, dh; /* the size the picture is shown at */
+    int tw, th; /* the window's size, from the compositor */
+    int lw, lh; /* Android's screen: the panel's size until a resize is taken */
+    int resize; /* tw, th not yet asked of Android */
     int configured;
     struct wl_buffer *buf[NBUF];
     void *mem[NBUF];
@@ -119,7 +123,7 @@ static void inject(int action, struct finger *f)
     char drop[512]; /* the server's hello and clipboard messages */
     while (recv(input_fd, drop, sizeof drop, MSG_DONTWAIT) > 0) {}
     uint8_t m[TOUCH_LEN];
-    touch_msg(m, action, f - fingers, f->x, f->y, f->win->w, f->win->h);
+    touch_msg(m, action, f - fingers, f->x, f->y, f->win->lw, f->win->lh);
     if (send(input_fd, m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof m) {
         close(input_fd);
         input_fd = -1;
@@ -162,7 +166,7 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, 
     for (int i = 0; win && i < FINGERS; i++)
         if (!fingers[i].down) {
             fingers[i].id = id;
-            press(&fingers[i], win, pixel(x, win->w, win->dw), pixel(y, win->h, win->dh));
+            press(&fingers[i], win, pixel(x, win->lw, win->dw), pixel(y, win->lh, win->dh));
             return;
         }
 }
@@ -175,8 +179,8 @@ static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_
 {
     struct finger *f = finger_of(id);
     if (!f) return;
-    f->x = pixel(x, f->win->w, f->win->dw);
-    f->y = pixel(y, f->win->h, f->win->dh);
+    f->x = pixel(x, f->win->lw, f->win->dw);
+    f->y = pixel(y, f->win->lh, f->win->dh);
     inject(2, f);
 }
 static void t_frame(void *d, struct wl_touch *t) {}
@@ -191,8 +195,8 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x,
 {
     struct finger *f = &fingers[FINGERS];
     if (!pointed) return;
-    ptr_x = pixel(x, pointed->w, pointed->dw);
-    ptr_y = pixel(y, pointed->h, pointed->dh);
+    ptr_x = pixel(x, pointed->lw, pointed->dw);
+    ptr_y = pixel(y, pointed->lh, pointed->dh);
     if (!f->down) return;
     f->x = ptr_x;
     f->y = ptr_y;
@@ -263,22 +267,80 @@ static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial)
     struct win *w = d;
     xdg_surface_ack_configure(xs, serial);
     w->configured = 1;
-    wp_viewport_set_destination(w->view, w->dw, w->dh);
+    apply_view(w);
     if (w->pending >= 0) present(w, w->pending);
     else wl_surface_commit(w->surface); /* a resize without a new frame */
     w->pending = -1;
 }
 static const struct xdg_surface_listener xs_l = {.configure = xs_configure};
-/* The largest size of the picture's shape inside the window's; 0: up to us. */
+/* The largest size of shape w:h inside bw x bh. */
+static void fit_in(int w, int h, int bw, int bh, int *ow, int *oh)
+{
+    int wide = (int64_t)bw * h > (int64_t)bh * w;
+    *ow = wide ? (int)((int64_t)bh * w / h) : bw;
+    *oh = wide ? bh : (int)((int64_t)bw * h / w);
+    if (*ow < 1) *ow = 1;
+    if (*oh < 1) *oh = 1;
+}
+/* Android's screen for a window: the panel's short side, the window's shape,
+ * no longer than the panel. */
+static void android_size(int tw, int th, int pw, int ph, int *lw, int *lh)
+{
+    int small = pw < ph ? pw : ph, big = pw < ph ? ph : pw;
+    int longer = (int)((int64_t)small * (tw > th ? tw : th) / (tw < th ? tw : th));
+    if (longer > big) longer = big;
+    *lw = tw > th ? longer : small;
+    *lh = tw > th ? small : longer;
+}
+/* Where Android's lw x lh screen sits in the panel's frame, and at what size
+ * it is shown in the window. */
+static void apply_view(struct win *win)
+{
+    int cw, ch, bw = win->tw > 0 ? win->tw : (int)win->w / scale, bh = win->th > 0 ? win->th : (int)win->h / scale;
+    fit_in(win->lw, win->lh, win->w, win->h, &cw, &ch);
+    fit_in(win->lw, win->lh, bw, bh, &win->dw, &win->dh);
+    wp_viewport_set_source(win->view, wl_fixed_from_int(((int)win->w - cw) / 2),
+                           wl_fixed_from_int(((int)win->h - ch) / 2), wl_fixed_from_int(cw), wl_fixed_from_int(ch));
+    wp_viewport_set_destination(win->view, win->dw, win->dh);
+}
+/* eidolon-android-ctl sets Android's screen; without it the picture is only fitted. */
+static int ask_size(int w, int h)
+{
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "/run/eidolon/android-ctl.sock");
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct timeval t = {.tv_sec = 5};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
+    char line[32], reply[8] = "";
+    int n = snprintf(line, sizeof line, "size %d %d\n", w, h);
+    int ok = !connect(fd, (struct sockaddr *)&a, sizeof a) && send(fd, line, n, MSG_NOSIGNAL) == n &&
+             recv(fd, reply, sizeof reply - 1, 0) >= 2 && !strncmp(reply, "ok", 2);
+    close(fd);
+    return ok;
+}
+static void resize_android(void)
+{
+    for (int i = 0; i < MAX_DISPLAYS; i++) {
+        struct win *win = &wins[i];
+        if (!win->used || !win->resize) continue;
+        win->resize = 0;
+        int lw, lh;
+        android_size(win->tw, win->th, win->w, win->h, &lw, &lh);
+        if (win->id != 0 || (lw == win->lw && lh == win->lh) || !ask_size(lw, lh)) continue;
+        win->lw = lw;
+        win->lh = lh;
+        apply_view(win);
+        wl_surface_commit(win->surface);
+    }
+}
+/* The window's size; 0: up to us. */
 static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s)
 {
     struct win *win = d;
     if (w <= 0 || h <= 0) return;
-    int wide = (int64_t)w * win->h > (int64_t)h * win->w;
-    win->dw = wide ? (int)((int64_t)h * win->w / win->h) : w;
-    win->dh = wide ? h : (int)((int64_t)w * win->h / win->w);
-    if (win->dw < 1) win->dw = 1;
-    if (win->dh < 1) win->dh = 1;
+    win->tw = w;
+    win->th = h;
+    win->resize = 1;
 }
 /* Closed by the user: no window left is what lets Android sleep (eidolon-power). */
 static void top_close(void *d, struct xdg_toplevel *t) { exit(0); }
@@ -319,8 +381,8 @@ static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
     }
     win->surface = wl_compositor_create_surface(compositor);
     win->view = wp_viewporter_get_viewport(viewporter, win->surface);
-    win->dw = w / scale ? w / scale : 1;
-    win->dh = h / scale ? h / scale : 1;
+    win->lw = w;
+    win->lh = h;
     win->xs = xdg_wm_base_get_xdg_surface(wm, win->surface);
     xdg_surface_add_listener(win->xs, &xs_l, win);
     win->top = xdg_surface_get_toplevel(win->xs);
@@ -484,7 +546,11 @@ int main(int argc, char **argv)
     for (;;) {
         wl_display_flush(dpy);
         struct pollfd p[2] = {{wl_display_get_fd(dpy), POLLIN, 0}, {conn >= 0 ? conn : ls, POLLIN, 0}};
-        if (poll(p, 2, -1) < 0 && errno != EINTR) break;
+        int waiting = 0;
+        for (int i = 0; i < MAX_DISPLAYS; i++) waiting |= wins[i].used && wins[i].resize;
+        int ready = poll(p, 2, waiting ? 400 : -1);
+        if (ready < 0 && errno != EINTR) break;
+        if (ready == 0) resize_android();
         if (p[0].revents & POLLIN) {
             if (wl_display_dispatch(dpy) < 0) break;
         } else {

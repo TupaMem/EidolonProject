@@ -69,6 +69,42 @@ class TouchMessageTests(unittest.TestCase):
         self.assertEqual(out, struct.pack(">BBqiiHHHii", 2, 0, 3, 540, 800, 1080, 2400, 0xFFFF, 0, 0))
 
 
+@unittest.skipUnless(shutil.which("gcc"), "no C compiler")
+class ResizeTests(unittest.TestCase):
+    def test_android_takes_the_windows_shape(self):
+        src = WINDOW.read_text()
+        code = src[src.index("static void android_size"):src.index("/* Where Android's lw x lh")]
+        main = """int main(void) { int w, h;
+            int t[][2] = {{470, 998}, {998, 470}, {500, 500}, {100, 900}};
+            for (int i = 0; i < 4; i++) { android_size(t[i][0], t[i][1], 1080, 2400, &w, &h); printf("%dx%d ", w, h); }
+            return 0; }"""
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Path(tmp) / "t.c"
+            c.write_text("#include <stdint.h>\n#include <stdio.h>\n" + code + main)
+            subprocess.run(["gcc", "-o", str(c.with_suffix("")), str(c)], check=True)
+            out = subprocess.run([str(c.with_suffix(""))], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.split(), ["1080x2293", "2293x1080", "1080x1080", "1080x2400"])
+
+
+class CtlTests(unittest.TestCase):
+    def ask(self, line):
+        with tempfile.TemporaryDirectory() as tmp:
+            mini = Path(tmp) / "mini"
+            mini.write_text('#!/bin/sh\necho "$@" >> "$0.log"\n')
+            mini.chmod(0o755)
+            r = subprocess.run(["sh", str(ROOT / "packages/eidolon-android/eidolon-android-ctl")], input=line + "\n",
+                               capture_output=True, text=True, env={"EIDOLON_ANDROID_MINI": str(mini), "PATH": "/usr/bin:/bin"})
+            log = Path(tmp) / "mini.log"
+            return r.stdout.strip(), log.read_text().strip() if log.exists() else ""
+
+    def test_only_open_and_size(self):
+        self.assertEqual(self.ask("open com.example.app"), ("ok", "open com.example.app"))
+        self.assertEqual(self.ask("size 1080 2293"), ("ok", "size 1080 2293"))
+        for bad in ("stop", "exec /system/bin/sh", "open -x", "open a;reboot", "open a b", "size 1 1",
+                    "size 1080", "size 1080 2000 3", "size $(id) 500", "install /etc/passwd"):
+            self.assertEqual(self.ask(bad), ("error", ""), bad)
+
+
 @unittest.skipUnless(shutil.which("g++"), "no C++ compiler")
 class WindowLinkTests(unittest.TestCase):
     @classmethod
