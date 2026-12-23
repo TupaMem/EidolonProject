@@ -288,7 +288,7 @@ class PowerTests(unittest.TestCase):
 
     def suspend_test(self, stage: str) -> subprocess.CompletedProcess:
         return subprocess.run(["bash", str(SCRIPT), "suspend-test", stage], capture_output=True, text=True, timeout=20,
-                              env=self.p.env(EIDOLON_ANDROID_BASE=str(self.p.t / "android")))
+                              env=self.p.env(PATH=self.fakes(), EIDOLON_ANDROID_BASE=str(self.p.t / "android")))
 
     def test_suspend_test_goes_only_as_far_as_asked(self) -> None:
         self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
@@ -313,7 +313,17 @@ class PowerTests(unittest.TestCase):
         self.p.put("sys/power/suspend_stats/success", 3)
         self.assertEqual(self.suspend_test("real").returncode, 1)
 
+    def fakes(self) -> str:
+        # Never the real ones: they would change the Wi-Fi of the PC the tests run on.
+        for n in ("iw", "nmcli"):
+            self.p.put(f"bin/{n}", f'#!/bin/sh\necho "{n} $*" >> "{self.p.t}/calls"\n[ ! -e "{self.p.t}/{n}-fails" ]')
+            (self.p.t / "bin" / n).chmod(0o755)
+        self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
+        self.p.put("calls", "")
+        return f"{self.p.t}/bin:{os.environ['PATH']}"
+
     def suspend_trial(self, **env: str) -> str:
+        env = {"PATH": self.fakes(), "EIDOLON_POWER_ENDED": "0", **env}
         r = subprocess.run(["bash", str(SCRIPT), "suspend-trial"], capture_output=True, text=True, timeout=30,
                            env=self.p.env(EIDOLON_ANDROID_BASE=str(self.p.t / "android"), EIDOLON_POWER_UNPLUG="1",
                                           EIDOLON_POWER_STEP="0", EIDOLON_POWER_BLINK="0.01", **env))
@@ -337,6 +347,21 @@ class PowerTests(unittest.TestCase):
         self.assertIn("######## 2 devices", out)
         self.assertIn("devices failed, stopping here", out)
         self.assertNotIn("######## 3", out)
+        self.assertEqual(out.count("-- devices, try"), 3)
+        calls = self.p.get("calls").splitlines()   # Wi-Fi off for the last try only, and back on
+        self.assertEqual([c for c in calls if c.startswith("nmcli")], ["nmcli radio wifi off", "nmcli radio wifi on"])
+
+    def test_wifi_stays_connected_asleep(self) -> None:
+        self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
+        self.p.put("sys/power/mem_sleep", "s2idle [deep]")
+        self.assertIn("stays connected", self.suspend_test("devices").stdout)
+        self.assertEqual(self.p.get("calls"), "iw phy phy0 wowlan enable any")
+        self.p.put("iw-fails", "")
+        self.p.put("sys/power/pm_test", "[none] core processors platform devices freezer")
+        r = self.suspend_test("devices")   # no trigger is no reason not to test
+        self.assertIn("no wake trigger", r.stdout)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.p.get("calls").splitlines()[1:], ["iw phy phy0 wowlan enable magic-packet"])
 
     def test_wakeups_of_one_name_are_kept_apart(self) -> None:
         for i, n in enumerate((13000, 5, 7)):

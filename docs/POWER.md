@@ -121,8 +121,17 @@ after restarts, that is the only sign of the step that hung. If a driver hangs,
 the phone has to be restarted by hand and what was open on it is lost; nothing
 is written to its partitions.
 
-Freezing the programs came back on the phone (2026-12-23); the others were not
-reached yet.
+One long dark of 4 s is the end of the test, however it went. A refused step is
+tried again, the third time with Wi-Fi off, which stays off until the end.
+
+Seen on the phone on 2026-12-23: freezing the programs came back. Putting the
+devices to sleep was refused with the cable out and no device named, right after
+Wi-Fi had been disconnected. From the source: with no wake trigger set, the
+kernel leaves the network on the way to sleep (`wiphy_suspend`), and the Wi-Fi
+driver takes timed wake locks for that (`target_if_wake_lock_timeout_acquire`,
+`wlan_mgmt_txrx_desc_get`), which call the sleep off (`pm_system_wakeup`). So
+`eidolon-power` sets a trigger (`iw phy ... wowlan enable any`) before a sleep,
+and Wi-Fi stays connected. Not yet confirmed on the phone.
 
 ## Commands
 

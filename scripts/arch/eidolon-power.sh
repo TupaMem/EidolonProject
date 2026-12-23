@@ -179,6 +179,13 @@ wifi_save() {  # on|off
     timeout 10 iw dev "$WIFI" set power_save "$1" 2>/dev/null || true
 }
 
+wifi_stay() {  # Wi-Fi keeps its connection asleep. Without a wake trigger the kernel leaves the
+    # network on the way to sleep, and the driver's wake locks for that call the sleep off.
+    # The driver only looks at whether there is a trigger. Set before each sleep: a restart of the driver forgets it.
+    [ -n "$WIFI" ] && command -v iw > /dev/null && rd "$SYS/class/net/$WIFI/phy80211/name" && [ -n "$V" ] || return 1
+    timeout 10 iw phy "$V" wowlan enable any 2>/dev/null || timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null
+}
+
 awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing speaks against it
     WHY=""
     if external; then WHY="external power"; return 0; fi
@@ -197,6 +204,7 @@ awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing 
 sleep_now() {
     local count
     say "suspend"
+    wifi_stay || true
     if [ -d /run/systemd/system ]; then
         systemctl suspend || say "systemctl suspend failed"
     else
@@ -318,14 +326,16 @@ cpu_time() { local u n s i w q sq st; read -r _ u n s i w q sq st _ < "$PROC/sta
 milli() { # VALUE LIMIT: some drivers give mA and mV, most give uA and uV
     M=${1#-}; [ "$M" -lt "$2" ] || M=$((M / 1000)); }
 
+# By folder: several sources can have one name (qrtr_ws).
+wakeups() { local i p; for i in "$SYS"/class/wakeup/*; do rd "$i/name" || continue; p="${V// /_}"; rd "$i/event_count" && echo "${i##*/} $p $V"; done | sort; }
+new_wakeups() { join "$1" "$2" 2>/dev/null | awk '$5 > $3 { print "  " $5 - $3, $2 " (" $1 ")" }' | sort -rn; }  # BEFORE AFTER
+
 measure() {  # SECONDS [NAME]
     local secs="${1:-60}" name="${2:-now}" p f n=0 t_sum=0 t_max=0 p_n=0 p_sum=0 b0 a0 s0 s1 w end i
     int "$secs" && [ "$secs" -ge 1 ] || die "measure: seconds"
     [ "${ZONES+set}" ] || settings
     local -a fsum=(); w="$(mktemp -d)" || return 1
     local pol=("$SYS"/devices/system/cpu/cpufreq/policy*)
-    # By folder: several sources can have one name (qrtr_ws).
-    wakeups() { local i p; for i in "$SYS"/class/wakeup/*; do rd "$i/name" || continue; p="${V// /_}"; rd "$i/event_count" && echo "${i##*/} $p $V"; done | sort; }
     wakeups > "$w/a"
     s0=0; rd "$SYS/power/suspend_stats/success" && s0="$V"
     cpu_time; b0=$BUSY; a0=$ALL
@@ -355,7 +365,7 @@ measure() {  # SECONDS [NAME]
     if [ "$p_n" -gt 0 ]; then echo "battery draw: average $((p_sum / p_n)) mW"; else echo "battery draw: no reading"; fi
     echo "suspends: $((s1 - s0))"
     echo "most wakeup events:"
-    join "$w/a" "$w/b" 2>/dev/null | awk '$5 > $3 { print "  " $5 - $3, $2 " (" $1 ")" }' | sort -rn | head -n 5
+    new_wakeups "$w/a" "$w/b" | head -n 5
     rm -rf -- "$w"
 }
 
@@ -396,7 +406,8 @@ trial() {  # SECONDS
 }
 
 suspend_test() {  # STAGE: the kernel's pm_test stops there and comes back after 5 s
-    local stage="${1:-}" p="$SYS/power" rtc="" r ok0 ok1 t0 rc=0 f
+    local stage="${1:-}" p="$SYS/power" rtc="" r ok0 ok1 t0 rc=0 f w
+    settings
     [ -w "$p/state" ] || die "suspend-test: this kernel has no $p/state"
     if [ -s "${EIDOLON_ANDROID_BASE:-/run/eidolon/android}/mini/pid" ]; then die "suspend-test: stop the Android container first (eidolon-android-mini stop)"; fi
     rd "$p/mem_sleep"; echo "mem_sleep: $V"
@@ -418,18 +429,25 @@ suspend_test() {  # STAGE: the kernel's pm_test stops there and comes back after
             ;;
         *) die "suspend-test: freezer, devices, platform, processors, core or real" ;;
     esac
+    wifi_stay && echo "Wi-Fi: stays connected asleep" || echo "Wi-Fi: no wake trigger set"
+    put "$p/pm_debug_messages" 1   # the kernel then names what called a sleep off
+    w="$(mktemp -d)" || return 1
     say "suspend-test $stage: begin"
     sync
+    wakeups > "$w/a"
     uptime_s; t0=$NOW
     { echo mem > "$p/state"; } 2>/dev/null || rc=1
     [ "$stage" != real ] || echo 0 > "$rtc/wakealarm" 2>/dev/null
     uptime_s; ok1=0
+    wakeups > "$w/b"; put "$p/pm_debug_messages" 0
     if rd "$p/suspend_stats/success"; then
         ok1="$V"
         # A wakeup at the last moment can end a sleep that never was.
         [ "$stage" != real ] || [ "$ok1" -gt "$ok0" ] || rc=1
     fi
     say "suspend-test $stage: back after $((NOW - t0)) s, $([ "$rc" = 0 ] && echo ok || echo refused), successes $ok0 -> $ok1"
+    [ "$rc" = 0 ] || { echo "wakeup events meanwhile:"; new_wakeups "$w/a" "$w/b" | head -n 12; echo "failures since the start of the phone (last_failed_dev can be an old one):"; }
+    rm -rf -- "$w"
     for f in failed_freeze failed_prepare failed_suspend failed_suspend_late failed_suspend_noirq failed_resume failed_resume_early failed_resume_noirq last_failed_dev last_failed_errno last_failed_step last_hw_sleep; do
         rd "$p/suspend_stats/$f" && [ -n "$V" ] && [ "$V" != 0 ] && echo "$f: $V"
     done
@@ -444,6 +462,13 @@ blink() {  # N: the only sign of the step that outlives a hang, as the cable is 
     for ((i = 0; i < $1; i++)); do
         put "$b/brightness" 0; sleep "${EIDOLON_POWER_BLINK:-0.5}"
         put "$b/brightness" "$v"; sleep "${EIDOLON_POWER_BLINK:-0.5}"
+    done
+}
+ended() {  # dark for 4 s, then as before: the trial is over, however it went
+    local b v
+    for b in "$SYS"/class/backlight/*; do
+        rd "$b/brightness" && [ "$V" != 0 ] || continue
+        v="$V"; put "$b/brightness" 0; sleep "${EIDOLON_POWER_ENDED:-4}"; put "$b/brightness" "$v"; return 0
     done
 }
 alive() {  # what a sleep could have broken
@@ -461,9 +486,10 @@ usb_idle() {  # the USB controllers sleep; awake as a PC's device they refuse ev
     done
 }
 suspend_trial() {
-    local i n=0 stage tries="${EIDOLON_POWER_UNPLUG:-300}"
+    local i n=0 stage try ok tries="${EIDOLON_POWER_UNPLUG:-300}"
+    radio=0   # not local: the trap runs after this function
     settings
-    trap 'echo "trial: done"' EXIT; trap 'exit 1' TERM INT HUP
+    trap '[ "$radio" = 0 ] || timeout 20 nmcli radio wifi on; ended; echo "trial: done"' EXIT; trap 'exit 1' TERM INT HUP
     echo "trial: waiting up to 5 minutes for the cable to be pulled"
     for ((i = 0; i < tries; i++)); do external || break; sleep 1; done
     ! external || { echo "trial: still on external power, nothing tried"; return 1; }
@@ -475,12 +501,23 @@ suspend_trial() {
         echo "######## $n $stage"
         blink "$n"
         sleep "${EIDOLON_POWER_STEP:-3}"
-        bash "$SELF" suspend-test "$stage" || { echo "trial: $stage failed, stopping here"; n=0; }
+        # A chance wakeup can call one try off. The third is without Wi-Fi, to see if that is what refuses.
+        ok=0
+        for try in 1 2 3; do
+            if [ "$try" = 3 ] && [ "$radio" = 0 ]; then
+                command -v nmcli > /dev/null && timeout 20 nmcli radio wifi off || break
+                radio=1; echo "trial: Wi-Fi is off from here on"; sleep "${EIDOLON_POWER_STEP:-3}"
+            fi
+            echo "-- $stage, try $try"
+            bash "$SELF" suspend-test "$stage" && ok=1 && break
+            sleep "${EIDOLON_POWER_STEP:-3}"
+        done
+        [ "$ok" = 1 ] || { echo "trial: $stage failed, stopping here"; n=0; }
         sleep "${EIDOLON_POWER_STEP:-3}"
         echo "after: $(alive)"
         echo "-- kernel log"
         # Without the lines of the Wi-Fi firmware's log and the charger, which repeat for ever.
-        dmesg 2>/dev/null | awk -v m="suspend-test $stage: begin" 'index($0, m) { on = 1; out = "" } on && !/nl_srv_bcast|OPLUS_CHG|wcd_usbss_is_in_reset/ { out = out $0 "\n" } END { printf "%s", out }' | tail -n 400
+        dmesg 2>/dev/null | awk -v m="suspend-test $stage: begin" 'index($0, m) { on = 1 } on && !/nl_srv_bcast|OPLUS_CHG|wcd_usbss_is_in_reset/ { out = out $0 "\n" } END { printf "%s", out }' | tail -n 600
         [ "$n" != 0 ] || return 1
     done
     echo "trial: the phone slept and came back"

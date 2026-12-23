@@ -31,13 +31,14 @@ tar -C "$tmp" -cf - . | "${SSH[@]}" "set -e; rm -rf $D; mkdir -p $D; tar -C $D -
     EIDOLON_POWER_PROFILE=$D setsid nohup bash $D/eidolon-power.sh suspend-trial > $D/log 2>&1 < /dev/null &"
 echo "[*] Pull the cable now and count the blinks of the screen: 1 to 6, a few seconds between them." >&2
 echo "[*] After six blinks it sleeps for 30 s and wakes by itself; if not, press its power key." >&2
-echo "[*] About 2 minutes in all. Then plug the cable in and press Enter." >&2
+echo "[*] The screen going dark for 4 s and back means: finished, however it went. That takes 1 to 5 minutes." >&2
+echo "[*] Then plug the cable in and press Enter." >&2
 read -r _ || true
 for _ in $(seq "${EIDOLON_POWER_TRIES:-24}"); do
     "${SSH[@]}" "cat $D/log" < /dev/null > "$LOG" 2>/dev/null && grep -q '^trial: done' "$LOG" && break
     sleep 5
 done
-grep -E '^(########|trial:|before:|after:|eidolon-power:|suspend-test:|failed_|last_)' "$LOG" >&2 || true
+grep -E '^(########|trial:|before:|after:|eidolon-power:|suspend-test:|failed_|last_|Wi-Fi:|-- .*, try)' "$LOG" >&2 || true
 grep -q '^trial: done' "$LOG" ||
     { echo "[!] no finished log came back: the phone hung or restarted. After how many blinks? What there is: $LOG" >&2; exit 1; }
 echo "[+] send $LOG" >&2
