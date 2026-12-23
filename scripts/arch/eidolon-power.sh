@@ -12,6 +12,8 @@
 #                                (asleep for 30 s)
 #   eidolon-power suspend-trial  all of them in turn with the cable pulled, up to the
 #                                first that fails; scripts/host/eidolon-suspend-try.sh
+#   eidolon-power sleep-trial [MIN]  asleep for MIN minutes with the cable pulled: what the
+#                                battery lost, how deep the chip slept, what woke it
 #
 # It only ever asks for less than the kernel allows. The CPU limit is
 # scaling_max_freq and the GPU's is max_pwrlevel: for both the kernel takes the
@@ -486,15 +488,11 @@ usb_idle() {  # the USB controllers sleep; awake as a PC's device they refuse ev
     done
 }
 suspend_trial() {
-    local i n=0 stage try ok tries="${EIDOLON_POWER_UNPLUG:-300}"
+    local n=0 stage try ok
     radio=0   # not local: the trap runs after this function
     settings
     trap '[ "$radio" = 0 ] || timeout 20 nmcli radio wifi on; ended; echo "trial: done"' EXIT; trap 'exit 1' TERM INT HUP
-    echo "trial: waiting up to 5 minutes for the cable to be pulled"
-    for ((i = 0; i < tries; i++)); do external || break; sleep 1; done
-    ! external || { echo "trial: still on external power, nothing tried"; return 1; }
-    for ((i = 0; i < 60 && i < tries; i++)); do usb_idle && break; sleep 1; done
-    usb_idle || { echo "trial: USB stays awake without the cable, nothing tried"; grep -H . "$SYS"/bus/platform/devices/*.dwc3/power/runtime_status; return 1; }
+    unplugged || return 1
     echo "before: $(alive)"
     for stage in freezer devices platform processors core real; do
         n=$((n + 1))
@@ -523,6 +521,71 @@ suspend_trial() {
     echo "trial: the phone slept and came back"
 }
 
+unplugged() {  # wait for the cable to be pulled and USB to sleep
+    local i tries="${EIDOLON_POWER_UNPLUG:-300}"
+    echo "trial: waiting up to 5 minutes for the cable to be pulled"
+    for ((i = 0; i < tries; i++)); do external || break; sleep 1; done
+    ! external || { echo "trial: still on external power, nothing tried"; return 1; }
+    for ((i = 0; i < 60 && i < tries; i++)); do usb_idle && break; sleep 1; done
+    usb_idle || { echo "trial: USB stays awake without the cable, nothing tried"; grep -H . "$SYS"/bus/platform/devices/*.dwc3/power/runtime_status; return 1; }
+}
+deep() {  # the chip's own count of its sleep states (cxsd, aosd: the whole chip; ddr: the memory)
+    local f d="$SYS/kernel/debug"
+    [ -d "$d/qcom_stats" ] || mount -t debugfs debugfs "$d" 2>/dev/null
+    for f in "$d"/qcom_stats/{cxsd,aosd,ddr,adsp,cdsp,modem,soccp,apss}; do [ -r "$f" ] && { echo "[${f##*/}]"; cat "$f"; }; done
+}
+sleep_trial() {  # MINUTES
+    local mins="${1:-15}" r b end start t0 left n=0 ok=0 asleep=0 s0 q0="" q1="" uv=0 w i
+    levels=(); p="$SYS/power"; rtc=""   # not local: back() runs after this function
+    int "$mins" && [ "$mins" -ge 1 ] || die "sleep-trial: minutes"
+    settings
+    back() {
+        local i IFS=$' \t\n'
+        put "$p/pm_debug_messages" 0; echo 0 > "$rtc/wakealarm" 2>/dev/null
+        for i in "${levels[@]}"; do put "${i%%=*}" "${i#*=}"; done
+        ended; echo "trial: done"
+    }
+    if [ -s "${EIDOLON_ANDROID_BASE:-/run/eidolon/android}/mini/pid" ]; then die "sleep-trial: stop the Android container first (eidolon-android-mini stop)"; fi
+    for r in "$SYS"/class/rtc/rtc*; do [ -w "$r/wakealarm" ] && rtc="$r" && break; done
+    [ -n "$rtc" ] || die "sleep-trial: no clock that can wake the phone"
+    trap back EXIT; trap 'exit 1' TERM INT HUP
+    unplugged || return 1
+    for b in "$SYS"/class/backlight/*; do rd "$b/brightness" && [ "$V" != 0 ] && { levels+=("$b/brightness=$V"); put "$b/brightness" 0; }; done
+    sleep "${EIDOLON_POWER_SETTLE:-20}"
+    wifi_stay && echo "Wi-Fi: stays connected asleep" || echo "Wi-Fi: no wake trigger set"
+    put "$p/pm_debug_messages" 1
+    w="$(mktemp -d)" || return 1
+    echo "before: $(alive)"; echo "-- sleep states before"; deep
+    wakeups > "$w/a"
+    battery && { rd "$B/charge_counter" && int "$V" && q0="$V"; rd "$B/voltage_now" && int "$V" && milli "$V" 20000 && uv=$M; }
+    uptime_s; start=$NOW; end=$((NOW + mins * 60))
+    for ((i = 0; i < ${EIDOLON_POWER_TRIES:-300}; i++)); do
+        uptime_s; left=$((end - NOW))
+        [ "$left" -ge 10 ] || break
+        if external; then echo "trial: the cable is back, stopping early"; break; fi
+        n=$((n + 1)); t0=$NOW; s0=0; rd "$p/suspend_stats/success" && s0="$V"
+        echo 0 > "$rtc/wakealarm"; echo "+$left" > "$rtc/wakealarm" || { echo "trial: cannot set the alarm"; break; }
+        { echo mem > "$p/state"; } 2>/dev/null
+        uptime_s
+        if rd "$p/suspend_stats/success" && [ "$V" -gt "$s0" ]; then ok=$((ok + 1)); asleep=$((asleep + NOW - t0)); echo "sleep $n: $((NOW - t0)) s"
+        else echo "sleep $n: called off"; fi
+        dmesg 2>/dev/null | grep -E 'PM: suspend entry|Resume cause|Abort: |pm_system_irq_wakeup|failed to suspend|[Ww][Oo][Ww].*[Rr]eason|wake.*reason' | awk '/PM: suspend entry/ { out = ""; next } { out = out "  " $0 "\n" } END { printf "%s", out }' | cut -c1-220 | head -n 8
+        sleep "${EIDOLON_POWER_STEP:-2}"
+    done
+    uptime_s
+    echo "== asleep $asleep of $((NOW - start)) s, $ok sleeps of $n tries"
+    battery && { rd "$B/charge_counter" && int "$V" && q1="$V"; }
+    if [ -n "$q0" ] && [ -n "$q1" ]; then
+        echo "battery charge: $q0 -> $q1, $uv mV"
+        # uAh, or mAh from some drivers. uAh * mV * 3600 / s / 1e6 = mW
+        [ "$q0" -ge 100000 ] || { q0=$((q0 * 1000)); q1=$((q1 * 1000)); }
+        [ "$NOW" -le "$start" ] || echo "battery draw: average $(((q0 - q1) * uv / 1000 * 3600 / (NOW - start) / 1000)) mW"
+    else echo "battery draw: no charge counter"; fi
+    wakeups > "$w/b"; echo "wakeup events:"; new_wakeups "$w/a" "$w/b" | head -n 15; rm -rf -- "$w"
+    echo "-- sleep states after"; deep
+    echo "after: $(alive)"
+}
+
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 case "${1:-}" in
     daemon) daemon ;;
@@ -531,5 +594,6 @@ case "${1:-}" in
     trial) shift; trial "$@" ;;
     suspend-test) suspend_test "${2:-}" ;;
     suspend-trial) suspend_trial ;;
-    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial" >&2; exit 2 ;;
+    sleep-trial) sleep_trial "${2:-15}" ;;
+    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]" >&2; exit 2 ;;
 esac

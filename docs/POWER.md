@@ -95,8 +95,8 @@ starts it again (the stock kernel's busybox boot does not). Stopped normally it 
 
 ## Suspend
 
-Off (`suspend = "off"`) until one was tried on the phone: whether the DSPs,
-Wi-Fi and the panel come back is unknown. When on, a phone that was dark for
+Off (`suspend = "off"`) until a long one was measured on the phone and the
+panel, the power key and calls are known to come back. When on, a phone that was dark for
 `suspend_after` seconds sleeps unless there is external power, an SSH session,
 a running pacman or a systemd sleep inhibitor (`systemd-inhibit --what=sleep
 CMD` is our wakelock). Known gaps before it can be on: alarms do not wake the
@@ -131,7 +131,23 @@ kernel leaves the network on the way to sleep (`wiphy_suspend`), and the Wi-Fi
 driver takes timed wake locks for that (`target_if_wake_lock_timeout_acquire`,
 `wlan_mgmt_txrx_desc_get`), which call the sleep off (`pm_system_wakeup`). So
 `eidolon-power` sets a trigger (`iw phy ... wowlan enable any`) before a sleep,
-and Wi-Fi stays connected. Not yet confirmed on the phone.
+and Wi-Fi stays connected.
+
+With that the phone went through every step on 2026-12-23 and slept for 30 s:
+the clock's alarm woke it, all DSPs were still running and Wi-Fi was up. Three
+steps needed a second try. In each the Wi-Fi chip's wake interrupt came while
+the devices were being put to sleep (`hif_wake_interrupt_handler`), so a packet
+at that moment calls a sleep off. The daemon tries again by itself.
+
+What a sleep costs, and what ends it, is the next measurement:
+
+```sh
+bash scripts/host/eidolon-suspend-try.sh long        # 15 minutes, cable out
+```
+
+It sleeps again after each wakeup until the time is over, and logs the reasons,
+the battery's charge counter and the chip's own sleep states (`qcom_stats`:
+`cxsd` and `aosd` have to grow, or the chip only stopped its CPUs).
 
 ## Commands
 

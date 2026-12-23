@@ -363,6 +363,23 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.p.get("calls").splitlines()[1:], ["iw phy phy0 wowlan enable magic-packet"])
 
+    def test_sleep_trial_measures_the_battery(self) -> None:
+        self.p.put("sys/class/rtc/rtc0/wakealarm", "")
+        self.p.put("sys/power/suspend_stats/success", 3)
+        self.p.put("sys/class/power_supply/battery/charge_counter", 3000000)
+        self.p.put("sys/kernel/debug/qcom_stats/cxsd", "Count: 5")
+        r = subprocess.run(["bash", str(SCRIPT), "sleep-trial", "1"], capture_output=True, text=True, timeout=30,
+                           env=self.p.env(PATH=self.fakes(), EIDOLON_ANDROID_BASE=str(self.p.t / "android"), EIDOLON_POWER_UNPLUG="1",
+                                          EIDOLON_POWER_STEP="0", EIDOLON_POWER_SETTLE="0", EIDOLON_POWER_ENDED="0", EIDOLON_POWER_TRIES="2"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sleep 2: called off", r.stdout)     # the count of the kernel did not grow
+        self.assertIn("battery charge: 3000000 -> 3000000, 4000 mV", r.stdout)
+        self.assertEqual(r.stdout.count("Count: 5"), 2)
+        self.assertIn("trial: done", r.stdout)
+        self.assertEqual(self.p.get("sys/power/state"), "mem")
+        self.assertEqual(self.p.get("sys/class/rtc/rtc0/wakealarm"), "0")
+        self.assertEqual(self.p.get("sys/class/backlight/panel0/brightness"), "1000")
+
     def test_wakeups_of_one_name_are_kept_apart(self) -> None:
         for i, n in enumerate((13000, 5, 7)):
             self.p.put(f"sys/class/wakeup/wakeup{i}/name", "qrtr_ws")
