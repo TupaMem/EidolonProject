@@ -11,7 +11,7 @@ depends=(wayland)
 makedepends=(wayland-protocols)
 source=(eidolon-android-window.c)
 # tools/pkg-sums.py writes this after a change.
-sha256sums=('0abb61b97d2cdf0ebe8941ab96f2e841096804c046ad46a85f1885214a87923e')
+sha256sums=('12164870c761c4a7ff56402f85bbab74569c33986aa9cb63db90d9bf0f4858f8')
 
 build() {
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
@@ -23,8 +23,11 @@ build() {
     time=/usr/share/wayland-protocols/stable/presentation-time/presentation-time.xml
     wayland-scanner client-header "$time" presentation-time-client-protocol.h
     wayland-scanner private-code "$time" presentation-time-protocol.c
+    dma=/usr/share/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml
+    wayland-scanner client-header "$dma" linux-dmabuf-v1-client-protocol.h
+    wayland-scanner private-code "$dma" linux-dmabuf-v1-protocol.c
     ${CC:-cc} $CFLAGS -Wall -Wextra -Wno-unused-parameter -I. -o eidolon-android-window \
-        eidolon-android-window.c xdg-shell-protocol.c viewporter-protocol.c presentation-time-protocol.c $LDFLAGS -lwayland-client
+        eidolon-android-window.c xdg-shell-protocol.c viewporter-protocol.c presentation-time-protocol.c linux-dmabuf-v1-protocol.c $LDFLAGS -lwayland-client
 }
 
 package() {

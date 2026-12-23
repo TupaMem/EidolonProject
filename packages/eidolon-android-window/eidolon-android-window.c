@@ -35,6 +35,7 @@
 #include <wayland-client.h>
 #include "viewporter-client-protocol.h"
 #include "presentation-time-client-protocol.h"
+#include "linux-dmabuf-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #define MAX_DISPLAYS 8
@@ -75,6 +76,16 @@ static struct wl_display *dpy;
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct wp_presentation *presentation;
+static struct zwp_linux_dmabuf_v1 *dmabuf;
+/* Android's own buffers as wl_buffers, so that a frame is shown without a copy.
+ * The dma-buf's inode names it: every message brings a new fd. */
+#define NZ 8
+static struct zbuf { struct wl_buffer *buf; ino_t ino; int busy; uint64_t used; } zbufs[NZ], *zshown;
+/* The composer's answer, held until the compositor lets go of the buffer shown
+ * before: Android may draw into that one next. */
+static struct zbuf *ack_wait;
+static int ack_conn = -1;
+static uint32_t ack_seq;
 /* The panel's timing, for eidolon-composer's vsync (WireAck in window_link.h). */
 static uint32_t refresh_ns;
 static uint64_t present_ns;
@@ -247,6 +258,8 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
 {
     if (!strcmp(iface, wl_compositor_interface.name))
         compositor = wl_registry_bind(r, name, &wl_compositor_interface, 4);
+    else if (!strcmp(iface, zwp_linux_dmabuf_v1_interface.name) && v >= 3)
+        dmabuf = wl_registry_bind(r, name, &zwp_linux_dmabuf_v1_interface, 3);
     else if (!strcmp(iface, wp_presentation_interface.name))
         presentation = wl_registry_bind(r, name, &wp_presentation_interface, 1);
     else if (!strcmp(iface, wl_shm_interface.name))
@@ -274,15 +287,97 @@ static void fb_discarded(void *d, struct wp_presentation_feedback *f) { wp_prese
 static const struct wp_presentation_feedback_listener fb_l = {
     .sync_output = fb_output, .presented = fb_presented, .discarded = fb_discarded};
 
-static void present(struct win *w, int b)
+static void send_ack(int conn, uint32_t seq)
 {
-    w->busy[b] = 1;
-    w->last = b;
-    wl_surface_attach(w->surface, w->buf[b], 0, 0);
+    /* Hyprland's clock for these times is CLOCK_MONOTONIC, the composer's own. */
+    struct { uint32_t seq, refresh_ns; uint64_t present_ns; } ack = {seq, refresh_ns, present_ns};
+    send(conn, &ack, sizeof ack, MSG_NOSIGNAL);
+}
+static void flush_ack(void)
+{
+    if (ack_wait) send_ack(ack_conn, ack_seq);
+    ack_wait = NULL;
+}
+
+static void commit(struct win *w, struct wl_buffer *buf)
+{
+    wl_surface_attach(w->surface, buf, 0, 0);
     wl_surface_damage_buffer(w->surface, 0, 0, w->w, w->h);
     if (presentation)
         wp_presentation_feedback_add_listener(wp_presentation_feedback(presentation, w->surface), &fb_l, NULL);
     wl_surface_commit(w->surface);
+}
+
+static void present(struct win *w, int b)
+{
+    w->busy[b] = 1;
+    w->last = b;
+    zshown = NULL;
+    commit(w, w->buf[b]);
+}
+
+static void zbuf_release(void *d, struct wl_buffer *b)
+{
+    struct zbuf *z = d;
+    z->busy = 0;
+    if (z == ack_wait) flush_ack();
+}
+static const struct wl_buffer_listener zbuf_l = {.release = zbuf_release};
+static void z_created(void *d, struct zwp_linux_buffer_params_v1 *p, struct wl_buffer *b) { *(struct wl_buffer **)d = b; }
+static void z_failed(void *d, struct zwp_linux_buffer_params_v1 *p) {}
+static const struct zwp_linux_buffer_params_v1_listener params_l = {.created = z_created, .failed = z_failed};
+
+static void zdrop(struct zbuf *z)
+{
+    if (ack_wait == z) flush_ack();
+    if (zshown == z) zshown = NULL;
+    if (z->buf) wl_buffer_destroy(z->buf);
+    memset(z, 0, sizeof *z);
+}
+
+/* The wl_buffer of this Android buffer, NULL if the compositor will not take it. */
+static struct zbuf *zimport(int fd, uint32_t w, uint32_t h, uint32_t stride)
+{
+    static uint64_t tick;
+    struct stat st;
+    if (!dmabuf || fstat(fd, &st) < 0) return NULL;
+    struct zbuf *z = &zbufs[0];
+    for (int i = 0; i < NZ; i++) {
+        if (zbufs[i].buf && zbufs[i].ino == st.st_ino) { zbufs[i].used = ++tick; return &zbufs[i]; }
+        if (zbufs[i].used < z->used) z = &zbufs[i];
+    }
+    zdrop(z);
+    /* create, not create_immed: a refusal there ends the connection. */
+    struct zwp_linux_buffer_params_v1 *p = zwp_linux_dmabuf_v1_create_params(dmabuf);
+    struct wl_buffer *buf = NULL;
+    zwp_linux_buffer_params_v1_add_listener(p, &params_l, &buf);
+    zwp_linux_buffer_params_v1_add(p, fd, 0, 0, stride * 4, 0, 0); /* linear */
+    zwp_linux_buffer_params_v1_create(p, w, h, 0x34324258 /* XB24: Android's RGBA, alpha unused */, 0);
+    wl_display_roundtrip(dpy);
+    zwp_linux_buffer_params_v1_destroy(p);
+    if (!buf) {
+        fprintf(stderr, "eidolon-android-window: the compositor refused Android's buffer: frames are copied\n");
+        dmabuf = NULL;
+        return NULL;
+    }
+    wl_buffer_add_listener(buf, &zbuf_l, z);
+    *z = (struct zbuf){.buf = buf, .ino = st.st_ino, .used = ++tick};
+    return z;
+}
+
+/* Shows Android's buffer as it is. 1: the answer to the composer waits. */
+static int zshow(struct win *win, struct zbuf *z, int conn, uint32_t seq)
+{
+    struct zbuf *before = zshown;
+    win->last = -1;
+    zshown = z;
+    z->busy = 1;
+    commit(win, z->buf);
+    if (!before || before == z || !before->busy) return 0;
+    ack_wait = before;
+    ack_conn = conn;
+    ack_seq = seq;
+    return 1;
 }
 
 static void apply_view(struct win *win);
@@ -505,6 +600,7 @@ static void frame(int conn)
             for (size_t i = 0; i < (c->cmsg_len - CMSG_LEN(0)) / sizeof(int) && nfd < 8; i++)
                 fds[nfd++] = ((int *)CMSG_DATA(c))[i];
     struct wire_frame f = {0};
+    int held = 0;
     if (n >= (ssize_t)sizeof f) memcpy(&f, data, sizeof f);
     if (n > 0 && (f.magic != WIRE_MAGIC || f.version != WIRE_VERSION)) {
         fprintf(stderr, "eidolon-android-window: eidolon-composer speaks another version of the protocol; "
@@ -536,12 +632,19 @@ static void frame(int conn)
             if (stride < f.width) stride = f.width;
         }
         struct win *win = window_for(f.display, f.width, f.height);
-        if (win && nfd > 0) show(win, fds[0], stride);
+        struct zbuf *z = NULL;
+        /* The text picture of the debug log reads the pixels: copy then. */
+        if (win && nfd > 0 && win->configured && !thumb_every && f.width == win->w && f.height == win->h)
+            z = zimport(fds[0], f.width, f.height, stride);
+        if (z) {
+            win->frames++;
+            held = zshow(win, z, conn, f.seq);
+        } else if (win && nfd > 0) {
+            show(win, fds[0], stride);
+        }
     }
     for (int i = 0; i < nfd; i++) close(fds[i]);
-    /* Hyprland's clock for these times is CLOCK_MONOTONIC, the composer's own. */
-    struct { uint32_t seq, refresh_ns; uint64_t present_ns; } ack = {f.seq, refresh_ns, present_ns};
-    if (n > 0) send(conn, &ack, sizeof ack, MSG_NOSIGNAL);
+    if (n > 0 && !held) send_ack(conn, f.seq);
 }
 
 int main(int argc, char **argv)
@@ -577,15 +680,21 @@ int main(int argc, char **argv)
         struct pollfd p[2] = {{wl_display_get_fd(dpy), POLLIN, 0}, {conn >= 0 ? conn : ls, POLLIN, 0}};
         int waiting = 0;
         for (int i = 0; i < MAX_DISPLAYS; i++) waiting |= wins[i].used && wins[i].resize;
-        int ready = poll(p, 2, waiting ? 400 : -1);
+        /* A compositor that keeps the buffer (screen off) may not stall Android. */
+        int ready = poll(p, 2, ack_wait ? 50 : waiting ? 400 : -1);
         if (ready < 0 && errno != EINTR) break;
-        if (ready == 0) resize_android();
+        if (ready == 0) {
+            if (ack_wait) flush_ack();
+            else resize_android();
+        }
         if (p[0].revents & POLLIN) {
             if (wl_display_dispatch(dpy) < 0) break;
         } else {
             wl_display_dispatch_pending(dpy);
         }
         if (p[1].revents & (POLLHUP | POLLERR)) {
+            ack_wait = NULL;
+            for (int i = 0; i < NZ; i++) zdrop(&zbufs[i]);
             close(conn);
             conn = -1;
             fprintf(stderr, "eidolon-android-window: eidolon-composer went away\n");

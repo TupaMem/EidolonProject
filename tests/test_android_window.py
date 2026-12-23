@@ -75,9 +75,10 @@ class BuildTests(unittest.TestCase):
     def test_window_compiles(self):
         with tempfile.TemporaryDirectory() as tmp:
             protocols = []
-            for name in ("xdg-shell", "viewporter", "presentation-time"):
-                xml = f"/usr/share/wayland-protocols/stable/{name}/{name}.xml"
-                subprocess.run(["wayland-scanner", "client-header", xml, f"{tmp}/{name}-client-protocol.h"], check=True)
+            for name in ("xdg-shell", "viewporter", "presentation-time", "linux-dmabuf"):
+                v = "-v1" if name == "linux-dmabuf" else ""
+                xml = f"/usr/share/wayland-protocols/stable/{name}/{name}{v}.xml"
+                subprocess.run(["wayland-scanner", "client-header", xml, f"{tmp}/{name}{v}-client-protocol.h"], check=True)
                 subprocess.run(["wayland-scanner", "private-code", xml, f"{tmp}/{name}.c"], check=True)
                 protocols.append(f"{tmp}/{name}.c")
             r = subprocess.run(["gcc", "-Wall", "-Werror=implicit-function-declaration", f"-I{tmp}", "-o", f"{tmp}/w",
