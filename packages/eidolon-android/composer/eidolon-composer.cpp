@@ -26,6 +26,7 @@
 #include <dlfcn.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/system_properties.h>
 #include <time.h>
@@ -213,7 +214,29 @@ class Client : public c3::BnComposerClient {
     }
     ScopedAStatus getHdrCapabilities(int64_t d, c3::HdrCapabilities* out) override { return withDisplay(d, [&](Display&) { *out = {}; }); }
     ScopedAStatus getPerFrameMetadataKeys(int64_t, std::vector<c3::PerFrameMetadataKey>*) override { return unsupported(); }
-    ScopedAStatus getDisplayIdentificationData(int64_t, c3::DisplayIdentification*) override { return unsupported(); }
+    // SurfaceFlinger takes more than one external display only when each can be
+    // told apart: an EDID of our own, the display's number in it.
+    ScopedAStatus getDisplayIdentificationData(int64_t d, c3::DisplayIdentification* out) override {
+        return withDisplay(d, [&](Display&) {
+            std::vector<uint8_t> e(128, 0);
+            static const uint8_t head[] = {0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0x15, 0x24};  // "EID"
+            std::copy(head, head + sizeof head, e.begin());
+            e[10] = e[12] = uint8_t(d + 1);
+            e[16] = 1;
+            e[17] = 36;  // 2026
+            e[18] = 1;
+            e[19] = 4;
+            std::string name = "eidolon " + std::to_string(d) + "\n";
+            name.resize(13, ' ');
+            e[57] = 0xfc;
+            std::copy(name.begin(), name.end(), e.begin() + 59);
+            uint8_t sum = 0;
+            for (auto b : e) sum += b;
+            e[127] = uint8_t(-sum);
+            out->port = int8_t(d);
+            out->data = std::move(e);
+        });
+    }
     ScopedAStatus getDisplayedContentSample(int64_t, int64_t, int64_t, c3::DisplayContentSample*) override { return unsupported(); }
     ScopedAStatus getDisplayedContentSamplingAttributes(int64_t, c3::DisplayContentSamplingAttributes*) override { return unsupported(); }
     ScopedAStatus setDisplayedContentSamplingEnabled(int64_t, bool, c3::FormatColorComponent, int64_t) override { return unsupported(); }
@@ -295,6 +318,7 @@ class Client : public c3::BnComposerClient {
             ndk::ScopedFileDescriptor fence = std::move(dp->target_fence);
             uint32_t w = dp->width, hgt = dp->height, stride = dp->stride, id = uint32_t(c.display);
             l.unlock();
+            if (!id) return;  // the first display has no window: every app has its own
             if (fence.get() >= 0) {  // the GPU's work on the frame
                 pollfd p{fence.get(), POLLIN, 0};
                 poll(&p, 1, 1000);
@@ -323,9 +347,36 @@ class Client : public c3::BnComposerClient {
             }
             if (cb)
                 for (auto id : on) cb->onVsync(id, next, kVsync);
+            if (cb && ++tick_ % 12 == 0) plug(cb);
         }
     }
 
+    // The property eidolon.displays is a bit mask of the displays beyond the
+    // first that are plugged in, one for each app window (bit 1: display 1).
+    void plug(const std::shared_ptr<c3::IComposerCallback>& cb) {
+        char v[PROP_VALUE_MAX] = {};
+        __system_property_get("eidolon.displays", v);
+        unsigned want = unsigned(atoi(v));
+        for (int64_t d = 1; d < kDisplays; d++) {
+            bool on = want >> d & 1;
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                if (on == (find(d) != nullptr)) continue;
+                if (on) {
+                    const Display& p = displays_[0];
+                    displays_[d] = Display{p.width, p.height, p.dpi, p.stride, {}, {}, -1, {}, false};
+                } else {
+                    displays_.erase(d);
+                }
+            }
+            LOG("display %lld %s", (long long)d, on ? "plugged" : "unplugged");
+            cb->onHotplugEvent(d, on ? gc::DisplayHotplugEvent::CONNECTED : gc::DisplayHotplugEvent::DISCONNECTED);
+            if (!on) window_.forget(uint32_t(d));
+        }
+    }
+
+    static constexpr int kDisplays = 8;  // eidolon-android-window has as many windows
+    unsigned tick_ = 0;
     std::mutex mu_;
     std::map<int64_t, Display> displays_;
     std::shared_ptr<c3::IComposerCallback> cb_;

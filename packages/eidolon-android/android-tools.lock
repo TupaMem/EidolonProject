@@ -4,7 +4,7 @@
 # these sums. The same inputs give the same bytes: after a change to the
 # sources or the inputs, raise VERSION, run android-tools.yml and copy the
 # sums it prints.
-VERSION=4
+VERSION=5
 # scrcpy-server (touch in the window) comes from scrcpy's own release as it is.
 SCRCPY=5.2
 SCRCPY_SHA256=24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56
@@ -23,5 +23,5 @@ LINEAGE_NATIVE_COMMIT=2366c0f273df2d37a667e96c1c267d3459bf4568
 sha256 5669562c82aad2a9838e3a2af74dda1cd416d71498a6a36fbadd2107c9608f77 eidolon-aaudio-sink
 sha256 18630062f7b513f2feae27f369e07bfdfe35b4642c0eb81d8efad9ba14b38838 eidolon-audio-init
 sha256 52c2fa8702cd69d2a91875f04077979e641e4339e47627023f9d271635629653 eidolon-binder-stub
-sha256 331fd5fbcd1dee3efe537d86a21c8276afcd5348f24b00d5dc4818c1664efe7f eidolon-composer
+sha256 870629c7582e339ee17a761d519064e94787fcef7c87c92901ca4ffabd4ce4a4 eidolon-composer
 sha256 1e44e1877575192af8e39b61676cfdcc8ba4dd2c878b17c7399e4fad58ef8ed6 eidolon-keymint

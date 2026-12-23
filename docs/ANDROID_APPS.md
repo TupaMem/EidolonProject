@@ -11,10 +11,17 @@ missing before an app opens. Everything is in `packages/eidolon-android`
 | --- | --- |
 | Sound through Android's audio HAL | works on the phone |
 | Android's framework, an app in a Hyprland window | works on the phone |
-| `install`, `open`, menu entries, resize with the window | works on the phone |
+| `install`, `open`, menu entries, resize with the window, a window for each app | works on the phone |
 | Automatic sleep | off: a long sleep kills `system_server` ([POWER.md](POWER.md)) |
 | Touch and left click in the window | scrcpy-server takes events on the phone; not yet tried with a finger |
-| Keys, scroll, one window per app | not done |
+| Keys, scroll | not done |
+
+A window is an Android display: `eidolon-composer` plugs one for every app
+opened (7 at most) and unplugs it when the window is closed, which ends the
+app. The first display has no window. For this the profile does without
+`ro.config.low_ram` (with it Android has no second display, at some cost in
+memory) and the container gets the feature
+`activities_on_secondary_displays`.
 
 Touch goes through [scrcpy](https://github.com/Genymobile/scrcpy)'s server,
 control only: `eidolon-android-fetch` downloads the release pinned in

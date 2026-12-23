@@ -13,6 +13,7 @@
 #   eidolon-android-mini stop    stop that init (and so every service under it)
 #   eidolon-android-mini freeze|thaw  all of Android asleep (cgroup freezer) and awake again
 #   eidolon-android-mini install FILE.apk, open PACKAGE  an app, into RAM, and its window
+#   eidolon-android-mini size N WIDTH HEIGHT, close N  the window of display N
 #   eidolon-android-mini status  whether it runs, its boot steps and services
 #   eidolon-android-mini graphics  start SurfaceFlinger on eidolon-composer, whose
 #                             displays eidolon-android-window shows as windows;
@@ -684,6 +685,15 @@ done
 for p in vendor odm; do
     if [ -d "$W/vintf/$p" ] && [ -d "$N/$p/etc/vintf" ]; then mount --bind "$W/vintf/$p" "$N/$p/etc/vintf"; fi
 done
+# A window for each app is a display for each app: without this feature Android
+# keeps every activity on the first one.
+if [ -d "$N/odm/etc/permissions" ]; then
+    rm -rf "$W/permissions"
+    cp -R "$N/odm/etc/permissions" "$W/permissions"
+    echo '<permissions><feature name="android.software.activities_on_secondary_displays"/></permissions>' \
+        > "$W/permissions/eidolon-displays.xml"
+    mount --bind "$W/permissions" "$N/odm/etc/permissions"
+fi
 mount -t tmpfs -o mode=0755 mnt "$N/mnt"
 mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
 # Where eidolon-android-window (Arch) listens for the frames of eidolon-composer.
@@ -950,13 +960,27 @@ scrcpy_put() {  # the server into Android; sets ver
     ver="$(sed -n 's/^SCRCPY=//p' "$TOOLS/android-tools.lock")"
 }
 
-input_server() {
-    pgrep -f 'com\.genymobile\.scrcpy\.Server' > /dev/null && return 0
+input_server() {  # N DISPLAY_ID: the touches of window N
+    pgrep -f "com\.genymobile\.scrcpy\.Server .*scid=0000000$1 " > /dev/null && return 0
     scrcpy_put || { echo "eidolon-android-mini: no touch without scrcpy-server (eidolon-android-fetch)" >&2; return 0; }
     ( echo 0 2>/dev/null > "$CG/cgroup.procs" || true
-      exec 9>&-
-      inside /system/bin/sh -c "$SCRCPY_RUN" "$ver" tunnel_forward=true video=false audio=false control=true send_device_meta=false
-    ) < /dev/null > "$W/input.log" 2>&1 &
+      exec 8>&- 9>&-
+      inside /system/bin/sh -c "$SCRCPY_RUN" "$ver" scid="0000000$1" display_id="$2" tunnel_forward=true video=false audio=false control=true send_device_meta=false
+    ) < /dev/null > "$W/input$1.log" 2>&1 &
+}
+
+# Each app's window is a display of its own, 1 to 7: "N PACKAGE" a line.
+slot_lock() {
+    exec 8> "$W/slots.lock" && flock 8
+    touch "$W/slots"
+}
+plug() {  # the displays of the slots, for eidolon-composer
+    mask=0
+    while read -r d _; do mask=$((mask | 1 << d)); done < "$W/slots"
+    inside /system/bin/setprop eidolon.displays "$mask"
+}
+display_id() {  # N: Android's own number for it, new at every plug
+    inside /system/bin/dumpsys display | sed -n "s/.*DisplayInfo{\"eidolon $1\", displayId \([0-9]*\).*/\1/p" | head -n 1
 }
 
 APPS="${EIDOLON_ANDROID_APPS:-/usr/share/applications}"
@@ -996,12 +1020,27 @@ desktop() {
 
 # Android's screen takes the window's shape; its own panel stays as it is and
 # shows this centred, which the window cuts out.
-resize() {  # WIDTH HEIGHT
-    case "${1:-}${2:-}" in ''|*[!0-9]*) die "usage: eidolon-android-mini size WIDTH HEIGHT" ;; esac
+resize() {  # N WIDTH HEIGHT
+    case "${1:-x}${2:-x}${3:-x}" in *[!0-9]*) die "usage: eidolon-android-mini size N WIDTH HEIGHT" ;; esac
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
     awake_lock -s || die "going to sleep, try again"
     ! frozen || die "frozen (eidolon-android-mini thaw first)"
-    inside /system/bin/cmd window size "${1}x$2"
+    id="$(display_id "$1")"
+    [ -n "$id" ] || die "no window $1"
+    inside /system/bin/cmd window size "${2}x$3" -d "$id"
+}
+
+close_app() {  # N: its window was closed
+    case "${1:-}" in [1-7]) ;; *) die "usage: eidolon-android-mini close N" ;; esac
+    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
+    thaw
+    awake_lock -s || die "going to sleep, try again"
+    slot_lock
+    app="$(sed -n "s/^$1 //p" "$W/slots")"
+    [ -z "$app" ] || inside /system/bin/cmd activity force-stop "$app"
+    pkill -f "com\.genymobile\.scrcpy\.Server .*scid=0000000$1 " || true
+    sed -i "/^$1 /d" "$W/slots"
+    plug
 }
 
 # Out of RAM while no window shows it (eidolon-power); the menu entries stay
@@ -1023,21 +1062,37 @@ unload() {
 open_app() {  # PACKAGE: its window and its first screen
     [ -n "${1:-}" ] || die "usage: eidolon-android-mini open PACKAGE"
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
-    pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null ||
-        session setsid -f eidolon-android-window > /tmp/eidolon-android-window.log 2>&1
     thaw
     awake_lock -s || die "going to sleep, try again"
     provision
     wake
-    input_server
     # By name: an intent for the package alone finds only activities that also
     # declare DEFAULT, which a launcher's need not (Files, AudioFX).
     launch="-a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
     # shellcheck disable=SC2086
     act="$(inside /system/bin/cmd package resolve-activity --brief $launch -p "$1" | tail -n 1)"
     case "$act" in "$1"/*) ;; *) die "no app $1 to open" ;; esac
+    slot_lock
+    if ! pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null; then
+        : > "$W/slots"   # no window shows the displays of before
+        plug
+        session setsid -f eidolon-android-window > /tmp/eidolon-android-window.log 2>&1 8>&-
+    fi
+    n="$(awk -v p="$1" '$2 == p { print $1; exit }' "$W/slots")"
+    if [ -z "$n" ]; then
+        n=1
+        while grep -q "^$n " "$W/slots"; do n=$((n + 1)); done
+        [ "$n" -le 7 ] || die "seven app windows are open already"
+        echo "$n $1" >> "$W/slots"
+    fi
+    plug
+    id=""; i=0
+    while [ -z "$id" ] && [ "$i" -lt 50 ]; do id="$(display_id "$n")"; i=$((i + 1)); [ -n "$id" ] || sleep 0.2; done
+    [ -n "$id" ] || { sed -i "/^$n /d" "$W/slots"; plug; die "Android took no display for $1"; }
+    inside /system/bin/cmd display enable-display "$id"
+    input_server "$n" "$id"
     # shellcheck disable=SC2086
-    inside /system/bin/cmd activity start-activity $launch -n "$act"
+    inside /system/bin/cmd activity start-activity $launch --display "$id" -n "$act"
 }
 
 case "${1:-}" in
@@ -1053,6 +1108,7 @@ case "${1:-}" in
     stop) stop ;;
     status) status ;;
     size) shift; resize "$@" ;;
+    close) close_app "${2:-}" ;;
     unload) unload ;;
     desktop) desktop ;;
     exec) shift; running || die "not running"

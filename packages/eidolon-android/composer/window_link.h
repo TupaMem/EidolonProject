@@ -102,6 +102,13 @@ class Window {  // lives as long as the process
         if (fd_ >= 0) send_(display, last_[display]);
     }
 
+    // A display is gone: a frame of no size tells the window to close its window.
+    void forget(uint32_t display) {
+        std::lock_guard<std::mutex> l(mu_);
+        last_.erase(display);
+        if (fd_ >= 0) send_(display, Frame{});
+    }
+
   private:
     // SurfaceFlinger sends a frame only when something changes, so a window
     // that opens later must get the last one, or it stays empty.

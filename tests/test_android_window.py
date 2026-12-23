@@ -149,9 +149,10 @@ class CtlTests(unittest.TestCase):
 
     def test_only_open_and_size(self):
         self.assertEqual(self.ask("open com.example.app"), ("ok", "open com.example.app"))
-        self.assertEqual(self.ask("size 1080 2293"), ("ok", "size 1080 2293"))
-        for bad in ("stop", "exec /system/bin/sh", "open -x", "open a;reboot", "open a b", "size 1 1",
-                    "size 1080", "size 1080 2000 3", "size $(id) 500", "install /etc/passwd"):
+        self.assertEqual(self.ask("size 1 1080 2293"), ("ok", "size 1 1080 2293"))
+        self.assertEqual(self.ask("close 2"), ("ok", "close 2"))
+        for bad in ("stop", "exec /system/bin/sh", "open -x", "open a;reboot", "open a b", "size 1 1 1", "size 1080 2293", "close 0", "close 1 2", "close $(id)",
+                    "size 1", "size 1 1080 2000 3", "size $(id) 500 500", "size 8 500 500", "install /etc/passwd"):
             self.assertEqual(self.ask(bad), ("error", ""), bad)
 
 

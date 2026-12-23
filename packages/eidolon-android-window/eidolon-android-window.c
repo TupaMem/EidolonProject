@@ -67,6 +67,8 @@ struct win {
     int busy[NBUF];
     int pending; /* drawn, not shown yet: the compositor has not placed the window */
     int last;    /* the buffer shown last, -1 none */
+    struct zbuf *zshown; /* Android's own buffer on the screen, if the last was one */
+    int input_fd;        /* to this display's scrcpy-server, -1 not connected */
     uint64_t frames, dropped;
     uint32_t last_sum;
     time_t last_thumb;
@@ -80,7 +82,7 @@ static struct zwp_linux_dmabuf_v1 *dmabuf;
 /* Android's own buffers as wl_buffers, so that a frame is shown without a copy.
  * The dma-buf's inode names it: every message brings a new fd. */
 #define NZ 8
-static struct zbuf { struct wl_buffer *buf; ino_t ino; int busy; uint64_t used; } zbufs[NZ], *zshown;
+static struct zbuf { struct wl_buffer *buf; ino_t ino; int busy; uint64_t used; } zbufs[NZ];
 /* The composer's answer, held until the compositor lets go of the buffer shown
  * before: Android may draw into that one next. */
 static struct zbuf *ack_wait;
@@ -118,32 +120,34 @@ static void touch_msg(uint8_t *m, int action, int64_t id, int x, int y, int w, i
 #define FINGERS 10
 static struct finger { int down, x, y; int32_t id; struct win *win; } fingers[FINGERS + 1]; /* last: the mouse */
 static struct win *pointed;
-static int ptr_x, ptr_y, input_fd = -1;
+static int ptr_x, ptr_y;
 
 /* Never blocks: a server that is gone or asleep loses the event, and the next
  * press connects again. */
 static void inject(int action, struct finger *f)
 {
-    if (input_fd < 0) {
+    struct win *win = f->win;
+    if (win->input_fd < 0) {
         if (action != 0) return;
         struct sockaddr_un a = {.sun_family = AF_UNIX};
-        memcpy(a.sun_path + 1, "scrcpy", 6);
-        input_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        if (connect(input_fd, (struct sockaddr *)&a, offsetof(struct sockaddr_un, sun_path) + 7) < 0) {
+        /* eidolon-android-mini starts one server a display, scid = its number. */
+        int len = snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "scrcpy_%08x", win->id);
+        win->input_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (connect(win->input_fd, (struct sockaddr *)&a, offsetof(struct sockaddr_un, sun_path) + 1 + len) < 0) {
             fprintf(stderr, "eidolon-android-window: no touch: scrcpy socket: %s\n", strerror(errno));
-            close(input_fd);
-            input_fd = -1;
+            close(win->input_fd);
+            win->input_fd = -1;
             return;
         }
-        fprintf(stderr, "eidolon-android-window: touch connected\n");
+        fprintf(stderr, "eidolon-android-window: display %u: touch connected\n", win->id);
     }
     char drop[512]; /* the server's hello and clipboard messages */
-    while (recv(input_fd, drop, sizeof drop, MSG_DONTWAIT) > 0) {}
+    while (recv(win->input_fd, drop, sizeof drop, MSG_DONTWAIT) > 0) {}
     uint8_t m[TOUCH_LEN];
-    touch_msg(m, action, f - fingers, f->x, f->y, f->win->lw, f->win->lh);
-    if (send(input_fd, m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof m) {
-        close(input_fd);
-        input_fd = -1;
+    touch_msg(m, action, f - fingers, f->x, f->y, win->lw, win->lh);
+    if (send(win->input_fd, m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof m) {
+        close(win->input_fd);
+        win->input_fd = -1;
     }
 }
 
@@ -312,7 +316,7 @@ static void present(struct win *w, int b)
 {
     w->busy[b] = 1;
     w->last = b;
-    zshown = NULL;
+    w->zshown = NULL;
     commit(w, w->buf[b]);
 }
 
@@ -330,7 +334,8 @@ static const struct zwp_linux_buffer_params_v1_listener params_l = {.created = z
 static void zdrop(struct zbuf *z)
 {
     if (ack_wait == z) flush_ack();
-    if (zshown == z) zshown = NULL;
+    for (int i = 0; i < MAX_DISPLAYS; i++)
+        if (wins[i].zshown == z) wins[i].zshown = NULL;
     if (z->buf) wl_buffer_destroy(z->buf);
     memset(z, 0, sizeof *z);
 }
@@ -368,9 +373,9 @@ static struct zbuf *zimport(int fd, uint32_t w, uint32_t h, uint32_t stride)
 /* Shows Android's buffer as it is. 1: the answer to the composer waits. */
 static int zshow(struct win *win, struct zbuf *z, int conn, uint32_t seq)
 {
-    struct zbuf *before = zshown;
+    struct zbuf *before = win->zshown;
     win->last = -1;
-    zshown = z;
+    win->zshown = z;
     z->busy = 1;
     commit(win, z->buf);
     if (!before || before == z || !before->busy) return 0;
@@ -422,20 +427,27 @@ static void apply_view(struct win *win)
                            wl_fixed_from_int(((int)win->h - ch) / 2), wl_fixed_from_int(cw), wl_fixed_from_int(ch));
     wp_viewport_set_destination(win->view, win->dw, win->dh);
 }
-/* eidolon-android-ctl sets Android's screen; without it the picture is only fitted. */
-static int ask_size(int w, int h)
+/* One request to eidolon-android-ctl (root's side of the window). */
+static int ask(const char *line)
 {
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     snprintf(a.sun_path, sizeof a.sun_path, "/run/eidolon-android-ctl.sock");
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct timeval t = {.tv_sec = 5};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
-    char line[32], reply[8] = "";
-    int n = snprintf(line, sizeof line, "size %d %d\n", w, h);
+    char reply[8] = "";
+    int n = strlen(line);
     int ok = !connect(fd, (struct sockaddr *)&a, sizeof a) && send(fd, line, n, MSG_NOSIGNAL) == n &&
              recv(fd, reply, sizeof reply - 1, 0) >= 2 && !strncmp(reply, "ok", 2);
     close(fd);
     return ok;
+}
+/* Android's screen for this window; without it the picture is only fitted. */
+static int ask_size(uint32_t id, int w, int h)
+{
+    char line[48];
+    snprintf(line, sizeof line, "size %u %d %d\n", id, w, h);
+    return ask(line);
 }
 static void resize_android(void)
 {
@@ -445,7 +457,7 @@ static void resize_android(void)
         win->resize = 0;
         int lw, lh;
         android_size(win->tw, win->th, win->w, win->h, &lw, &lh);
-        if (win->id != 0 || (lw == win->lw && lh == win->lh) || !ask_size(lw, lh)) continue;
+        if ((lw == win->lw && lh == win->lh) || !ask_size(win->id, lw, lh)) continue;
         win->lw = lw;
         win->lh = lh;
         apply_view(win);
@@ -461,8 +473,14 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
     win->th = h;
     win->resize = 1;
 }
-/* Closed by the user: no window left is what lets Android sleep (eidolon-power). */
-static void top_close(void *d, struct xdg_toplevel *t) { exit(0); }
+/* Closed by the user: Android ends the app and unplugs its display, which
+ * closes the window (drop_window). With nobody to ask, everything closes. */
+static void top_close(void *d, struct xdg_toplevel *t)
+{
+    char line[32];
+    snprintf(line, sizeof line, "close %u\n", ((struct win *)d)->id);
+    if (!ask(line)) exit(0);
+}
 static const struct xdg_toplevel_listener top_l = {.configure = top_configure, .close = top_close};
 
 static void buf_release(void *d, struct wl_buffer *b)
@@ -488,6 +506,7 @@ static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
     win->h = h;
     win->pending = -1;
     win->last = -1;
+    win->input_fd = -1;
     size_t size = (size_t)w * h * 4;
     for (int i = 0; i < NBUF; i++) {
         int fd = memfd_create("eidolon-android-window", MFD_CLOEXEC);
@@ -514,6 +533,33 @@ static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
     wl_surface_commit(win->surface);
     fprintf(stderr, "eidolon-android-window: display %u: window %ux%u (scale %d)\n", id, w, h, scale);
     return win;
+}
+
+/* Its display is gone. The last window takes the program with it: no window
+ * left is what lets Android sleep (eidolon-power). */
+static void drop_window(uint32_t id)
+{
+    int left = 0;
+    for (int i = 0; i < MAX_DISPLAYS; i++) {
+        struct win *win = &wins[i];
+        if (!win->used) continue;
+        if (win->id != id) { left = 1; continue; }
+        if (ack_wait && ack_wait == win->zshown) flush_ack();
+        for (int f = 0; f <= FINGERS; f++)
+            if (fingers[f].win == win) fingers[f].down = 0;
+        if (pointed == win) pointed = NULL;
+        if (win->input_fd >= 0) close(win->input_fd);
+        xdg_toplevel_destroy(win->top);
+        xdg_surface_destroy(win->xs);
+        wp_viewport_destroy(win->view);
+        wl_surface_destroy(win->surface);
+        for (int b = 0; b < NBUF; b++) {
+            wl_buffer_destroy(win->buf[b]);
+            munmap(win->mem[b], (size_t)win->w * win->h * 4);
+        }
+        win->used = 0;
+    }
+    if (!left) exit(0);
 }
 
 /* A text picture of the frame, 48 columns, lighter = denser; and how much of
@@ -607,6 +653,7 @@ static void frame(int conn)
                         "update eidolon-android-window and the android-tools binaries together\n");
         exit(1);
     }
+    if (n > 0 && !f.width) drop_window(f.display);
     if (n > 0 && f.width && f.height && f.width <= 16384 && f.height <= 16384) {
         const int32_t *ints = (const int32_t *)(data + sizeof f);
         uint32_t nints = f.nints;
