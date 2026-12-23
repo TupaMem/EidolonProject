@@ -21,7 +21,7 @@ source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidol
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
-            '8f064639d814ab2d3877412158f127db933ddd4ed38c3ea37b18b89b7ebef00b'
+            '9d18e97152a0eebea54d78fca49b2c840f090277347a2ee5c12f27ca5f0b77a1'
             '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
             '959de9b66361e33aa30315e2015661e84f1f3907a899422814d5769e024120a3'
             '93f5dbe7e91f802c63b8b14f3972f317c465949187f997957121070dcf29a761'

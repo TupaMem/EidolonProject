@@ -941,7 +941,7 @@ input_server() {
     ) < /dev/null > "$W/input.log" 2>&1 &
 }
 
-APPS="${EIDOLON_ANDROID_APPS:-/usr/local/share/applications}"
+APPS="${EIDOLON_ANDROID_APPS:-/usr/share/applications}"
 
 # A .desktop entry for every app with a launcher icon, as scrcpy-server names
 # them. /data is in RAM, so stop takes them away again.
