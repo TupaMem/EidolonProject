@@ -149,6 +149,20 @@ hyprphone_setup() {
     echo "hyprphone installed for ${user:-root}"
 }
 
+# The desktop user lingers with no login session, so logind asks for a password
+# to power off, and the shell's buttons did nothing.
+power_setup() {
+    mkdir -p /etc/polkit-1/rules.d
+    cat > /etc/polkit-1/rules.d/49-eidolon-power.rules <<RULES
+polkit.addRule(function(action, subject) {
+    if (subject.user == "$1" &&
+        /^org\.freedesktop\.login1\.(power-off|reboot)(-multiple-sessions)?$/.test(action.id))
+        return polkit.Result.YES;
+});
+RULES
+    chmod 0644 /etc/polkit-1/rules.d/49-eidolon-power.rules
+}
+
 setup() {
     local set="${1:-desktop}" comp user home="" uid="" gid="" ud l
     local links dirs seat
@@ -179,6 +193,7 @@ setup() {
     mkdir -p /etc/eidolon
     if [ -n "$uid" ]; then
         usermod -a -G seat,video,input,audio "$user"
+        power_setup "$user"
         # Standard systemd user session at boot: logind starts user@UID for
         # a lingering user; it gets the device groups from /etc/group and
         # /run/user/UID from user-runtime-dir@UID. No seatd session without
