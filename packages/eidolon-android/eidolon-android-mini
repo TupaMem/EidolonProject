@@ -777,6 +777,7 @@ status() {
         ps -o pid,user,args --ppid "$(initpid)" 2>/dev/null || true
     else
         say "not running"
+        return 3   # as systemctl status
     fi
 }
 

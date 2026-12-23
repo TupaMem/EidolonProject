@@ -113,6 +113,23 @@ class CtlTests(unittest.TestCase):
             log = Path(tmp) / "mini.log"
             return r.stdout.strip(), log.read_text().replace("status\n", "").strip() if log.exists() else ""
 
+    def test_open_starts_an_unloaded_android_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in (("mini", '[ "$1" != status ] || exit 3'), ("systemctl", ":")):
+                f = Path(tmp) / name
+                f.write_text(f'#!/bin/sh\necho {name} "$@" >> {tmp}/log\n{body}\n')
+                f.chmod(0o755)
+            subprocess.run(["sh", str(ROOT / "packages/eidolon-android/eidolon-android-ctl")], input="open a.b\n", text=True,
+                           capture_output=True, env={"EIDOLON_ANDROID_MINI": f"{tmp}/mini", "PATH": f"{tmp}:/usr/bin:/bin"})
+            self.assertEqual((Path(tmp) / "log").read_text().splitlines(),
+                             ["mini status", "systemctl start eidolon-android-mini", "mini open a.b"])
+
+    def test_status_fails_when_not_running(self):
+        s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
+        r = subprocess.run(["sh", "-c", s[:s.rindex('case "${1:-}" in')] + "running() { false; }; status"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3, r.stderr)
+
     def test_only_open_and_size(self):
         self.assertEqual(self.ask("open com.example.app"), ("ok", "open com.example.app"))
         self.assertEqual(self.ask("size 1080 2293"), ("ok", "size 1080 2293"))
