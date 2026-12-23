@@ -35,6 +35,7 @@ system/priv-app/ManagedProvisioning
 system/priv-app/LiveWallpapersPicker
 system/app/Stk
 system/priv-app/TeleService
+system/priv-app/ONS
 system/app/SecureElement
 system/app/BluetoothMidiService
 system/app/PrintSpooler

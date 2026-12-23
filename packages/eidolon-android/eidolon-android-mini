@@ -907,6 +907,14 @@ install_apk() {  # FILE.apk; /data is in RAM: gone with stop
     inside /system/bin/cmd package install -r -S "$(stat -c %s "$1")" < "$1"
 }
 
+provision() {  # no setup wizard here; the freeze, not a timeout, turns the screen off
+    for s in "global device_provisioned 1" "secure user_setup_complete 1" \
+        "system screen_off_timeout 2147483647"; do
+        # shellcheck disable=SC2086
+        inside /system/bin/cmd settings put $s || true
+    done
+}
+
 open_app() {  # PACKAGE: its window and its first screen
     [ -n "${1:-}" ] || die "usage: eidolon-android-mini open PACKAGE"
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
@@ -914,6 +922,7 @@ open_app() {  # PACKAGE: its window and its first screen
         session setsid -f eidolon-android-window > /tmp/eidolon-android-window.log 2>&1
     thaw
     awake_lock -s || die "going to sleep, try again"
+    provision
     wake
     inside /system/bin/cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$1"
 }
