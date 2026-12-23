@@ -317,7 +317,7 @@ launch() {  # SERVICE: the rc lines that start it, after its name if there is a 
 }
 
 FRAMEWORK_RC="/system/etc/init/tombstoned.rc /system/etc/init/apexd.rc
-    /system/etc/init/installd.rc /system/etc/init/idmap2d.rc"
+    /system/etc/init/installd.rc /system/etc/init/idmap2d.rc /system/etc/init/lmkd.rc"
 
 framework_rc() {  # zygote and system_server, only on "eidolon-android-mini framework"
     # In a network of their own: Android's framework would set up routes and
@@ -418,12 +418,19 @@ END
     cat "$R/system/etc/init/hw/init.rc" "$R/system/etc/init/hw/init.usb.rc" 2>/dev/null |
         sed -n 's/^ *\(mkdir \/data\/.*\)$/    \1/p' |
         sed 's/ encryption=[A-Za-z]*//; s/ key=[a-z_]*//' >> "$W/rc/framework.rc"
+    # Storage views: MediaProvider's process does not start without them.
+    sed -n 's#^ *\(mkdir /mnt/.*\)$#    \1#p' "$R/system/etc/init/hw/init.rc" 2>/dev/null >> "$W/rc/framework.rc" || true
     cat >> "$W/rc/framework.rc" <<END
     mkdir /mnt/expand 0771 system system
     mkdir /data/user 0711 system system
     mkdir /data/data 0771 system system
     mkdir /data/user/0 0771 system system
     mount none /data/data /data/user/0 bind rec
+END
+    # The mirrors of app data: zygote mounts from them into every app and
+    # refuses to start one (uid 10000 and up) without them. init.rc's own lines.
+    sed -n 's#^ *\(\(mount\|mkdir\|restorecon\) .*/data_mirror.*\)$#    \1#p' "$R/system/etc/init/hw/init.rc" 2>/dev/null >> "$W/rc/framework.rc" || true
+    cat >> "$W/rc/framework.rc" <<END
     # User 0's folders, which vold makes on a phone; none runs here.
     mkdir /data/user_de/0 0771 system system
     mkdir /data/system_de/0 0770 system system
@@ -436,6 +443,7 @@ END
     exec $LABEL system system -- /system/bin/aconfigd-system platform-init
     exec $LABEL root root -- /system/bin/sh /mnt/eidolon/rc/apex-active.sh
     start tombstoned
+    start lmkd
     start apexd
     wait_for_prop apexd.status activated
     exec $LABEL root root -- /apex/com.android.sdkext/bin/derive_classpath /data/system/environ/classpath
@@ -825,6 +833,11 @@ framework() {  # Android's framework on top of graphics and keys; follow it in l
     [ -e "$W/isolated" ] || die "no cgroup and BPF file system of its own: Android's network programs would reach Arch"
     frp || die "no block device for $(prop ro.frp.pst)"
     bpf_load || die "BPF programs not loaded (dmesg, BpfLoad)"
+    # Booting keeps its cores busy for minutes and heats the phone (/data is in
+    # RAM: each boot is a first boot): not on the two fastest, and not on all.
+    # desktop() lifts this once Android is up. (The kernel has no cpu.max.)
+    { echo +cpuset > "${CG%/*}/cgroup.subtree_control" &&
+        echo "${EIDOLON_ANDROID_BOOT_CPUS:-0-3}" > "$CG/cpuset.cpus"; } 2>/dev/null || say "no CPU limit for the boot"
     inside /system/bin/setprop eidolon.framework 1
     say "framework starting; sys.boot_completed becomes 1 when it is up"
 }
@@ -917,6 +930,8 @@ provision() {  # no setup wizard here; the freeze, not a timeout, turns the scre
         # shellcheck disable=SC2086
         inside /system/bin/cmd settings put $s || true
     done
+    # No Bluetooth hardware in here: the app would crash and restart for ever.
+    inside /system/bin/cmd package disable-user --user 0 com.android.bluetooth > /dev/null || true
 }
 
 # The window's touches and clicks go through scrcpy-server (control only). It
@@ -952,6 +967,7 @@ ICONS="${EIDOLON_ANDROID_ICONS:-/usr/share/eidolon/android-icons}"
 # them. /data is in RAM, so stop takes them away again.
 desktop() {
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
+    { cat "${CG%/*}/cpuset.cpus.effective" > "$CG/cpuset.cpus"; } 2>/dev/null || true   # booted: all cores again
     awake_lock -s || die "going to sleep, try again"
     ! frozen || die "frozen (eidolon-android-mini thaw first)"
     # eidolon-apps draws the apps' own icons; without it scrcpy-server gives
