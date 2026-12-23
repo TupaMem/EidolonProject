@@ -104,10 +104,12 @@ static void inject(int action, struct finger *f)
         memcpy(a.sun_path + 1, "scrcpy", 6);
         input_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
         if (connect(input_fd, (struct sockaddr *)&a, offsetof(struct sockaddr_un, sun_path) + 7) < 0) {
+            fprintf(stderr, "eidolon-android-window: no touch: scrcpy socket: %s\n", strerror(errno));
             close(input_fd);
             input_fd = -1;
             return;
         }
+        fprintf(stderr, "eidolon-android-window: touch connected\n");
     }
     char drop[512]; /* the server's hello and clipboard messages */
     while (recv(input_fd, drop, sizeof drop, MSG_DONTWAIT) > 0) {}
