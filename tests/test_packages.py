@@ -696,20 +696,23 @@ class AndroidMiniTests(unittest.TestCase):
         s = s[:s.rindex('case "${1:-}" in')]
         return subprocess.run(["sh", "-c", s + code], env=dict(os.environ, **env), capture_output=True, text=True)
 
-    def test_freeze_puts_the_watchdog_off_and_back(self):
+    def test_freeze_sleeps_android_and_thaw_wakes_it(self):
         with tempfile.TemporaryDirectory() as d:
             code = """
+W="$EIDOLON_ANDROID_CGROUP"
 running() { true; }
 prop() { echo 1; }
 inside() { echo "$*" >&2; }
-freeze 1; cat "$CG/cgroup.freeze"; freeze 0; cat "$CG/cgroup.freeze"
+freeze; cat "$CG/cgroup.freeze"; thaw; cat "$CG/cgroup.freeze"
+echo 0 > "$CG/cgroup.freeze"; freeze; thaw
+awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
 """
-            r = self.lib(code, {"EIDOLON_ANDROID_CGROUP": d, "EIDOLON_ANDROID_WATCHDOG_WAIT": "0"})
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(r.stdout.split(), ["1", "0"])
-            put, delete = r.stderr.splitlines()
-            self.assertIn("put global watchdog_timeout_millis", put)
-            self.assertIn("delete global watchdog_timeout_millis", delete)
+            r = self.lib(code, {"EIDOLON_ANDROID_CGROUP": d, "EIDOLON_ANDROID_WATCHDOG_WAIT": "0",
+                                "EIDOLON_ANDROID_SLEEP_WAIT": "0"})
+            self.assertEqual(r.stdout.split(), ["1", "0"], r.stderr)
+            self.assertEqual(r.stderr.count("watchdog_timeout_millis"), 1, "put off once")
+            self.assertLess(r.stderr.index("KEYCODE_SLEEP"), r.stderr.index("KEYCODE_WAKEUP"))
+            self.assertIn("in use", r.stderr)
 
     def android_root(self, t):
         """A stand-in for the mounted Android root and the package's folders."""

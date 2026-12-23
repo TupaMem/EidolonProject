@@ -34,6 +34,9 @@ PROFILE="${EIDOLON_POWER_PROFILE:-/usr/lib/eidolon/profile}"
 KMSG="${EIDOLON_POWER_KMSG:-/dev/kmsg}"
 PACMAN_LOCK="${EIDOLON_POWER_PACMAN_LOCK:-/var/lib/pacman/db.lck}"
 
+ANDROID="${EIDOLON_POWER_ANDROID:-/usr/lib/eidolon/eidolon-android-mini}"
+ACG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"
+
 say() { echo "eidolon-power: $*"; { echo "eidolon-power: $*" > "$KMSG"; } 2>/dev/null || true; }
 die() { echo "eidolon-power: $*" >&2; exit 1; }
 
@@ -70,6 +73,7 @@ settings() {
     CPU_HOT="$(prof power cpu_hot 0)"; CPU_COOL="$(prof power cpu_cool 0)"
     BATT_HOT="$(prof power battery_hot 0)"; BATT_COOL="$(prof power battery_cool 0)"
     DARK_LEVEL="${EIDOLON_POWER_DARK_LEVEL:-$(prof power dark_level 0)}"; DARK_AFTER="$(prof power dark_after 10)"
+    ANDROID_AFTER="${EIDOLON_POWER_ANDROID_AFTER:-$(prof power android_after 10)}"
     SUSPEND="$(prof power suspend off)"
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
@@ -77,7 +81,7 @@ settings() {
     ZONE_GLOBS="$(prof power zones "")"
     GPU_CAPS="$(prof power.cap gpu "0")"
     local v
-    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER"; do
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
     [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
@@ -242,11 +246,31 @@ nap() {  # SECONDS
     sleep "$1"
 }
 
+android_window() { pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null; }
+android_frozen() { rd "$ACG/cgroup.freeze" && [ "$V" = 1 ]; }
+# The small Android sleeps when nobody can see it: the screen is dark or its
+# window is not open, for ANDROID_AFTER seconds. $1: the screen is dark.
+android_sleep() {
+    if [ "$1" = 0 ] && android_window; then
+        AIDLE=""
+        ! android_frozen || { timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake"; }
+        return 0
+    fi
+    [ -n "$AIDLE" ] || AIDLE=$NOW
+    [ $((NOW - AIDLE)) -ge "$ANDROID_AFTER" ] && ! android_frozen || return 0
+    # Its first sleep takes half a minute: not in the way of the limits.
+    [ -z "$APID" ] || ! kill -0 "$APID" 2>/dev/null || return 0
+    # It refuses while still booting or at work (exec, install): again next time.
+    { timeout 90 "$ANDROID" freeze > /dev/null 2>&1 && say "Android asleep"; } &
+    APID=$!
+}
+
 daemon() {
     settings
     [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
     mkdir -p "$RUN" || die "cannot make $RUN"
     LEVEL=-1
+    AIDLE="" APID=""
     local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
     trap 'exit 0' TERM INT HUP
     release() {
@@ -254,6 +278,8 @@ daemon() {
         [ -z "$EVPID" ] || kill "$EVPID" 2>/dev/null
         apply 0
         [ "$saving" = 0 ] || wifi_save off
+        [ -z "$APID" ] || kill "$APID" 2>/dev/null
+        ! android_frozen || timeout 30 "$ANDROID" thaw > /dev/null 2>&1 || true
         say "stopped, no limits"
     }
     trap release EXIT
@@ -305,6 +331,11 @@ daemon() {
         # Close to a limit, or limited by heat: look often.
         if [ "$cpu_level" -gt 0 ] || { [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge $((CPU_HOT - 10)) ]; }; then pause=2; fi
         if [ "$is_dark" = 1 ] && [ "$saving" = 0 ]; then [ "$pause" -le 5 ] || pause=5; fi
+        if [ -x "$ANDROID" ] && [ -e "$ACG/cgroup.freeze" ]; then
+            android_sleep "$is_dark"
+            # A window that opens sends no event: look often while the screen is on.
+            [ "$is_dark" = 1 ] || [ "$pause" -le 2 ] || pause=2
+        fi
         nap "$pause"
     done
 }

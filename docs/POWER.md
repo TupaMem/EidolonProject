@@ -52,7 +52,7 @@ Read from the code of this repository, LineageOS's kernel (the commit in
 | PowerManager, screen off | less of everything in the dark | `eidolon-power daemon` (limits, Wi-Fi power save) | measured, see above |
 | `system_suspend`, wakelocks | sleep unless something holds the phone awake | `eidolon-power daemon` with systemd's sleep inhibitors | new, **off** in the profile |
 | `lmkd` | end apps when memory runs out | `systemd-oomd` | works on a kernel with cgroup PSI |
-| Cached apps freezer, Doze | stop background apps | `eidolon-app` and systemd's freezer, by hand | not automatic yet |
+| Cached apps freezer, Doze | stop background apps | `eidolon-app` and systemd's freezer, by hand; the small Android as a whole by `eidolon-power daemon` | Arch apps not automatic yet |
 | zram | memory compressed instead of apps killed | kernel module there, not set up | open |
 | SurfaceFlinger's idle refresh rate | fewer frames when nothing moves | `eidolon-refreshd` | written, never run on the phone |
 | Charger HAL, `horae` while charging | charge slower when hot | the kernel's and the charger's own rules only | we do not touch charging |
@@ -148,6 +148,14 @@ bash scripts/host/eidolon-suspend-try.sh long        # 15 minutes, cable out
 It sleeps again after each wakeup until the time is over, and logs the reasons,
 the battery's charge counter and the chip's own sleep states (`qcom_stats`:
 `cxsd` and `aosd` have to grow, or the chip only stopped its CPUs).
+
+## The small Android
+
+While its container runs, the daemon puts all of it to sleep
+(`eidolon-android-mini freeze`) when the screen is dark or
+`eidolon-android-window` is not running for `android_after` seconds (10), and
+wakes it (`thaw`) when both are back. Asleep it takes no CPU, keeps its RAM,
+and no notification or sound comes from it.
 
 ## Commands
 

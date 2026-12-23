@@ -111,6 +111,31 @@ class PowerTests(unittest.TestCase):
         # Below the kernel's own first limit (95 C), or ours would come too late.
         self.assertLess(prof["power"]["cpu_hot"], 95)
 
+    def test_android_sleeps_without_window_or_light(self) -> None:
+        t = self.p.t
+        mini = t / "mini"
+        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\ncase $1 in freeze) v=1;; *) v=0;; esac\necho $v > {t}/cg/cgroup.freeze\n")
+        (t / "bin").mkdir()
+        (t / "bin/pgrep").write_text(f"#!/bin/sh\ntest -e {t}/window\n")
+        for f in (mini, t / "bin/pgrep"):
+            f.chmod(0o755)
+        self.p.put("cg/cgroup.freeze", 0)
+        self.p.put("window", "")
+        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg",
+                        EIDOLON_POWER_ANDROID_AFTER="0", PATH=f"{t}/bin:{os.environ['PATH']}")
+        frozen = lambda v: self.until(lambda: self.p.get("cg/cgroup.freeze") == v, f"freeze not {v}")
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        time.sleep(0.3)
+        self.assertEqual(self.p.get("cg/cgroup.freeze"), "0")
+        (t / "window").unlink()
+        frozen("1")
+        self.p.put("window", "")
+        frozen("0")
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        frozen("1")
+        self.end(d)
+        self.assertEqual(self.p.get("cg/cgroup.freeze"), "0", "left asleep by a stopped daemon")
+
     def test_cool_phone_has_no_limit(self) -> None:
         d = self.daemon()
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")

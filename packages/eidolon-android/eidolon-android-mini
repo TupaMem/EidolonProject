@@ -12,6 +12,7 @@
 #                             or fails and names the step and what it waited for
 #   eidolon-android-mini stop    stop that init (and so every service under it)
 #   eidolon-android-mini freeze|thaw  all of Android asleep (cgroup freezer) and awake again
+#   eidolon-android-mini install FILE.apk, open PACKAGE  an app, into RAM, and its window
 #   eidolon-android-mini status  whether it runs, its boot steps and services
 #   eidolon-android-mini graphics  start SurfaceFlinger on eidolon-composer, whose
 #                             displays eidolon-android-window shows as windows;
@@ -725,6 +726,7 @@ kill_rest() {  # what still has the container's / as its root
 }
 
 stop() {
+    rm -f "$W/watchdog"
     { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true   # a frozen init cannot stop
     if running; then
         p="$(pid)"
@@ -844,26 +846,74 @@ keys() {  # keystore2 with eidolon-keymint
 }
 
 frozen() { grep -qx 1 "$CG/cgroup.freeze" 2>/dev/null; }
-freeze() {  # put all of Android to sleep, or wake it: it keeps its RAM, takes no CPU
+awake_lock() {  # -s: something is at work in Android; -x: nothing is
+    exec 9>>"$W/awake" && flock -n "$1" 9
+}
+
+freeze() {  # put all of Android to sleep: it keeps its RAM, takes no CPU
     running || die "not running"
+    ! frozen || return 0
+    awake_lock -x || die "in use (exec or install)"
+    # Asleep, the steps of a start would hang for whoever runs them.
+    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up"
     # The framework's watchdog counts the time asleep as a hang and kills
-    # system_server: give it 24 days while frozen. It takes the new timeout at
-    # its next round, at most 30 s away.
-    if [ "$1" = 1 ] && ! frozen && [ "$(prop sys.boot_completed)" = 1 ]; then
+    # system_server (which nothing here restarts anyway): 24 days, once. It
+    # takes the new timeout at its next round, at most 30 s away.
+    if [ ! -e "$W/watchdog" ]; then
         inside /system/bin/cmd settings put global watchdog_timeout_millis 2000000000 || die "cannot put the watchdog off"
         sleep "${EIDOLON_ANDROID_WATCHDOG_WAIT:-35}"
+        : > "$W/watchdog"
     fi
-    echo "$1" > "$CG/cgroup.freeze" || die "no cgroup of its own to freeze"
-    if [ "$1" = 0 ] && [ "$(prop sys.boot_completed)" = 1 ]; then
-        sleep "${EIDOLON_ANDROID_WATCHDOG_WAIT:-35}"   # let what waited through the sleep finish
-        inside /system/bin/cmd settings delete global watchdog_timeout_millis > /dev/null || true
-    fi
+    inside /system/bin/cmd input keyevent KEYCODE_SLEEP || true   # apps and Doze know the screen is off
+    sleep "${EIDOLON_ANDROID_SLEEP_WAIT:-3}"
+    echo 1 > "$CG/cgroup.freeze" || die "no cgroup of its own to freeze"
+}
+
+wake() {  # Android's screen on, past the empty lock screen
+    [ "$(prop sys.boot_completed)" = 1 ] || return 0
+    inside /system/bin/cmd input keyevent KEYCODE_WAKEUP || true
+    inside /system/bin/cmd window dismiss-keyguard || true
+}
+
+thaw() {
+    running || die "not running"
+    frozen || return 0
+    echo 0 > "$CG/cgroup.freeze" || die "cannot thaw"
+    wake
+}
+
+session() {  # CMD: in the Wayland session on the phone, as its user
+    sock="$(ls -d /run/user/*/wayland-[0-9] 2>/dev/null | head -n 1)"
+    [ -n "$sock" ] || die "no Wayland session"
+    run="${sock%/*}"
+    runuser -u "$(stat -c %U "$run")" -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="${sock##*/}" "$@"
+}
+
+install_apk() {  # FILE.apk; /data is in RAM: gone with stop
+    [ -r "${1:-}" ] || die "usage: eidolon-android-mini install FILE.apk"
+    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
+    thaw
+    awake_lock -s || die "going to sleep, try again"
+    inside /system/bin/cmd package install -r -S "$(stat -c %s "$1")" < "$1"
+}
+
+open_app() {  # PACKAGE: its window and its first screen
+    [ -n "${1:-}" ] || die "usage: eidolon-android-mini open PACKAGE"
+    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
+    pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null ||
+        session setsid -f eidolon-android-window > /tmp/eidolon-android-window.log 2>&1
+    thaw
+    awake_lock -s || die "going to sleep, try again"
+    wake
+    inside /system/bin/cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$1"
 }
 
 case "${1:-}" in
     start) start ;;
-    freeze) freeze 1 ;;
-    thaw) freeze 0 ;;
+    freeze) freeze ;;
+    thaw) thaw ;;
+    install) install_apk "${2:-}" ;;
+    open) open_app "${2:-}" ;;
     services) services ;;
     keys) keys ;;
     framework) framework ;;
@@ -871,9 +921,10 @@ case "${1:-}" in
     stop) stop ;;
     status) status ;;
     exec) shift; running || die "not running"
+          awake_lock -s || die "going to sleep, try again"
           ! frozen || die "frozen (eidolon-android-mini thaw first)"   # it would freeze too
           # Under the container's limits too.
           echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|freeze|thaw|exec CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|exec CMD..." ;;
 esac

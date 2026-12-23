@@ -49,7 +49,7 @@ struct win {
     struct wl_surface *surface;
     struct xdg_surface *xs;
     struct xdg_toplevel *top;
-    int configured, closed;
+    int configured;
     struct wl_buffer *buf[NBUF];
     void *mem[NBUF];
     int busy[NBUF];
@@ -102,7 +102,8 @@ static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial)
 }
 static const struct xdg_surface_listener xs_l = {.configure = xs_configure};
 static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s) {}
-static void top_close(void *d, struct xdg_toplevel *t) { ((struct win *)d)->closed = 1; }
+/* Closed by the user: no window left is what lets Android sleep (eidolon-power). */
+static void top_close(void *d, struct xdg_toplevel *t) { exit(0); }
 static const struct xdg_toplevel_listener top_l = {.configure = top_configure, .close = top_close};
 
 static void buf_release(void *d, struct wl_buffer *b)
@@ -190,7 +191,6 @@ static void thumb(struct win *win, const uint32_t *px)
  * free XRGB buffer of the window and shows it. */
 static void show(struct win *win, int fd, uint32_t stride)
 {
-    if (win->closed) return;
     int b = win->pending;
     for (int i = 0; b < 0 && i < NBUF; i++)
         if (!win->busy[i]) b = i;
