@@ -77,6 +77,7 @@ settings() {
     SUSPEND="$(prof power suspend off)"
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
+    SUSPEND_WIFI="$(prof power suspend_wifi off)"
     # Globs of thermal zone types.
     ZONE_GLOBS="$(prof power zones "")"
     GPU_CAPS="$(prof power.cap gpu "0")"
@@ -194,9 +195,73 @@ wifi_stay() {  # Wi-Fi keeps its connection asleep. Without a wake trigger the k
     timeout 10 iw phy "$V" wowlan enable any 2>/dev/null || timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null
 }
 
+# suspend_wifi: sleep that a magic packet ends, also with a cable in (docs/POWER.md).
+# Without a connection nothing but the power key would wake it: then as before.
+wifi_wake() {
+    [ "$SUSPEND_WIFI" = on ] && [ -n "$WIFI" ] && command -v iw > /dev/null &&
+        rd "$SYS/class/net/$WIFI/operstate" && [ "$V" = up ] &&
+        rd "$SYS/class/net/$WIFI/phy80211/name" && [ -n "$V" ]
+}
+usb_host() {  # something is plugged into the phone: taking the port away would drop it
+    local r
+    for r in "$SYS"/class/usb_role/*/role; do rd "$r" && [ "$V" = host ] && return 0; done
+    return 1
+}
+
+# What a sleep changes, put back by undo_sleep (also when the daemon is stopped).
+UNDO=()
+undo_sleep() {
+    local i n
+    for ((i = ${#UNDO[@]} - 1; i >= 0; i--)); do
+        for n in 1 2 3 4 5; do eval "${UNDO[$i]}" && break; sleep 1; done
+    done
+    UNDO=()
+}
+change() {  # FILE OLD NEW: write NEW now, OLD on the way back
+    put "$1" "$3" && UNDO+=("put $(printf '%q %q' "$1" "$2")")
+}
+
+wifi_sleep() {
+    local f v n mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
+    rd "$SYS/class/net/$WIFI/phy80211/name"
+    if ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
+        say "no wake by Wi-Fi: not sleeping"; return
+    fi
+    # USB: as a PC's device the controller refuses to suspend (dwc3, -16). The
+    # gadget goes first and comes back last.
+    for f in "$SYS"/kernel/config/usb_gadget/*/UDC; do
+        rd "$f" && [ -n "$V" ] || continue
+        v="$V"; change "$f" "$v" ""
+    done
+    for f in "$SYS"/class/usb_role/*/role; do
+        rd "$f" && [ "$V" = device ] && change "$f" device none
+    done
+    # Multicast of the network (mDNS, IPv6) woke it every few seconds.
+    rd "$v6" && [ "$V" = 0 ] && change "$v6" 0 1
+    if rd "$SYS/class/net/$WIFI/flags" && (((V & 0x1000) != 0)) && command -v ip > /dev/null; then
+        timeout 10 ip link set "$WIFI" multicast off && UNDO+=("ip link set $(printf %q "$WIFI") multicast on")
+    fi
+    # The Wi-Fi chip wakes the phone only from s2idle, never from deep.
+    if rd "$SYS/power/mem_sleep"; then
+        mem="${V#*[}"; mem="${mem%%]*}"; change "$SYS/power/mem_sleep" "$mem" s2idle
+    fi
+    # Not systemctl suspend: it returns before the sleep, and all this must hold until the wake.
+    # No wakeup_count: a cable holds a wake lock ("wired wakelock"), and reading the count waits for it.
+    # A packet on the way in calls the sleep off; a few seconds later it goes through.
+    for n in 1 2 3 4 5; do
+        sleep 2
+        { echo mem > "$SYS/power/state"; } 2>/dev/null && break
+        say "the kernel did not suspend"
+    done
+    undo_sleep
+    say "awake"
+}
+
 awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing speaks against it
     WHY=""
-    if external; then WHY="external power"; return 0; fi
+    if wifi_wake; then
+        if usb_host; then WHY="a USB device is attached"; return 0; fi
+    elif external; then WHY="external power"; return 0; fi
     if [ -e "$PACMAN_LOCK" ]; then WHY="pacman is running"; return 0; fi
     # An SSH session: port 22 (0016) on this side, established (01).
     if awk '$2 ~ /:0016$/ && $4 == "01" { found = 1 } END { exit !found }' "$PROC/net/tcp" "$PROC/net/tcp6" 2>/dev/null; then
@@ -212,6 +277,7 @@ awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing 
 sleep_now() {
     local count
     say "suspend"
+    if wifi_wake; then wifi_sleep; return; fi
     wifi_stay || true
     if [ -d /run/systemd/system ]; then
         systemctl suspend || say "systemctl suspend failed"
@@ -297,6 +363,7 @@ daemon() {
     release() {
         local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
         [ -z "$EVPID" ] || kill "$EVPID" 2>/dev/null
+        undo_sleep
         apply 0
         [ "$saving" = 0 ] || wifi_save off
         [ -z "$APID" ] || kill "$APID" 2>/dev/null
@@ -342,11 +409,16 @@ daemon() {
             say "level $want (CPU/GPU ${cpu} C, battery ${batt} C, screen $([ "$is_dark" = 1 ] && echo off || echo on))"
             apply "$want"
         fi
-        if [ "$saving" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ]; then
+        if [ "$is_dark" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ] &&
+            { [ "$saving" = 1 ] || wifi_wake; }; then
             if [ "$skip" -gt 0 ]; then skip=$((skip - 1))   # awake for one round after each sleep
             elif awake_reason; then
                 [ "$WHY" = "$last_why" ] || say "staying awake: $WHY"
                 last_why="$WHY"
+            elif wifi_wake; then
+                sleep_now
+                # 20 s to connect for whoever woke it; a stray packet costs no more.
+                uptime_s; dark_at=$((NOW - SUSPEND_AFTER + 20))
             else skip=1; sleep_now; fi
         fi
         # Close to a limit, or limited by heat: look often.

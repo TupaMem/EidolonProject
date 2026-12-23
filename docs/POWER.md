@@ -2,7 +2,7 @@
 
 State (2026-12-23): the limits for a dark screen were measured on the phone;
 the ones for heat ran on a fake `/sys` only, their temperatures are our choice.
-Suspend was never tried.
+Suspend: see below.
 
 ## Measured
 
@@ -102,6 +102,28 @@ came from the touch panel. With the daemon on, the phone sleeps after `suspend_a
 a running pacman or a systemd sleep inhibitor (`systemd-inhibit --what=sleep
 CMD` is our wakelock). Known gaps: alarms do not wake the
 phone, and the Android container, calls and music hold no inhibitor.
+
+### Wake over Wi-Fi (`suspend_wifi = "on"`)
+
+While Wi-Fi is connected, a dark phone sleeps also with a cable in (charger or
+PC) and a magic packet wakes it (6 x `FF` and 16 x the MAC of `wlan0`, UDP).
+After a wake it stays up for 20 to 30 seconds, time to open an SSH session,
+which then keeps it awake. Multicast to all nodes of the LAN (seen: Steam's
+discovery, UDP 27036) wakes it too: the Wi-Fi firmware lets it through, and the
+phone then sleeps again. For the sleep the daemon:
+
+- takes the USB gadget down and the port's role to `none`: as a PC's device the
+  controller refuses every suspend. A PC loses the USB link until the wake. With
+  something plugged into the phone (role `host`) it stays awake;
+- chooses `s2idle`: from `deep` the Wi-Fi chip does not wake the phone;
+- turns IPv6 and multicast on `wlan0` off: they woke it every few seconds;
+- writes `/sys/power/state` itself, so systemd's sleep hooks do not run.
+  Inhibitors are still honoured.
+
+All of it is put back after the wake. Tried on 2026-12-23 by hand: 81 s asleep
+until the packet came. Not measured: the battery draw in this sleep, a sleep of
+hours, a sleep on a charger. Without Wi-Fi it is as above: battery only, and
+only the power key wakes it.
 
 The first try goes in steps, from the PC:
 

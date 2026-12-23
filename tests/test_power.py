@@ -272,6 +272,31 @@ class PowerTests(unittest.TestCase):
         self.until(lambda: self.p.get("sys/power/state") == "mem", "no suspend")
         self.end(d)
 
+    def test_wifi_sleep_drops_usb_and_puts_it_back(self) -> None:
+        self.suspend_profile()
+        self.p.put("sys/class/power_supply/usb/online", 1)   # a cable does not keep it awake
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("sys/class/net/wlan0/operstate", "up")
+        self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
+        self.p.put("sys/kernel/config/usb_gadget/eidolon/UDC", "a600000.dwc3")
+        self.p.put("sys/class/usb_role/dwc3/role", "device")
+        self.p.put("proc/sys/net/ipv6/conf/wlan0/disable_ipv6", 0)
+        self.p.put("sys/power/mem_sleep", "s2idle [deep]")
+        self.p.put("sys/power/wakeup_count", 7)
+        self.p.put("sys/power/state", "")
+        seen = self.p.t / "seen"
+        self.p.put("bin/iw", '#!/bin/sh\necho "$@" >> "%s"' % seen)
+        (self.p.t / "bin/iw").chmod(0o755)
+        self.daemon(PATH=f"{self.p.t / 'bin'}:{os.environ['PATH']}")
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1100.00 1")
+        self.until(lambda: self.p.get("sys/power/state") == "mem", "no suspend")
+        self.until(lambda: self.p.get("sys/kernel/config/usb_gadget/eidolon/UDC") == "a600000.dwc3", "USB not back")
+        self.assertEqual(self.p.get("sys/class/usb_role/dwc3/role"), "device")
+        self.assertEqual(self.p.get("proc/sys/net/ipv6/conf/wlan0/disable_ipv6"), "0")
+        self.assertEqual(self.p.get("sys/power/mem_sleep"), "deep")
+        self.assertIn("wowlan enable magic-packet", seen.read_text())
+
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "off"\n')
         self.p.put("sys/class/backlight/panel0/brightness", 0)
