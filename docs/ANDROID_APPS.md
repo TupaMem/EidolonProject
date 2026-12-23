@@ -5,14 +5,21 @@ missing before an app opens. Everything is in `packages/eidolon-android`
 (the container), `packages/eidolon-android-window` (the Wayland side) and
 `ci/android` (the binaries made with Google's NDK).
 
-## State (2026-12-22)
+## State (2026-12-23)
 
 | Part | State |
 | --- | --- |
 | Sound through Android's audio HAL | works on the phone |
-| SurfaceFlinger on our display HAL, frames in a Hyprland window | started on the phone; the picture after 745b858 is not confirmed yet |
-| Android's framework (zygote, system_server): needed to open any app | **not started by anything here yet** |
-| One window per app, touch | after the framework |
+| Android's framework, an app in a Hyprland window | works on the phone |
+| Sleep with the window closed or the screen dark, `install`, `open` | works on the phone |
+| Touch and left click in the window | scrcpy-server takes events on the phone; not yet tried with a finger |
+| Keys, scroll, one window per app | not done |
+
+Touch goes through [scrcpy](https://github.com/Genymobile/scrcpy)'s server,
+control only: `eidolon-android-fetch` downloads the release pinned in
+`android-tools.lock`, and `eidolon-android-mini open` starts it. Its socket is
+an abstract one, so the first local process to connect to it, not only the
+window, can send touches to Android.
 
 One command puts a branch on the phone, starts all of it, shows the boot
 animation in a window and brings one log file back:

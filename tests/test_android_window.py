@@ -54,6 +54,21 @@ def take(conn):
             "ints": struct.unpack_from("=3i", data, HEAD.size), "value": struct.unpack("=12I", px)[0]}
 
 
+@unittest.skipUnless(shutil.which("gcc"), "no C compiler")
+class TouchMessageTests(unittest.TestCase):
+    def test_scrcpy_touch_event_bytes(self):
+        src = WINDOW.read_text()
+        code = src[src.index("#define TOUCH_LEN"):src.index("#define FINGERS")]
+        main = """int main(void) { uint8_t m[TOUCH_LEN]; touch_msg(m, 0, 3, 540, 800, 1080, 2400);
+                  return fwrite(m, 1, sizeof m, stdout) != sizeof m; }"""
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Path(tmp) / "t.c"
+            c.write_text("#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n" + code + main)
+            subprocess.run(["gcc", "-o", str(c.with_suffix("")), str(c)], check=True)
+            out = subprocess.run([str(c.with_suffix(""))], capture_output=True, check=True).stdout
+        self.assertEqual(out, struct.pack(">BBqiiHHHii", 2, 0, 3, 540, 800, 1080, 2400, 0xFFFF, 0, 0))
+
+
 @unittest.skipUnless(shutil.which("g++"), "no C++ compiler")
 class WindowLinkTests(unittest.TestCase):
     @classmethod

@@ -51,6 +51,7 @@ BASE="${EIDOLON_ANDROID_BASE:-/run/eidolon/android}"
 R="$BASE/rootfs"
 W="$BASE/mini"
 INITRC="${EIDOLON_ANDROID_RC:-/usr/lib/eidolon/android/init.eidolon.rc}"
+TOOLS="${INITRC%/*}"   # where the package and eidolon-android-fetch put their files
 LOG=/var/log/eidolon/android-mini.log
 CG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"   # Android's own
 LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
@@ -915,6 +916,23 @@ provision() {  # no setup wizard here; the freeze, not a timeout, turns the scre
     done
 }
 
+# The window's touches and clicks go through scrcpy-server (control only). It
+# runs without the awake lock, so it sleeps with Android, and ends when the
+# window that used it closes.
+input_server() {
+    pgrep -f 'com\.genymobile\.scrcpy\.Server' > /dev/null && return 0
+    [ -f "$TOOLS/scrcpy-server" ] || { echo "eidolon-android-mini: no touch without scrcpy-server (eidolon-android-fetch)" >&2; return 0; }
+    inside /system/bin/sh -c '/system/bin/cat > /data/local/tmp/scrcpy-server' < "$TOOLS/scrcpy-server" || return 0
+    ver="$(sed -n 's/^SCRCPY=//p' "$TOOLS/android-tools.lock")"
+    # app_process needs system_server's own ANDROID_* and class paths.
+    ( echo 0 2>/dev/null > "$CG/cgroup.procs" || true
+      exec 9>&-
+      inside /system/bin/sh -c 'export PATH=/system/bin
+export $(tr "\000" "\n" < /proc/$(pidof system_server)/environ | grep -E "^(ANDROID_[A-Z0-9_]*|BOOTCLASSPATH|DEX2OATBOOTCLASSPATH)=")
+CLASSPATH=/data/local/tmp/scrcpy-server exec app_process / com.genymobile.scrcpy.Server "$0" tunnel_forward=true video=false audio=false control=true cleanup=false send_device_meta=false' "$ver"
+    ) < /dev/null > "$W/input.log" 2>&1 &
+}
+
 open_app() {  # PACKAGE: its window and its first screen
     [ -n "${1:-}" ] || die "usage: eidolon-android-mini open PACKAGE"
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
@@ -924,6 +942,7 @@ open_app() {  # PACKAGE: its window and its first screen
     awake_lock -s || die "going to sleep, try again"
     provision
     wake
+    input_server
     inside /system/bin/cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$1"
 }
 

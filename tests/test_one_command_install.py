@@ -393,7 +393,9 @@ class AndroidFetchTests(unittest.TestCase):
             (rel / n).write_bytes(n.encode())
             h = hashlib.sha256(n.encode()).hexdigest()
             sums.append(f"sha256 {h if good else '0' * 64} {n}")
-        (d / "lock").write_text("# x\nVERSION=7\nNDK=1\n" + "\n".join(sums) + "\n")
+        (rel / "scrcpy-server-v1.0").write_bytes(b"server")
+        h = hashlib.sha256(b"server").hexdigest()
+        (d / "lock").write_text(f"# x\nVERSION=7\nNDK=1\nSCRCPY=1.0\nSCRCPY_SHA256={h}\n" + "\n".join(sums) + "\n")
         # curl: copies from the folder; -o FILE ... URL last.
         env = bin_dir(d, curl=f'out=""; while [ $# -gt 1 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
                               f'f="{rel}/${{1##*/}}"; [ -f "$f" ] || exit 22; cp "$f" "$out"\n')
@@ -409,6 +411,7 @@ class AndroidFetchTests(unittest.TestCase):
             self.assertEqual((Path(d) / "dest/eidolon-composer").read_bytes(), b"eidolon-composer")
             self.assertTrue(os.access(Path(d) / "dest/eidolon-binder-stub", os.X_OK))
             self.assertIn("releases/download/android-tools-7", r.stderr)
+            self.assertEqual((Path(d) / "dest/scrcpy-server").read_bytes(), b"server")
 
     def test_all_or_none(self) -> None:
         with tempfile.TemporaryDirectory() as d:

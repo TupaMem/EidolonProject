@@ -52,8 +52,17 @@ while read -r kind sum name; do
     names="$names $name"
 done < "$LOCK"
 [ -n "$names" ] || die "$LOCK names no binary"
+# scrcpy-server, under its release name; a mirror folder holds it under the same.
+scrcpy="$(sed -n 's/^SCRCPY=//p' "$LOCK")"
+sum="$(sed -n 's/^SCRCPY_SHA256=//p' "$LOCK")"
+case "$scrcpy" in ''|*[!0-9.]*) die "no SCRCPY in $LOCK" ;; esac
+from="${EIDOLON_ANDROID_RELEASE:-https://github.com/Genymobile/scrcpy/releases/download/v$scrcpy}"
+curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$tmp/scrcpy-server" "$from/scrcpy-server-v$scrcpy" ||
+    die "could not download scrcpy-server from $from"
+[ "$(sha256sum "$tmp/scrcpy-server" | cut -d' ' -f1)" = "$sum" ] || die "scrcpy-server from $from is not the one $LOCK names"
 for name in $names; do
     install -D -m 0755 "$tmp/$name" "$DEST/$name"
     say "$name -> $DEST/$name"
 done
+install -D -m 0644 "$tmp/scrcpy-server" "$DEST/scrcpy-server"
 say "android-tools $VERSION from $URL"

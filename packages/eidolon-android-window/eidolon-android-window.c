@@ -6,8 +6,9 @@
  *
  *   eidolon-android-window [SOCKET]   (default /run/eidolon-android-sock/display)
  *
- * The frame (a gralloc dma-buf) is copied by the CPU into wl_shm. Input back
- * to Android is not done yet.
+ * The frame (a gralloc dma-buf) is copied by the CPU into wl_shm. Touches and
+ * left clicks go back through scrcpy-server's control socket (abstract name
+ * "scrcpy", started by eidolon-android-mini open). Keys and scroll are not done.
  *
  * EIDOLON_WINDOW_THUMB=SECONDS: every so often, when the picture changed, a
  * small text picture of it on stderr, so that a log shows what was drawn.
@@ -17,6 +18,7 @@
 #include <fcntl.h>
 #include <linux/dma-buf.h>
 #include <poll.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +69,160 @@ static struct win wins[MAX_DISPLAYS];
 static int scale = 3;
 static int logged_handle, thumb_every;
 
+/* scrcpy's INJECT_TOUCH_EVENT, big endian: type, action, pointer id (8), x, y,
+ * screen width and height, pressure, action button, buttons. */
+#define TOUCH_LEN 32
+static void be(uint8_t *p, uint64_t v, int n)
+{
+    while (n--) { p[n] = v; v >>= 8; }
+}
+static void touch_msg(uint8_t *m, int action, int64_t id, int x, int y, int w, int h)
+{
+    memset(m, 0, TOUCH_LEN);
+    m[0] = 2;
+    m[1] = action; /* 0 down, 1 up, 2 move */
+    be(m + 2, id, 8);
+    be(m + 10, x, 4);
+    be(m + 14, y, 4);
+    be(m + 18, w, 2);
+    be(m + 20, h, 2);
+    be(m + 22, action == 1 ? 0 : 0xffff, 2);
+}
+
+#define FINGERS 10
+static struct finger { int down, x, y; int32_t id; struct win *win; } fingers[FINGERS + 1]; /* last: the mouse */
+static struct win *pointed;
+static int ptr_x, ptr_y, input_fd = -1;
+
+/* Never blocks: a server that is gone or asleep loses the event, and the next
+ * press connects again. */
+static void inject(int action, struct finger *f)
+{
+    if (input_fd < 0) {
+        if (action != 0) return;
+        struct sockaddr_un a = {.sun_family = AF_UNIX};
+        memcpy(a.sun_path + 1, "scrcpy", 6);
+        input_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (connect(input_fd, (struct sockaddr *)&a, offsetof(struct sockaddr_un, sun_path) + 7) < 0) {
+            close(input_fd);
+            input_fd = -1;
+            return;
+        }
+    }
+    char drop[512]; /* the server's hello and clipboard messages */
+    while (recv(input_fd, drop, sizeof drop, MSG_DONTWAIT) > 0) {}
+    uint8_t m[TOUCH_LEN];
+    touch_msg(m, action, f - fingers, f->x, f->y, f->win->w, f->win->h);
+    if (send(input_fd, m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof m) {
+        close(input_fd);
+        input_fd = -1;
+    }
+}
+
+static struct win *win_of(struct wl_surface *s)
+{
+    for (int i = 0; i < MAX_DISPLAYS; i++)
+        if (wins[i].used && wins[i].surface == s) return &wins[i];
+    return NULL;
+}
+/* Surface coordinates to Android pixels. */
+static int pixel(wl_fixed_t v, int max)
+{
+    int p = (int)(wl_fixed_to_double(v) * scale);
+    return p < 0 ? 0 : p >= max ? max - 1 : p;
+}
+static void press(struct finger *f, struct win *win, int x, int y)
+{
+    *f = (struct finger){.down = 1, .x = x, .y = y, .id = f->id, .win = win};
+    inject(0, f);
+}
+static void release(struct finger *f)
+{
+    if (!f->down) return;
+    f->down = 0;
+    inject(1, f);
+}
+static struct finger *finger_of(int32_t id)
+{
+    for (int i = 0; i < FINGERS; i++)
+        if (fingers[i].down && fingers[i].id == id) return &fingers[i];
+    return NULL;
+}
+static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, struct wl_surface *s, int32_t id,
+                   wl_fixed_t x, wl_fixed_t y)
+{
+    struct win *win = win_of(s);
+    for (int i = 0; win && i < FINGERS; i++)
+        if (!fingers[i].down) {
+            fingers[i].id = id;
+            press(&fingers[i], win, pixel(x, win->w), pixel(y, win->h));
+            return;
+        }
+}
+static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id)
+{
+    struct finger *f = finger_of(id);
+    if (f) release(f);
+}
+static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y)
+{
+    struct finger *f = finger_of(id);
+    if (!f) return;
+    f->x = pixel(x, f->win->w);
+    f->y = pixel(y, f->win->h);
+    inject(2, f);
+}
+static void t_frame(void *d, struct wl_touch *t) {}
+static void t_cancel(void *d, struct wl_touch *t)
+{
+    for (int i = 0; i < FINGERS; i++) release(&fingers[i]);
+}
+static const struct wl_touch_listener touch_l = {
+    .down = t_down, .up = t_up, .motion = t_motion, .frame = t_frame, .cancel = t_cancel};
+
+static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y)
+{
+    struct finger *f = &fingers[FINGERS];
+    if (!pointed) return;
+    ptr_x = pixel(x, pointed->w);
+    ptr_y = pixel(y, pointed->h);
+    if (!f->down) return;
+    f->x = ptr_x;
+    f->y = ptr_y;
+    inject(2, f);
+}
+static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y)
+{
+    pointed = win_of(s);
+    p_motion(d, p, 0, x, y);
+}
+static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
+{
+    release(&fingers[FINGERS]);
+    pointed = NULL;
+}
+static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t button, uint32_t state)
+{
+    if (button != 0x110 || !pointed) return; /* BTN_LEFT */
+    if (state) press(&fingers[FINGERS], pointed, ptr_x, ptr_y);
+    else release(&fingers[FINGERS]);
+}
+static void p_axis(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value) {}
+static const struct wl_pointer_listener pointer_l = {
+    .enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button, .axis = p_axis};
+
+static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps)
+{
+    static struct wl_touch *touch;
+    static struct wl_pointer *pointer;
+    if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !touch)
+        wl_touch_add_listener(touch = wl_seat_get_touch(seat), &touch_l, NULL);
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !pointer)
+        wl_pointer_add_listener(pointer = wl_seat_get_pointer(seat), &pointer_l, NULL);
+}
+/* Version 1 of the seat: no other events come. */
+static const struct wl_seat_listener seat_l = {.capabilities = seat_caps};
+
 static void ping(void *d, struct xdg_wm_base *b, uint32_t serial) { xdg_wm_base_pong(b, serial); }
 static const struct xdg_wm_base_listener wm_l = {.ping = ping};
 
@@ -79,7 +235,8 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
     else if (!strcmp(iface, xdg_wm_base_interface.name)) {
         wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(wm, &wm_l, NULL);
-    }
+    } else if (!strcmp(iface, wl_seat_interface.name))
+        wl_seat_add_listener(wl_registry_bind(r, name, &wl_seat_interface, 1), &seat_l, NULL);
 }
 static void global_remove(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener reg_l = {.global = global, .global_remove = global_remove};
