@@ -308,7 +308,7 @@ static void apply_view(struct win *win)
 static int ask_size(int w, int h)
 {
     struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "/run/eidolon/android-ctl.sock");
+    snprintf(a.sun_path, sizeof a.sun_path, "/run/eidolon-android-ctl.sock");
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct timeval t = {.tv_sec = 5};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);

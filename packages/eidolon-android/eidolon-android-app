@@ -7,7 +7,7 @@ import sys
 try:
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(60)
-    s.connect("/run/eidolon/android-ctl.sock")
+    s.connect("/run/eidolon-android-ctl.sock")
     s.sendall(f"open {sys.argv[1]}\n".encode())
     ok = s.recv(16).startswith(b"ok")
 except (OSError, IndexError):
