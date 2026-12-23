@@ -9,7 +9,9 @@
 #                                daemon, with it (at each dark LEVEL), without, SEC seconds each
 #   eidolon-power suspend-test STAGE  one step of the kernel's own suspend test:
 #                                freezer, devices, platform, processors, core, or real
-#                                (asleep for 30 s); scripts/host/eidolon-suspend-try.sh
+#                                (asleep for 30 s)
+#   eidolon-power suspend-trial  all of them in turn with the cable pulled, up to the
+#                                first that fails; scripts/host/eidolon-suspend-try.sh
 #
 # It only ever asks for less than the kernel allows. The CPU limit is
 # scaling_max_freq and the GPU's is max_pwrlevel: for both the kernel takes the
@@ -434,6 +436,56 @@ suspend_test() {  # STAGE: the kernel's pm_test stops there and comes back after
     return "$rc"
 }
 
+blink() {  # N: the only sign of the step that outlives a hang, as the cable is out
+    local b i v n=0
+    for b in "$SYS"/class/backlight/*; do rd "$b/brightness" && v="$V" && n=1 && break; done
+    [ "$n" = 1 ] || return 0
+    [ "$v" != 0 ] || { rd "$b/max_brightness" && v=$((V / 3)); }
+    for ((i = 0; i < $1; i++)); do
+        put "$b/brightness" 0; sleep "${EIDOLON_POWER_BLINK:-0.5}"
+        put "$b/brightness" "$v"; sleep "${EIDOLON_POWER_BLINK:-0.5}"
+    done
+}
+alive() {  # what a sleep could have broken
+    local d
+    for d in "$SYS"/class/remoteproc/remoteproc*; do rd "$d/name" || continue; printf '%s ' "$V"; rd "$d/state"; printf '%s; ' "$V"; done
+    [ -z "$WIFI" ] || { rd "$SYS/class/net/$WIFI/operstate"; printf '%s %s; ' "$WIFI" "${V:-gone}"; }
+    battery && rd "$B/capacity" && printf 'battery %s%%' "$V"
+    echo
+}
+usb_idle() {  # the USB controllers sleep; awake as a PC's device they refuse every suspend
+    local f
+    for f in "$SYS"/bus/platform/devices/*.dwc3/power/runtime_status "$SYS"/bus/platform/devices/*.usb/power/runtime_status; do
+        rd "$f" || continue
+        [ "$V" != active ] || return 1
+    done
+}
+suspend_trial() {
+    local i n=0 stage tries="${EIDOLON_POWER_UNPLUG:-300}"
+    settings
+    trap 'echo "trial: done"' EXIT; trap 'exit 1' TERM INT HUP
+    echo "trial: waiting up to 5 minutes for the cable to be pulled"
+    for ((i = 0; i < tries; i++)); do external || break; sleep 1; done
+    ! external || { echo "trial: still on external power, nothing tried"; return 1; }
+    for ((i = 0; i < 60 && i < tries; i++)); do usb_idle && break; sleep 1; done
+    usb_idle || { echo "trial: USB stays awake without the cable, nothing tried"; grep -H . "$SYS"/bus/platform/devices/*.dwc3/power/runtime_status; return 1; }
+    echo "before: $(alive)"
+    for stage in freezer devices platform processors core real; do
+        n=$((n + 1))
+        echo "######## $n $stage"
+        blink "$n"
+        sleep "${EIDOLON_POWER_STEP:-3}"
+        bash "$SELF" suspend-test "$stage" || { echo "trial: $stage failed, stopping here"; n=0; }
+        sleep "${EIDOLON_POWER_STEP:-3}"
+        echo "after: $(alive)"
+        echo "-- kernel log"
+        # Without the lines of the Wi-Fi firmware's log and the charger, which repeat for ever.
+        dmesg 2>/dev/null | awk -v m="suspend-test $stage: begin" 'index($0, m) { on = 1; out = "" } on && !/nl_srv_bcast|OPLUS_CHG|wcd_usbss_is_in_reset/ { out = out $0 "\n" } END { printf "%s", out }' | tail -n 400
+        [ "$n" != 0 ] || return 1
+    done
+    echo "trial: the phone slept and came back"
+}
+
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 case "${1:-}" in
     daemon) daemon ;;
@@ -441,5 +493,6 @@ case "${1:-}" in
     measure) measure "${2:-60}" ;;
     trial) shift; trial "$@" ;;
     suspend-test) suspend_test "${2:-}" ;;
-    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE" >&2; exit 2 ;;
+    suspend-trial) suspend_trial ;;
+    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial" >&2; exit 2 ;;
 esac

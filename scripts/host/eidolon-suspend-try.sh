@@ -1,56 +1,43 @@
 #!/usr/bin/env bash
-# Can the phone sleep and wake up again? One step after another, with the
-# kernel's log on the PC (docs/POWER.md, "Suspend"):
+# Can the phone sleep and wake up again? One step after another, on battery
+# (docs/POWER.md, "Suspend"); a log on the PC:
 #
 #   bash scripts/host/eidolon-suspend-try.sh
 #
-# The cable stays in. Steps: freezer, devices, platform, processors, core (the
-# kernel's pm_test: each goes that far and comes back after 5 s), then, after an
-# Enter, a real sleep of 30 s. It ends at the first step that fails or does not
-# come back. Nothing is written to the phone's partitions, but a driver that
-# hangs needs a restart by hand (hold power and volume up), so close your work.
+# Copies eidolon-power and the profiles into the phone's RAM and starts
+# "eidolon-power suspend-trial" there. With the cable pulled it goes through
+# the kernel's pm_test (freezer, devices, platform, processors, core: that far
+# and back after 5 s), then sleeps for 30 s for real, and ends at the first step
+# that fails. The screen blinks once before step 1, twice before step 2 and so
+# on: if the phone hangs, that number says where. Nothing is written to the
+# phone's partitions, but a hang needs a restart by hand (hold power and volume
+# up), so close your work first.
 set -Eeuo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+DEV="$HERE/profiles/device/${EIDOLON_DEVICE:-oneplus-dodge}.toml"
+[ -f "$DEV" ] || { echo "[!] no $DEV" >&2; exit 1; }
+SOC="$HERE/profiles/soc/$(sed -n 's/^soc = "\([a-z0-9._-]*\)".*/\1/p' "$DEV" | head -n 1).toml"
+[ -f "$SOC" ] || { echo "[!] no $SOC" >&2; exit 1; }
 SSH=(bash "${EIDOLON_SSH:-$HERE/scripts/live/eidolon-ssh.sh}")
-WAIT="${EIDOLON_SUSPEND_TRIES:-40}"
 LOG="eidolon-suspend-$(date +%Y%m%d-%H%M%S).txt"
 D=/run/eidolon-suspend-try
-klog=""
-stop_klog() { [ -z "$klog" ] || { kill "$klog" 2>/dev/null || true; wait "$klog" 2>/dev/null || true; klog=""; }; }
-trap stop_klog EXIT
-say() { echo "[*] $*" >&2; }
-end() { stop_klog; echo "[!] $*" | tee -a "$LOG" >&2; echo "[+] send $LOG" >&2; exit 1; }
+tmp="$(mktemp -d)"; trap 'rm -rf -- "$tmp"' EXIT
+cp "$HERE/scripts/arch/eidolon-power.sh" "$tmp/"; cp "$DEV" "$tmp/device.toml"; cp "$SOC" "$tmp/soc.toml"
 
-echo "[*] The phone may hang and need a restart by hand. Close what is open on it, leave the cable in," >&2
-echo "[*] stop the Android container if it runs, and press Enter (Ctrl-C: not now)." >&2
+echo "[*] The phone may hang and need a restart by hand. Close what is open on it, stop the Android" >&2
+echo "[*] container if it runs, switch the screen on, and press Enter (Ctrl-C: not now)." >&2
 read -r _ || true
-"${SSH[@]}" "set -e; mkdir -p $D; cat > $D/eidolon-power.sh; uname -r; cat /sys/power/state /sys/power/mem_sleep /sys/power/pm_test" \
-    < "$HERE/scripts/arch/eidolon-power.sh" | tee "$LOG" || end "the phone does not answer, or has no /sys/power/pm_test"
-
-step() {  # STAGE
-    say "$1"
-    echo "######## $1" >> "$LOG"
-    # Only the new lines; the log goes on by itself when the cable's network comes back late.
-    EIDOLON_SSH_NOFIX=1 "${SSH[@]}" "dmesg -W 2>/dev/null || dmesg -w" < /dev/null >> "$LOG" 2>/dev/null & klog=$!
-    sleep "${EIDOLON_SUSPEND_PAUSE:-2}"
-    "${SSH[@]}" "rm -f $D/out; { setsid nohup bash -c 'sleep 2; bash $D/eidolon-power.sh suspend-test $1; echo \"exit \$?\"' > $D/out 2>&1 < /dev/null & }" \
-        < /dev/null || end "$1: could not start it"
-    sleep "${EIDOLON_SUSPEND_AFTER:-9}"
-    local i out=""
-    for ((i = 0; i < WAIT; i++)); do
-        out="$("${SSH[@]}" "cat $D/out" < /dev/null 2>/dev/null)" || out=""
-        case "$out" in *"exit "[0-9]*) break ;; esac
-        sleep 3
-    done
-    stop_klog
-    case "$out" in *"exit "[0-9]*) ;; *) end "$1: the phone did not come back. This is the step that hangs it." ;; esac
-    { echo "---- $1, result"; echo "$out"; echo "---- $1, kernel log after it"
-      "${SSH[@]}" "dmesg | tail -n 300" < /dev/null || true; } >> "$LOG" 2>/dev/null
-    echo "$out" | sed 's/^/    /' >&2
-    case "$out" in *"exit 0") ;; *) end "$1: refused" ;; esac
-}
-for s in freezer devices platform processors core; do step "$s"; done
-say "All test steps came back. Press Enter for a real sleep of 30 s: the phone wakes by itself, if not press its power key."
+tar -C "$tmp" -cf - . | "${SSH[@]}" "set -e; rm -rf $D; mkdir -p $D; tar -C $D -xf -
+    EIDOLON_POWER_PROFILE=$D setsid nohup bash $D/eidolon-power.sh suspend-trial > $D/log 2>&1 < /dev/null &"
+echo "[*] Pull the cable now and count the blinks of the screen: 1 to 6, a few seconds between them." >&2
+echo "[*] After six blinks it sleeps for 30 s and wakes by itself; if not, press its power key." >&2
+echo "[*] About 2 minutes in all. Then plug the cable in and press Enter." >&2
 read -r _ || true
-step real
-echo "[+] it slept and came back: send $LOG" >&2
+for _ in $(seq "${EIDOLON_POWER_TRIES:-24}"); do
+    "${SSH[@]}" "cat $D/log" < /dev/null > "$LOG" 2>/dev/null && grep -q '^trial: done' "$LOG" && break
+    sleep 5
+done
+grep -E '^(########|trial:|before:|after:|eidolon-power:|suspend-test:|failed_|last_)' "$LOG" >&2 || true
+grep -q '^trial: done' "$LOG" ||
+    { echo "[!] no finished log came back: the phone hung or restarted. After how many blinks? What there is: $LOG" >&2; exit 1; }
+echo "[+] send $LOG" >&2

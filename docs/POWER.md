@@ -108,13 +108,21 @@ The first try goes in steps, from the PC:
 bash scripts/host/eidolon-suspend-try.sh
 ```
 
+The cable has to be out: as a PC's device the USB controller refuses every
+suspend (`dwc3_core_prepare`, seen on the phone on 2026-12-23). So this works
+only on battery, which the daemon asks for anyway.
+
 It uses the kernel's own test mode (`/sys/power/pm_test`): programs are frozen,
-then devices are put to sleep, then the platform, each for 5 s and back. Only
-when all of them came back, and after another Enter, the phone really sleeps for
-30 s with an alarm of its clock set. The kernel log streams to the PC, and each
-step is named there before it starts, because pstore was empty after restarts.
-If a driver hangs, the phone has to be restarted by hand and what was open on it
-is lost; nothing is written to its partitions.
+then devices are put to sleep, then the platform, the other CPU cores and the
+core system, each for 5 s and back. When all of them came back, the phone really
+sleeps for 30 s with an alarm of its clock set. Before each step the screen
+blinks as many times as the step's number: with the cable out and pstore empty
+after restarts, that is the only sign of the step that hung. If a driver hangs,
+the phone has to be restarted by hand and what was open on it is lost; nothing
+is written to its partitions.
+
+Freezing the programs came back on the phone (2026-12-23); the others were not
+reached yet.
 
 ## Commands
 

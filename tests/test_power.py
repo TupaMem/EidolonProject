@@ -313,6 +313,31 @@ class PowerTests(unittest.TestCase):
         self.p.put("sys/power/suspend_stats/success", 3)
         self.assertEqual(self.suspend_test("real").returncode, 1)
 
+    def suspend_trial(self, **env: str) -> str:
+        r = subprocess.run(["bash", str(SCRIPT), "suspend-trial"], capture_output=True, text=True, timeout=30,
+                           env=self.p.env(EIDOLON_ANDROID_BASE=str(self.p.t / "android"), EIDOLON_POWER_UNPLUG="1",
+                                          EIDOLON_POWER_STEP="0", EIDOLON_POWER_BLINK="0.01", **env))
+        self.assertIn("trial: done", r.stdout)
+        self.assertEqual(self.p.get("sys/class/backlight/panel0/brightness"), "1000")
+        return r.stdout
+
+    def test_suspend_trial_only_without_the_cable(self) -> None:
+        usb = "sys/bus/platform/devices/a600000.dwc3/power/runtime_status"
+        self.p.put(usb, "active")
+        self.p.put("sys/class/power_supply/usb/online", 1)
+        self.assertIn("still on external power", self.suspend_trial())
+        self.p.put("sys/class/power_supply/usb/online", 0)
+        self.assertIn("USB stays awake", self.suspend_trial())
+        self.assertEqual(self.p.get("sys/power/state"), "")
+
+    def test_suspend_trial_stops_at_the_first_failure(self) -> None:
+        self.p.put("sys/power/pm_test", "[none] core platform freezer")   # no "devices" here
+        self.p.put("sys/power/mem_sleep", "s2idle [deep]")
+        out = self.suspend_trial()
+        self.assertIn("######## 2 devices", out)
+        self.assertIn("devices failed, stopping here", out)
+        self.assertNotIn("######## 3", out)
+
     def test_wakeups_of_one_name_are_kept_apart(self) -> None:
         for i, n in enumerate((13000, 5, 7)):
             self.p.put(f"sys/class/wakeup/wakeup{i}/name", "qrtr_ws")
