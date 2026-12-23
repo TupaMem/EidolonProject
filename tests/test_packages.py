@@ -714,6 +714,15 @@ awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
             self.assertLess(r.stderr.index("KEYCODE_SLEEP"), r.stderr.index("KEYCODE_WAKEUP"))
             self.assertIn("in use", r.stderr)
 
+    def test_android_autostart_is_there_but_off(self):
+        unit = (self.PKG / "eidolon-android-mini.service").read_text()
+        self.assertIn("Conflicts=eidolon-android.service", unit)
+        steps = [line.split()[-1] for line in unit.splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(steps, ["start", "start", "graphics", "keys", "framework"])
+        package = (self.PKG / "PKGBUILD").read_text()
+        self.assertIn("eidolon-android-mini.service", package)
+        self.assertNotIn('wants/eidolon-android-mini.service', package)
+
     def test_trim_list_stays_inside_android(self):
         lines = [x for x in (self.PKG / "trim.list").read_text().splitlines() if x and not x.startswith("#")]
         self.assertTrue(lines)

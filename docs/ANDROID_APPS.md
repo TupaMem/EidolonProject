@@ -22,6 +22,9 @@ control only: `eidolon-android-fetch` downloads the release pinned in
 an abstract one, so the first local process to connect to it, not only the
 window, can send touches to Android.
 
+Android can start by itself at boot, off unless asked for (it keeps about 1 GB
+of RAM): `systemctl enable --now eidolon-android-mini`.
+
 One command puts a branch on the phone, starts all of it, shows the boot
 animation in a window and brings one log file back:
 
