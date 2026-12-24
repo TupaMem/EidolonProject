@@ -493,7 +493,7 @@ static int64_t now_ms(void)
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 /* Android is asked this long after the last change of size, frames or not. */
-#define SETTLE_MS 100
+#define SETTLE_MS 30
 static int64_t sized_at;
 /* The window's size; 0: up to us. */
 static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s)
