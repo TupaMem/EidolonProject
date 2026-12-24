@@ -716,6 +716,11 @@ UNIT
 # is a manual step over SSH (eidolon-load-dlkm vendor_dlkm), so that a reset
 # there leaves the last module named on the screen.
 load_dlkm() {
+    # The GPU SMMU can miss its deferred probe (seen on a fresh install: all
+    # suppliers ready, never probed). msm_kgsl then comes up without /dev/kgsl-3d0.
+    for d in /sys/bus/platform/devices/*.kgsl-smmu; do
+        [ -e "$d" ] && [ ! -e "$d/driver" ] && echo "${d##*/}" > /sys/bus/platform/drivers_probe
+    done
     mkdir -p /newroot/usr/local/bin /newroot/run/eidolon-live
     cp /bin/eidolon-load-dlkm /newroot/usr/local/bin/ || { log "no eidolon-load-dlkm"; return 0; }
     [ -r /eidolon/modules.block ] && cp /eidolon/modules.block /newroot/usr/lib/eidolon-live/modules.block

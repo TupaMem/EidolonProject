@@ -949,6 +949,15 @@ class CoprocTests(unittest.TestCase):
         self.assertLess(qtb, kick.rindex('echo "$APPS_SMMU" > /sys/bus/platform/drivers_probe'))
 
 
+class GpuSmmuReprobeTests(unittest.TestCase):
+    def test_unbound_gpu_smmu_is_probed_before_the_gpu_modules(self):
+        init = INIT.read_text()
+        body = init[init.index("load_dlkm() {"):]
+        body = body[:body.index("\n}\n")]
+        self.assertLess(body.index("*.kgsl-smmu"), body.index("eidolon-load-dlkm system_dlkm"))
+        self.assertIn("> /sys/bus/platform/drivers_probe", body)
+
+
 class GdscReprobeTests(unittest.TestCase):
     def test_unbound_gdsc_is_probed_again_after_the_rails(self):
         init = INIT.read_text()

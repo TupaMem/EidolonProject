@@ -307,6 +307,9 @@ ENV
           printf 'hl.on("hyprland.start", function () hl.exec_cmd("foot") end)\n'
         } > /usr/share/eidolon/hyprland.lua
     fi
+    # seatd 0.9.3-1 has ProtectSystem=strict and then cannot bind /run/seatd.sock.
+    install -d -m 0755 /etc/systemd/system/seatd.service.d
+    printf "[Service]\nReadWritePaths=/run\n" > /etc/systemd/system/seatd.service.d/eidolon.conf
     # Plain links, the same as systemctl enable: busybox runs PID 1 here.
     ln -sf /usr/lib/systemd/system/seatd.service /etc/systemd/system/multi-user.target.wants/seatd.service
     # The installer's screen (and an old custom desktop service) give way to
