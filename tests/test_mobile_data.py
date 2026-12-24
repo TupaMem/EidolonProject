@@ -459,7 +459,7 @@ class PackageTests(unittest.TestCase):
     def test_the_installer_offers_both_packages(self) -> None:
         sets = [line.split("\t") for line in (ROOT / "scripts/arch/install.profiles").read_text().splitlines()
                 if line.startswith("mobile\t")]
-        self.assertEqual([s[3].split() for s in sets], [["eidolon-rmnet", "eidolon-modemmanager"]])
+        self.assertEqual([s[3].split() for s in sets], [["eidolon-rmnet", "eidolon-modemmanager", "chatty"]])
 
     def test_ci_builds_them(self) -> None:
         w = (ROOT / ".github/workflows/eidolon-packages.yml").read_text()

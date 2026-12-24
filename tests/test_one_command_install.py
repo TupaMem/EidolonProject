@@ -465,7 +465,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                   "LINEAGE_INTERFACES_COMMIT", "LINEAGE_NATIVE_COMMIT"):
             self.assertRegex(pins[c], r"^[0-9a-f]{40}$")
         names = [l.split()[2] for l in lock.splitlines() if l.startswith("sha256 ")]
-        self.assertEqual(names, ["eidolon-aaudio-sink", "eidolon-audio-init", "eidolon-binder-stub", "eidolon-composer",
+        self.assertEqual(names, ["eidolon-aaudio-sink", "eidolon-apps.jar", "eidolon-audio-init", "eidolon-binder-stub", "eidolon-composer",
                                  "eidolon-keymint"])
         # The release carries every file that the phone looks for.
         release = (ROOT / ".github/workflows/android-tools.yml").read_text()
