@@ -78,24 +78,11 @@ created on the modem, sending and receiving are not checked.
    session, so the desktop setup gives it `org.freedesktop.ModemManager1.Messaging`
    with a polkit rule.
 
-Bluetooth (not working yet). The chip (`peach`, the vendor HAL calls it
-`ganges`) is powered through `/dev/btpower` and sits on `/dev/ttyHS0`. Loading
-the firmware by hand from Linux stalls, but the vendor HAL does it in the small
-Android (2026-12-24):
-
-- keep `android.hardware.bluetooth` and `.thermal` in `KEEP_HALS`, and start
-  both services with the framework (`FRAMEWORK_VENDOR_RC`, `FRAMEWORK_START`
-  in `/etc/eidolon/android.conf`); declared but not started, the framework
-  does not boot;
-- give it the firmware: `image/` of the `bluetooth` partition at
-  `/vendor/bt_firmware`, and `image/tmel_peach_20.elf` of the `modem`
-  partition at `/vendor/firmware_mnt/image`;
-- call `IBluetoothHci.initialize`.
-
-Order seen in the HAL's log: peripheral patch (`brhperifw20`, 8 Mbaud), then
-TME-L, then Bluetooth. The peripheral patch succeeded; on the first run with
-the TME-L file present the phone rebooted, cause unknown. Next: collect the
-kernel log over the network, then repeat.
+Bluetooth (experiment, works): the vendor HAL in the small Android loads the
+chip and BlueZ gets it as `hci0`; see
+[scripts/experiments/bluetooth](../scripts/experiments/bluetooth/README.md).
+Next: pairing and audio, start at boot, keep the container loaded without
+stopping `eidolon-power`.
 
 ## 6. Fingerprint
 
