@@ -29,6 +29,9 @@ cmp -s $R$L $R/data/local/tmp/bt-impl.so || X /system/bin/mount --bind /data/loc
 cmp -s $R$L /tmp/nopanic/android.hardware.bluetooth@1.0-impl-qti.so || { echo "patched library not in place, stopping"; exit 1; }
 cp /tmp/btbridge.jar $R/data/local/tmp/; chmod 644 $R/data/local/tmp/btbridge.jar
 systemctl stop eidolon-bt eidolon-bt-hal 2>/dev/null
+systemctl reset-failed eidolon-bt eidolon-bt-hal 2>/dev/null
+# Android's own stack must let go of the chip: the HAL takes one client.
+X /system/bin/cmd bluetooth_manager disable; X /system/bin/cmd bluetooth_manager wait-for-state:STATE_OFF
 X /system/bin/settings put global bluetooth_on 0
 X /system/bin/setprop ctl.stop vendor.bluetooth-aidl-qti; sleep 3
 systemd-run --collect --unit eidolon-bt-hal nsenter -t 1 -a env PATH=/system/bin:/usr/bin $A exec /vendor/bin/hw/android.hardware.bluetooth@aidl-service-qti

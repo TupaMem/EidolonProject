@@ -17,11 +17,19 @@ from_part() {  # LABEL TYPE OPTIONS FROM TO: copy FROM of the partition to TO
     fi
     rmdir "$m"
 }
-mkdir -p "$N/mnt/vendor/persist"
-from_part persist ext4 ro,noload sensors "$N/mnt/vendor/persist"
-mkdir -p "$N/data/vendor/sensors/scripts" "$N/data/vendor/sensors/diag_cfg"
-[ ! -d "$N/mnt/vendor/persist/sensors" ] || chown -R 1000:1000 "$N/mnt/vendor/persist/sensors" "$N/data/vendor/sensors"
+# init mounts its own tmpfs on /mnt, so the calibration waits in /data and init
+# binds it into place before any service starts.
+from_part persist ext4 ro,noload sensors "$N/data/vendor/persist"
+mkdir -p "$N/data/vendor/persist" "$N/data/vendor/sensors/scripts" "$N/data/vendor/sensors/diag_cfg"
+chown -R 1000:1000 "$N/data/vendor/persist" "$N/data/vendor/sensors"
 chmod 0777 "$N/data/vendor/sensors"
+cat >> "$W/rc/framework.rc" <<'RC'
+
+on post-fs-data
+    mkdir /mnt/vendor 0755 root root
+    mkdir /mnt/vendor/persist 0771 root system
+    mount none /data/vendor/persist /mnt/vendor/persist bind
+RC
 if [ -d "$N/vendor/bt_firmware" ]; then
     mount -t tmpfs -o mode=0755 bt_firmware "$N/vendor/bt_firmware"
     from_part "bluetooth$slot" vfat ro image "$N/vendor/bt_firmware"
