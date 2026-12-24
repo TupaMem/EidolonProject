@@ -63,6 +63,7 @@ struct win {
     int resize; /* tw, th not yet asked of Android */
     int asked;  /* socket of a size not yet answered, 0 none */
     int aw, ah; /* that size */
+    int closing; /* hidden, Android not done with it yet */
     int configured;
     struct wl_buffer *buf[NBUF];
     void *mem[NBUF];
@@ -449,13 +450,6 @@ static int answer(int fd)
     close(fd);
     return ok;
 }
-static int ask(const char *line)
-{
-    int fd = ask_send(line);
-    struct timeval t = {.tv_sec = 5};
-    if (fd >= 0) setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
-    return fd >= 0 && answer(fd);
-}
 /* Android takes most of a second for a size: frames go on while it does, so
  * the answer is read by the main loop. Without it the picture is only fitted. */
 static void resize_android(void)
@@ -505,13 +499,21 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
     win->resize = 1;
     sized_at = now_ms();
 }
-/* Closed by the user: Android ends the app and unplugs its display, which
- * closes the window (drop_window). With nobody to ask, everything closes. */
+/* Closed by the user: hidden at once, so the other windows take the room
+ * while Android ends the app and unplugs its display, which closes the window
+ * (drop_window). With nobody to ask, everything closes. */
 static void top_close(void *d, struct xdg_toplevel *t)
 {
+    struct win *win = d;
     char line[32];
-    snprintf(line, sizeof line, "close %u\n", ((struct win *)d)->id);
-    if (!ask(line)) exit(0);
+    snprintf(line, sizeof line, "close %u\n", win->id);
+    int fd = ask_send(line);
+    if (fd < 0) exit(0);
+    close(fd); /* shortcut: a refused close leaves the window hidden, read the answer if that happens */
+    win->closing = 1;
+    win->resize = 0;
+    wl_surface_attach(win->surface, NULL, 0, 0);
+    wl_surface_commit(win->surface);
 }
 static const struct xdg_toplevel_listener top_l = {.configure = top_configure, .close = top_close};
 
@@ -714,6 +716,7 @@ static void frame(int conn)
         }
         struct win *win = window_for(f.display, f.width, f.height);
         struct zbuf *z = NULL;
+        if (win && win->closing) win = NULL; /* a late frame must not show it again */
         /* The text picture of the debug log reads the pixels: copy then. */
         if (win && nfd > 0 && win->configured && !thumb_every && f.width == win->w && f.height == win->h)
             z = zimport(fds[0], f.width, f.height, stride);
