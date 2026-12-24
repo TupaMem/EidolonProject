@@ -464,6 +464,15 @@ static void resize_android(void)
         wl_surface_commit(win->surface);
     }
 }
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+/* Android is asked this long after the last change of size, frames or not. */
+#define SETTLE_MS 100
+static int64_t sized_at;
 /* The window's size; 0: up to us. */
 static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s)
 {
@@ -472,6 +481,7 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
     win->tw = w;
     win->th = h;
     win->resize = 1;
+    sized_at = now_ms();
 }
 /* Closed by the user: Android ends the app and unplugs its display, which
  * closes the window (drop_window). With nobody to ask, everything closes. */
@@ -728,12 +738,12 @@ int main(int argc, char **argv)
         int waiting = 0;
         for (int i = 0; i < MAX_DISPLAYS; i++) waiting |= wins[i].used && wins[i].resize;
         /* A compositor that keeps the buffer (screen off) may not stall Android. */
-        int ready = poll(p, 2, ack_wait ? 50 : waiting ? 400 : -1);
+        int ready = poll(p, 2, ack_wait ? 50 : waiting ? SETTLE_MS : -1);
         if (ready < 0 && errno != EINTR) break;
         if (ready == 0) {
             if (ack_wait) flush_ack();
-            else resize_android();
         }
+        if (waiting && now_ms() - sized_at >= SETTLE_MS) resize_android();
         if (p[0].revents & POLLIN) {
             if (wl_display_dispatch(dpy) < 0) break;
         } else {
