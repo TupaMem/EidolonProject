@@ -28,7 +28,6 @@ build() {
     # dispatcher scripts. No examples, manual or bindings: only the daemon.
     arch-meson "ModemManager-$pkgver" build \
         -D builtin_plugins=true \
-        -D dist_version="eidolon $pkgver-$pkgrel" \
         -D bash_completion=false \
         -D examples=false \
         -D introspection=false \
