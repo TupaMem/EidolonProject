@@ -163,6 +163,15 @@ class CtlTests(unittest.TestCase):
                                env={"PATH": "/usr/bin:/bin", "TASKS": tasks, "EIDOLON_ANDROID_LEFT_WAIT": "0"})
             self.assertEqual(r.stdout.strip(), out, r.stderr)
 
+    def test_plug_tells_the_window_which_app_a_display_holds(self):
+        s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "slots").write_text("1 com.example.app\n")
+            (Path(tmp) / "sock").mkdir()
+            code = s[:s.rindex('case "${1:-}" in')] + f"W={tmp}; inside() {{ :; }}; plug"
+            subprocess.run(["sh", "-c", code], check=True, env={"PATH": "/usr/bin:/bin", "EIDOLON_ANDROID_SOCK": f"{tmp}/sock"})
+            self.assertEqual((Path(tmp) / "sock/slots").read_text(), "1 com.example.app\n")
+
     def test_only_open_and_size(self):
         self.assertEqual(self.ask("open com.example.app"), ("ok", "open com.example.app"))
         self.assertEqual(self.ask("size 1 1080 2293"), ("ok", "size 1 1080 2293"))

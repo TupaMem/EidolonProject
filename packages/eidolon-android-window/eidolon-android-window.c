@@ -582,6 +582,25 @@ static void buf_release(void *d, struct wl_buffer *b)
 }
 static const struct wl_buffer_listener buf_l = {.release = buf_release};
 
+/* The app_id a display's window gets: the name of the app's menu entry
+ * (eidolon-android-PACKAGE.desktop), so that the dock and recents show its icon.
+ * eidolon-android-mini lists "DISPLAY PACKAGE" in the file slots by the socket. */
+static const char *slots_path = "/run/eidolon-android-sock/slots";
+static void app_id_of(uint32_t id, char *out, size_t n)
+{
+    snprintf(out, n, "eidolon-android");
+    FILE *f = fopen(slots_path, "r");
+    if (!f) return;
+    unsigned d;
+    char pkg[128];
+    while (fscanf(f, "%u %127s", &d, pkg) == 2)
+        if (d == id) {
+            snprintf(out, n, "eidolon-android-%s", pkg);
+            break;
+        }
+    fclose(f);
+}
+
 static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
 {
     struct win *free_slot = NULL;
@@ -621,7 +640,9 @@ static struct win *window_for(uint32_t id, uint32_t w, uint32_t h)
     char title[64];
     snprintf(title, sizeof title, "Android %u", id);
     xdg_toplevel_set_title(win->top, title);
-    xdg_toplevel_set_app_id(win->top, "eidolon-android");
+    char app_id[160];
+    app_id_of(id, app_id, sizeof app_id);
+    xdg_toplevel_set_app_id(win->top, app_id);
     wl_surface_commit(win->surface);
     fprintf(stderr, "eidolon-android-window: display %u: window %ux%u (scale %d)\n", id, w, h, scale);
     return win;

@@ -983,6 +983,13 @@ slot_lock() {
 plug() {  # the displays of the slots, for eidolon-composer
     mask=0
     while read -r d _; do mask=$((mask | 1 << d)); done < "$W/slots"
+    # For eidolon-android-window (the desktop user): which app each display holds,
+    # so that its window gets the icon of the app's menu entry. A new file
+    # renamed over the old: the folder is writable for everybody.
+    s="${EIDOLON_ANDROID_SOCK:-/run/eidolon-android-sock}"
+    if t="$(mktemp "$s/.slots.XXXXXX" 2>/dev/null)"; then
+        cat "$W/slots" > "$t" && chmod 644 "$t" && mv -f "$t" "$s/slots" || rm -f "$t"
+    fi
     inside /system/bin/setprop eidolon.displays "$mask"
 }
 display_id() {  # N: Android's own number for it, new at every plug

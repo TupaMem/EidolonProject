@@ -2,7 +2,7 @@
 # displays as Wayland windows.
 pkgname=eidolon-android-window
 pkgver=0.1
-pkgrel=5
+pkgrel=6
 pkgdesc="Show the small Android's displays (eidolon-composer) as Wayland windows (untested)"
 arch=(aarch64)
 url="https://github.com/TupaMem/EidolonProject"
@@ -11,7 +11,7 @@ depends=(wayland libxkbcommon)
 makedepends=(wayland-protocols)
 source=(eidolon-android-window.c)
 # tools/pkg-sums.py writes this after a change.
-sha256sums=('089ea4b7f98dff22f650837ca46efb22d59d6e7ef232a878cb55c77db8ef58a5')
+sha256sums=('8de0c6ff83456eee540c795151b1e3fe946dbac9637e660bb51bde74fbd45127')
 
 build() {
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
