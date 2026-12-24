@@ -7,12 +7,13 @@ The HAL in the small Android loads the chip; `BtBridge` passes HCI packets
 between it and `eidolon-bt.py`, which gives BlueZ an H4 device on a pty (the
 kernel has no `hci_vhci`).
 
-1. Stop `eidolon-power` (it unloads Android when no window shows it).
-2. Copy `android.conf` to `/etc/eidolon/`, restart `eidolon-android-mini`.
-3. Build `BtBridge.java` against `stubs/` (`javac --release 17`, then `d8
+1. `eidolon-android` 19 or newer starts the HALs, gives them the firmware
+   and patches the panic call; `eidolon-power` keeps Android while the bridge
+   runs.
+2. Build `BtBridge.java` against `stubs/` (`javac --release 17`, then `d8
    --min-api 34`; only the `BtBridge*.class` files), put it in
    `/tmp/btbridge.jar`, `eidolon-bt.py` in `/usr/local/lib/`.
-4. Run `bt-up.sh` on the phone as root.
+3. Run `bt-up.sh` on the phone as root.
 
 `nopanic.py` is not optional: the vendor library panics the kernel on a failed
 start (the phone rebooted this way). It patches that call out of a copy.

@@ -571,6 +571,8 @@ start() {
     PROPS_DEV="$(props_image)"
     rc_files
     vintf
+    rm -f "$W/pre-init.sh"
+    [ ! -f "$PROFILES/$PROFILE.pre-init.sh" ] || cp "$PROFILES/$PROFILE.pre-init.sh" "$W/pre-init.sh"
     # The service's own copy of the bootconfig, with our init.rc.
     # A kernel without /proc/bootconfig gets the same on its command line.
     if [ -e /proc/bootconfig ]; then
@@ -681,6 +683,8 @@ mkdir -p "$N/data/local/tmp"
 for b in "$LIVE"/usr/lib/eidolon/android/eidolon-*; do
     [ -x "$b" ] && [ -f "$b" ] && cp "$b" "$N/data/local/tmp/"
 done
+# What this image's vendor side needs from the phone (the profile's pre-init).
+[ ! -f "$W/pre-init.sh" ] || . "$W/pre-init.sh"
 # The HAL manifests without the phone's TEE (vintf() above).
 for p in vendor odm; do
     if [ -d "$W/vintf/$p" ] && [ -d "$N/$p/etc/vintf" ]; then mount --bind "$W/vintf/$p" "$N/$p/etc/vintf"; fi
