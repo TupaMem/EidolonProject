@@ -1,0 +1,19 @@
+[package]
+name = "eidolon-keymint"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[[bin]]
+name = "eidolon-keymint"
+path = "../aosp/interfaces/security/keymint/aidl/default/main.rs"
+
+[dependencies]
+android_logger = { version = "0.15", default-features = false }
+binder = { package = "aosp-binder", path = "../binder" }
+log = "0.4"
+kmr_hal = { package = "aosp-kmr-hal", path = "../hal" }
+kmr_hal_nonsecure = { package = "aosp-kmr-hal-nonsecure", path = "../hal-nonsecure" }
+kmr_ta_nonsecure = { package = "aosp-kmr-ta-nonsecure", path = "../ta-nonsecure" }
+# OpenSSL in the binary: the TA's crypto crate builds against it outside Soong.
+openssl = { version = "0.10", features = ["vendored"] }

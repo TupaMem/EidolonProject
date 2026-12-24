@@ -1,0 +1,17 @@
+[package]
+name = "aosp-kmr-hal-nonsecure"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "kmr_hal_nonsecure"
+path = "../aosp/interfaces/security/keymint/aidl/default/hal/lib.rs"
+
+[dependencies]
+binder = { package = "aosp-binder", path = "../binder" }
+hex = "0.4"
+kmr_hal = { package = "aosp-kmr-hal", path = "../hal" }
+kmr-wire = "*"
+libc = "0.2"
+log = "0.4"

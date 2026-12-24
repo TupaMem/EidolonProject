@@ -78,6 +78,21 @@ if ! command -v nmcli >/dev/null; then row networkmanager none "not installed ye
 elif nmcli -t -f RUNNING general 2>/dev/null | grep -q running; then
     row networkmanager ok "running; $(nmcli -t -f DEVICE,STATE device 2>/dev/null | grep "^$WIFI_IF:" | cut -d: -f2-)"
 else row networkmanager fail "installed, not running"; fi
+# The modem as ModemManager sees it. No number, IMEI or IMSI goes in here.
+if ! command -v mmcli >/dev/null; then row mobile none "ModemManager not installed"
+elif mm="$(timeout 5 mmcli -m any -K 2>/dev/null)" && [ -n "$mm" ]; then
+    mmf() { printf '%s\n' "$mm" | sed -n "s/^modem\.$1 *: *//p" | head -n 1; }
+    st="$(mmf generic.state)"
+    case "$st" in
+        registered|connected) s=ok; d="$(mmf 3gpp.operator-name), $(mmf 'generic.access-technologies.value\[1\]'), signal $(mmf generic.signal-quality.value)%" ;;
+        failed) s=fail; d="$(mmf generic.state-failed-reason)" ;;
+        *) s=none; d="not registered yet" ;;
+    esac
+    row mobile "$s" "$st: $d"
+else row mobile none "no modem in ModemManager (mmcli -L)"; fi
+if ! command -v eidolon-rmnet >/dev/null; then row mobile-data none "eidolon-modemmanager not installed (docs/MOBILE_DATA.md)"
+elif md="$(eidolon-rmnet status 2>&1)"; then row mobile-data ok "$(printf '%s\n' "$md" | tail -n 1 | tr -s ' ')"
+else row mobile-data none "$(printf '%s\n' "$md" | tail -n 1 | tr -s ' ')"; fi
 
 hot=""; hv=0
 for z in /sys/class/thermal/thermal_zone*; do

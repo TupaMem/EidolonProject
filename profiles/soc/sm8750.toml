@@ -21,3 +21,36 @@ fake_connectors = ["Virtual-1", "Virtual-2"]
 
 [wifi]
 interface = "wlan0"
+
+# Mobile data (eidolon-rmnet reads this one itself; docs/MOBILE_DATA.md). The
+# pipes to the modem open once per boot: a change here needs a reboot.
+[modem.data]
+backend = "modemmanager" # or "off"
+device = "rmnet_ipa0"    # the IPA driver's network interface
+format = "qmapv5"        # downlink checksums by the chip; "qmap" is the plain format
+dpm = "on"               # ModemManager names the pipes to the modem's Data Port Mapper
+rx_buffer = 32768        # bytes, a power of two up to 32768
+rx_aggregate = 16384     # bytes of packets in one transfer, at least 2048 below the buffer
+
+# Heat and battery life (eidolon-power reads this one itself; docs/POWER.md).
+# The kernel's own protection starts at 95 C for the GPU and 108 C for a CPU
+# core (sun-thermal.dtsi); below that Android limits from user space, and so do
+# we. The temperatures are our choice. dark_level 3 was measured on 2026-12-23:
+# 565 mW against 785 without it (docs/POWER.md).
+[power]
+gpu = "kgsl-3d0"
+zones = ["cpu-*", "cpuss-*", "gpuss-*"]   # thermal zone types that count as the chip
+cpu_hot = 75             # C: one step down each 2 s from here
+cpu_cool = 62            # C: one step back up
+battery_hot = 40         # C: stands for the case; one step a minute
+battery_cool = 37
+dark_level = 3           # the step while the screen is off and nothing charges
+dark_after = 10          # s
+suspend = "on"           # 15 min tried on 2026-12-23: 896 s of 903 asleep, 94 mW
+suspend_after = 60       # s of a dark screen
+suspend_wifi = "on"      # with Wi-Fi up: a magic packet wakes it, a cable does not keep it awake
+
+[power.cap]              # a value for each step, step 0 first
+policy0 = [100, 85, 70, 55, 45]   # % of the top clock: six cores, 3.53 GHz
+policy6 = [100, 75, 60, 45, 35]   # two cores, 4.32 GHz
+gpu = [0, 1, 2, 4, 6]             # power levels below the GPU's top one

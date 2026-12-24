@@ -587,20 +587,39 @@ UNIT
     # and serial-getty does not wait 90 s for it.
     cat > "$u/eidolon-udev-trigger.service" <<'UNIT'
 [Unit]
-Description=Trigger udev for existing network and serial devices (eidolon live boot)
+Description=Trigger udev for existing network, serial, GPU and input devices (eidolon live boot)
 After=systemd-udevd.service
-Before=NetworkManager.service
+Before=NetworkManager.service systemd-user-sessions.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/udevadm trigger --subsystem-match=net --action=add
 ExecStart=/usr/bin/udevadm trigger --subsystem-match=tty --action=add
+ExecStart=/usr/bin/udevadm trigger --subsystem-match=drm --subsystem-match=dma_heap --subsystem-match=input --subsystem-match=backlight --action=add
+ExecStart=/usr/bin/udevadm trigger --sysname-match=kgsl-3d0 --sysname-match=uinput --action=add
 ExecStart=/usr/bin/udevadm settle -t 20
 
 [Install]
 WantedBy=multi-user.target
 UNIT
     ln -sf ../eidolon-udev-trigger.service "$u/multi-user.target.wants/eidolon-udev-trigger.service"
+    # SPR before the compositor takes DRM master (docs/DISPLAY_SPR.md): without
+    # it the panel turns green. --spr forks a child that keeps the fd and blob.
+    cat > "$u/eidolon-spr.service" <<'UNIT'
+[Unit]
+Description=Panel SPR before the desktop session (eidolon live boot)
+After=eidolon-udev-trigger.service
+Before=systemd-user-sessions.service
+
+[Service]
+Type=forking
+ExecStart=/bin/sh -c 'ui=/usr/lib/eidolon/eidolon-ui; [ -x $$ui ] || ui=/usr/local/bin/eidolon-ui; exec $$ui --spr'
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../eidolon-spr.service "$u/multi-user.target.wants/eidolon-spr.service"
     # The panel comes on by itself once SSH is up (build 37: the bootloader's
     # panel from the command line, colour bars by eidolon-drm-test).
     cat > "$u/eidolon-display.service" <<'UNIT'
@@ -1228,7 +1247,8 @@ upper_on_ext2() {
     dd if=/dev/zero of=/ram/rw.img bs=1k count=0 seek="$kb" 2>/dev/null &&
         mke2fs -F -m 0 -i 65536 -I 256 -L eidolonrw /ram/rw.img >/dev/null 2>&1 || return 1
     RWLOOP="$(losetup -f)" && losetup "$RWLOOP" /ram/rw.img || return 1
-    mount -t ext4 "$RWLOOP" /ram/rw 2>/dev/null || mount -t ext2 "$RWLOOP" /ram/rw 2>/dev/null ||
+    # discard: without it a removed file keeps its RAM (2.1 GB after two image pushes).
+    mount -t ext4 -o discard "$RWLOOP" /ram/rw 2>/dev/null || mount -t ext2 -o discard "$RWLOOP" /ram/rw 2>/dev/null ||
         { losetup -d "$RWLOOP"; return 1; }
     mkdir -p /ram/rw/upper /ram/rw/work
     log "overlay upper: ext2 in RAM ($((kb / 1024)) MiB, sparse)"

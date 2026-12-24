@@ -255,6 +255,16 @@ class PhoneBuildTests(unittest.TestCase):
             self.assertIn("build paused", log.read_text())
             self.assertIn("build goes on", log.read_text())
 
+    def test_a_build_left_stopped_is_resumed(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            code = ('setsid sleep 30 & g=$!\n'
+                    'thermal_guard "$g" "$LOG" & t=$!\n'
+                    'sleep 0.5; kill -STOP -- "-$g"; sleep 1; ps -o stat= -p "$g"\n'
+                    'kill "$g"; wait "$t"\n')
+            r = self.lib(code, {"EIDOLON_THERMAL": d, "LOG": str(Path(d) / "log"),
+                                "EIDOLON_BUILD_TEMP_EVERY": "0.3"})
+            self.assertFalse(r.stdout.split()[0].startswith("T"), r.stdout + r.stderr)
+
     def test_makepkg_runs_niced_in_its_own_group(self) -> None:
         s = BUILD.read_text()
         self.assertIn("setsid nice -n 19 ionice -c 3 runuser", s)
@@ -382,12 +392,15 @@ class AndroidFetchTests(unittest.TestCase):
         for n in ("eidolon-composer", "eidolon-binder-stub"):
             (rel / n).write_bytes(n.encode())
             h = hashlib.sha256(n.encode()).hexdigest()
-            sums.append(f"{h if good else '0' * 64}  {n}")
-        (rel / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+            sums.append(f"sha256 {h if good else '0' * 64} {n}")
+        (rel / "scrcpy-server-v1.0").write_bytes(b"server")
+        h = hashlib.sha256(b"server").hexdigest()
+        (d / "lock").write_text(f"# x\nVERSION=7\nNDK=1\nSCRCPY=1.0\nSCRCPY_SHA256={h}\n" + "\n".join(sums) + "\n")
         # curl: copies from the folder; -o FILE ... URL last.
         env = bin_dir(d, curl=f'out=""; while [ $# -gt 1 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
                               f'f="{rel}/${{1##*/}}"; [ -f "$f" ] || exit 22; cp "$f" "$out"\n')
         env["EIDOLON_ANDROID_BIN"] = str(d / "dest")
+        env["EIDOLON_ANDROID_LOCK"] = str(d / "lock")
         return env
 
     def test_downloads_and_checks(self) -> None:
@@ -397,6 +410,16 @@ class AndroidFetchTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual((Path(d) / "dest/eidolon-composer").read_bytes(), b"eidolon-composer")
             self.assertTrue(os.access(Path(d) / "dest/eidolon-binder-stub", os.X_OK))
+            self.assertIn("releases/download/android-tools-7", r.stderr)
+            self.assertEqual((Path(d) / "dest/scrcpy-server").read_bytes(), b"server")
+
+    def test_all_or_none(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            env = self.setup_release(Path(d))
+            (Path(d) / "rel/eidolon-binder-stub").unlink()
+            r = run(["bash", str(FETCH)], env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse((Path(d) / "dest").exists())
 
     def test_wrong_checksum_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -406,24 +429,52 @@ class AndroidFetchTests(unittest.TestCase):
             self.assertFalse((Path(d) / "dest/eidolon-composer").exists())
 
     def test_only_https(self) -> None:
-        r = run(["bash", str(FETCH)], {"EIDOLON_ANDROID_RELEASE": "http://example.org/x"})
-        self.assertNotEqual(r.returncode, 0)
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(self.setup_release(Path(d)), EIDOLON_ANDROID_RELEASE="http://example.org/x")
+            r = run(["bash", str(FETCH)], env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("https", r.stderr)
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
     def test_release_job(self) -> None:
         w = yaml.safe_load((ROOT / ".github/workflows/android-tools.yml").read_text())
         job = w["jobs"]["release"]
-        self.assertEqual(job["needs"], ["aaudio-sink", "aosp-aidl"])
+        self.assertEqual(job["needs"], ["build"])
         self.assertIn("refs/heads/main", job["if"])
         self.assertIn("inputs.release", job["if"])
         self.assertEqual(job["permissions"]["contents"], "write")
         self.assertEqual(w["permissions"]["contents"], "read")
-        run_ = job["steps"][0]["run"]
-        for want in ("gh release create android-tools", "SHA256SUMS", "NOTICE", "LICENSE", "--prerelease"):
+        run_ = job["steps"][1]["run"]
+        for want in ('tag="android-tools-$(pin VERSION)"', "gh release create", "SHA256SUMS", "NOTICE", "LICENSE",
+                     "--prerelease"):
             self.assertIn(want, run_)
+        # A published version is never replaced.
+        self.assertNotIn("gh release delete", run_)
         # The fetch on the phone reads the same tag.
-        self.assertIn("releases/download/android-tools", FETCH.read_text())
+        self.assertIn("releases/download/android-tools-$VERSION", FETCH.read_text())
+
+    def test_every_input_is_pinned(self) -> None:
+        lock = (ROOT / "packages/eidolon-android/android-tools.lock").read_text()
+        pins = dict(l.split("=", 1) for l in lock.splitlines() if "=" in l and not l.startswith("#"))
+        self.assertRegex(pins["NDK"], r"^\d+\.\d+\.\d+$")
+        self.assertRegex(pins["BUILD_TOOLS"], r"^\d+\.\d+\.\d+$")
+        self.assertRegex(pins["AOSP_TAG"], r"^android-[\d.]+_r\d+$")
+        self.assertRegex(pins["RUST"], r"^\d+\.\d+\.\d+$")
+        for c in ("INTERFACES_COMMIT", "NATIVE_COMMIT", "KEYMINT_COMMIT", "AIDL_COMMIT",
+                  "LINEAGE_INTERFACES_COMMIT", "LINEAGE_NATIVE_COMMIT"):
+            self.assertRegex(pins[c], r"^[0-9a-f]{40}$")
+        names = [l.split()[2] for l in lock.splitlines() if l.startswith("sha256 ")]
+        self.assertEqual(names, ["eidolon-aaudio-sink", "eidolon-audio-init", "eidolon-binder-stub", "eidolon-composer",
+                                 "eidolon-keymint"])
+        # The release carries every file that the phone looks for.
+        release = (ROOT / ".github/workflows/android-tools.yml").read_text()
+        for n in names:
+            self.assertIn(f" a/{n}", release)
+        build = (ROOT / "ci/android/build_tools.sh").read_text() + (ROOT / "ci/android/build_keymint.sh").read_text()
+        self.assertIn("cargo build --release --locked", build)
+        for loose in ("LATEST", "ls-remote", "build-tools/*"):
+            self.assertNotIn(loose, build)
 
 
 DESKTOP = ROOT / "scripts/arch/eidolon-desktop.sh"
@@ -443,6 +494,18 @@ class DesktopAutostartTests(unittest.TestCase):
             r = run(["bash", str(DESKTOP), "session"], env)
             self.assertEqual(r.returncode, 3)
             self.assertIn("failed 5 times", r.stderr)
+
+    def test_session_gives_the_panel_light_to_video_before_the_desktop(self) -> None:
+        s = DESKTOP.read_text()
+        s = s[s.index("session() {"):s.index("backlight() {")]
+        self.assertIn('chgrp video "$b/brightness"', s)
+        self.assertLess(s.index('chgrp video "$b/brightness"'), s.index("exec runuser"))
+
+    def test_session_sets_the_panel_spr_before_the_desktop(self) -> None:
+        s = DESKTOP.read_text()
+        s = s[s.index("session() {"):s.index("backlight() {")]
+        self.assertIn('timeout 10 "$ui" --spr', s)
+        self.assertLess(s.index('"$ui" --spr'), s.index("exec runuser"))
 
     def test_screen_run_and_installer_hand_the_screen_over(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()

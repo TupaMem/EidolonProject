@@ -1,0 +1,178 @@
+# Android apps in windows
+
+How the small Android next to Arch is built and started, and what is still
+missing before an app opens. Everything is in `packages/eidolon-android`
+(the container), `packages/eidolon-android-window` (the Wayland side) and
+`ci/android` (the binaries made with Google's NDK).
+
+## State (2026-12-23)
+
+| Part | State |
+| --- | --- |
+| Sound through Android's audio HAL | works on the phone |
+| Android's framework, an app in a Hyprland window | works on the phone |
+| `install`, `open`, menu entries, resize with the window, a window for each app | works on the phone |
+| Automatic sleep | off: a long sleep kills `system_server` ([POWER.md](POWER.md)) |
+| Touch and left click in the window | scrcpy-server takes events on the phone; not yet tried with a finger |
+| Keys, scroll | not done |
+
+A window is an Android display: `eidolon-composer` plugs one for every app
+opened (7 at most) and unplugs it when the window is closed, which ends the
+app. The first display has no window. For this the profile does without
+`ro.config.low_ram` (with it Android has no second display, at some cost in
+memory) and the container gets the feature
+`activities_on_secondary_displays`.
+
+Touch goes through [scrcpy](https://github.com/Genymobile/scrcpy)'s server,
+control only: `eidolon-android-fetch` downloads the release pinned in
+`android-tools.lock`, and `eidolon-android-mini open` starts it. Its socket is
+an abstract one, so the first local process to connect to it, not only the
+window, can send touches to Android.
+
+Android can start by itself at boot, off unless asked for (it keeps about 1 GB
+of RAM): `systemctl enable --now eidolon-android-mini`.
+
+One command puts a branch on the phone, starts all of it, shows the boot
+animation in a window and brings one log file back:
+
+```sh
+bash scripts/host/eidolon-android-try.sh
+```
+
+## Only app windows
+
+Nothing of Android's own interface is needed, so `packages/eidolon-android/trim.list`
+takes out the system bar, the launcher, the setup wizard, telephony, NFC, the
+camera and their hardware features, and the profile sets `ro.config.low_ram`.
+The container does not see these files, and the images script leaves them out
+of the images too (but not out of `vendor`), which saves their RAM: 1.9 GB of
+images became 1.5 GB. Settings stays: it is the home Android falls back to.
+
+## Our own Android
+
+The container does not use what the phone has installed. Its `system`,
+`system_ext`, `product`, `vendor` and `odm` come from the official LineageOS
+build for dodge, built on the PC by `scripts/host/eidolon-android-images.sh`
+and put into `/var/lib/eidolon/android/images`, where `eidolon-android-mounts`
+takes them instead of `super`. The check script does both. On the phone on
+2026-12-22 every step passed this way. Not done yet: the installer putting
+these images on the phone.
+
+## The same result every time
+
+**Building.** `android-tools.lock` pins the NDK, the SDK's aidl, the AOSP tag
+and its commits, and names the SHA-256 of every binary that comes out.
+`ci/android/build_tools.sh` builds twice in two folders and stops when the
+two differ or are not what the lock file names. Before, CI took the newest
+of everything at the time of the run, and two builds of the same sources
+with the same tools still differed (runs 50588443128 and 50740899687),
+because the order of the generated files followed the file system. The
+phone (`eidolon-android-fetch`) checks against the lock file that came with
+the package, from a release that is never replaced. The PKGBUILDs carry
+checksums (`tools/pkg-sums.py`).
+
+Not pinned: `eidolon-android-window` and `eidolon-lp` are compiled with the
+Arch Linux ARM toolchain of the day, which has no archive to pin to.
+
+**Starting.** Android's init runs `rc/eidolon-steps.rc`, which
+`eidolon-android-mini` writes from the profile. Every step (`eidolon-wait`)
+holds init until the services it names have registered with binder, so the
+order is the same each time and nothing waits a fixed time and hopes. A step
+that gets no answer names itself and the missing service:
+
+```
+eidolon-android-mini: not ready: step services: no media.audio_policy in 60s
+```
+
+`eidolon-android-mini start`, `graphics` and `keys` return when the steps are done, so
+they can be used one after another in a script. The composer keeps the last
+frame and hands it to a window that opens later; the window shows a frame
+that came before the compositor had placed it. Both used to be lost until
+Android drew again.
+
+**On the stock kernel.** Android's common kernels are built without PID
+namespaces, and so is LineageOS's own (`# CONFIG_PID_NS is not set`; found on
+2026-12-22, when the container that had run on the rebuilt kernel ended at once
+on the stock one). There Android's init runs without one: its processes are
+among Arch's, and `stop` ends every process whose root folder is the
+container's. With or without the namespace init has no `CAP_SYS_BOOT` and its
+`/proc/sysrq-trigger` is `/dev/null`, so a "reboot" inside Android ends the
+container and nothing else.
+
+That kernel has no xattrs on tmpfs either (`CONFIG_TMPFS_XATTR`). init puts an
+SELinux label on every property file and ends with "Failed to initialize
+property area" when it cannot, so `/dev/__properties__` is an ext4 image in RAM
+(`props.img`, 1.4 MiB used of 128) on both kernels. Waydroid's images do not
+show the failure: their libc ignores it.
+
+## What `stop` leaves behind
+
+No loop device and no RAM: every loop device is made by `eidolon-android-mini` itself and listed,
+or goes with its mount, and Android's nodes under `/dev/block` are on a tmpfs of
+the container's own. Until 2026-12-23 the FRP stand-in of `framework` was a loop
+over a file of the container's `/data`; it stayed after `stop`, and with it all
+of `/data` in RAM until the next restart.
+
+## When the phone goes down
+
+- **A DSP crash was a kernel panic.** Qualcomm's remoteproc driver starts with
+  recovery off, and then any crash of the ADSP (sound) ends in
+  `panic("Panicking, remoteproc ... crashed")`. Android's boot turns recovery on
+  (`ssr_setup`); here `eidolon-coproc` and `eidolon-android-mini start` do, so the
+  DSP restarts alone. Found on 2026-12-22 by reading the driver, while looking
+  for why the phone went down in a check; that it was the cause is not proven.
+- **Nothing in the phone outlives such a restart** (`/sys/fs/pstore` stays
+  empty). `scripts/host/eidolon-android-try.sh` brings the kernel's and Android's
+  logs to the PC line by line, names each step in the kernel log 2 s before it
+  (`EIDOLON_ANDROID_PAUSE=2`), leaves sound for last (`EIDOLON_ANDROID_HOLD=1`,
+  then `eidolon-android-mini services`) and has a kernel oops end the process
+  that hit it, not the phone, while it runs.
+
+## Keys
+
+Android's framework does not start without keystore2, and keystore2 needs a
+KeyMint. The phone's own keeps its keys in the TEE and the RPMB, which the
+container must not write to. `eidolon-android-mini keys` starts AOSP's
+software one instead (`eidolon-keymint`) and keystore2 on it.
+
+- It is AOSP's reference service (`hardware/interfaces/security/keymint/aidl/
+  default`, the "nonsecure" one), built with cargo and the NDK by
+  `ci/android/build_keymint.sh`; the manifests in
+  `packages/eidolon-android/keymint` replace AOSP's build files. Two parts that
+  AOSP builds over BoringSSL only are ours: AES-CMAC (over OpenSSL) and ML-DSA
+  (refused); X25519 key agreement is refused too.
+- It is the only KeyMint in view. At start the vendor's HAL manifests are
+  copied without everything that keeps keys in the TEE (`TEE_HALS` in
+  `eidolon-android-mini`), and the copy is bound over the vendor's own inside
+  the container.
+- It protects nothing against someone who has the phone: keys are derived
+  from constants that are in AOSP's source, and attestations are signed with
+  AOSP's public test key, so apps that check attestation see that. Keys go
+  with `/data`, which is in RAM.
+
+## Profiles
+
+What an image's vendor side needs is data, one file per kind of image, in
+`/usr/lib/eidolon/android/profiles` (sources: `profile-NAME.conf`), as
+[`UNIVERSAL_LAYER.md`](UNIVERSAL_LAYER.md) asks. The scripts hold no vendor
+names. `eidolon-android-mini` takes the profile whose `MATCH` file is in the
+mounted root; `/etc/eidolon/android.conf` can name another (`PROFILE=qcom`)
+and overrides single values.
+
+| Key | What it is |
+| --- | --- |
+| `MATCH` | a file only this kind of image has |
+| `NODES` | device nodes the HALs open as Android users; opened while the container runs, put back after |
+| `RC` | the vendor's init files to import |
+| `STUBS` | framework services to stand in for while no framework runs, `NAME=INTERFACE` |
+| `KEEP_HALS` | the only vendor HALs left in the manifests (a regular expression); nothing starts the others |
+| `FRAMEWORK_VENDOR_RC`, `FRAMEWORK_START` | vendor services for `eidolon-android-mini framework` |
+| `START_INIT`, `START_BOOT` | services to start, before and after `/data` is ready |
+| `WAIT_BOOT` | binder services that have to be there before the start counts as done |
+| `AUDIO_VOLUME` | 1: give the media stream its range and volume |
+| `PROPS`, `GRAPHICS_PROPS` | properties set at early init, and before the graphics start |
+| `SCREEN` | the Android display, `WIDTHxHEIGHT@DPI` |
+
+`profile-waydroid-x86_64.conf` is a test bench: Waydroid's published images in
+a virtual machine, to check the start without the phone
+(`EIDOLON_ANDROID_IMAGES=DIR` for `eidolon-android-mounts`).

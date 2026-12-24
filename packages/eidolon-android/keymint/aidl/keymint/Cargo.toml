@@ -1,0 +1,21 @@
+[package]
+name = "android_hardware_security_keymint"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+path = "../../aosp/gen/keymint/lib.rs"
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+async-trait = "0.1"
+zerocopy = { version = "0.8.25", features = ["alloc", "derive"] }
+binder = { package = "aosp-binder", path = "../../binder" }
+android_hardware_security_secureclock = { path = "../secureclock" }
+
+[lints.rust.unexpected_cfgs]
+level = "allow"

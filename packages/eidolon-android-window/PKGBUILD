@@ -1,8 +1,8 @@
 # The Arch side of windowed Android apps: shows eidolon-composer's Android
-# displays as Wayland windows. NOT TESTED ON A PHONE YET.
+# displays as Wayland windows.
 pkgname=eidolon-android-window
 pkgver=0.1
-pkgrel=1
+pkgrel=3
 pkgdesc="Show the small Android's displays (eidolon-composer) as Wayland windows (untested)"
 arch=(aarch64)
 url="https://github.com/TupaMem/EidolonProject"
@@ -10,14 +10,24 @@ license=(unknown)
 depends=(wayland)
 makedepends=(wayland-protocols)
 source=(eidolon-android-window.c)
-sha256sums=(SKIP)
+# tools/pkg-sums.py writes this after a change.
+sha256sums=('35cf2d5eaef285a8622bcc7d1db53efd84cab0e172381b6fc12639d70587c9be')
 
 build() {
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
     wayland-scanner client-header "$xml" xdg-shell-client-protocol.h
     wayland-scanner private-code "$xml" xdg-shell-protocol.c
+    view=/usr/share/wayland-protocols/stable/viewporter/viewporter.xml
+    wayland-scanner client-header "$view" viewporter-client-protocol.h
+    wayland-scanner private-code "$view" viewporter-protocol.c
+    time=/usr/share/wayland-protocols/stable/presentation-time/presentation-time.xml
+    wayland-scanner client-header "$time" presentation-time-client-protocol.h
+    wayland-scanner private-code "$time" presentation-time-protocol.c
+    dma=/usr/share/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml
+    wayland-scanner client-header "$dma" linux-dmabuf-v1-client-protocol.h
+    wayland-scanner private-code "$dma" linux-dmabuf-v1-protocol.c
     ${CC:-cc} $CFLAGS -Wall -Wextra -Wno-unused-parameter -I. -o eidolon-android-window \
-        eidolon-android-window.c xdg-shell-protocol.c $LDFLAGS -lwayland-client
+        eidolon-android-window.c xdg-shell-protocol.c viewporter-protocol.c presentation-time-protocol.c linux-dmabuf-v1-protocol.c $LDFLAGS -lwayland-client
 }
 
 package() {

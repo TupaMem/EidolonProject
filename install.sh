@@ -21,8 +21,8 @@
 # Nothing is written to the phone's storage: Arch lives in RAM until a reboot.
 #
 #   --device NAME   a file in profiles/device/ (without .toml)
-#   --kernel K      lineage (default: the official LineageOS kernel), rebuilt
-#                   (the newest linux-kernel-build run) or a run id of it
+#   --kernel K      rebuilt (default: the newest linux-kernel-build run), lineage
+#                   (the official LineageOS kernel) or a run id of the build
 #   --run RUN_ID    a live-lineage.yml run (default: the newest successful one)
 #   --build-only    build the boot image, boot nothing
 #   -h, --help      this text
@@ -50,7 +50,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$RUN" in *[!0-9]*) die "--run takes a run id (a number)" ;; esac
 case "$DEVICE" in *[!a-z0-9._-]*|.*) die "--device: a name from profiles/device/" ;; esac
-case "${EIDOLON_KERNEL:-lineage}" in lineage|rebuilt) ;; *[!0-9]*|"") die "--kernel: lineage, rebuilt or a run id" ;; esac
+case "${EIDOLON_KERNEL:-rebuilt}" in lineage|rebuilt) ;; *[!0-9]*|"") die "--kernel: lineage, rebuilt or a run id" ;; esac
 
 # --- This checkout up to date (once; a changed script starts again) -----------
 if [ -z "${EIDOLON_NO_PULL:-}" ] && [ -z "${EIDOLON_INSTALL_PULLED:-}" ] && [ -d "$HERE/.git" ]; then

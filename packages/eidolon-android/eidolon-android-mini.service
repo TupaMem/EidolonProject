@@ -1,0 +1,27 @@
+[Unit]
+Description=Small Android for app windows
+Documentation=https://github.com/TupaMem/EidolonProject
+# Off by default, it keeps about 1 GB of RAM: systemctl enable --now eidolon-android-mini
+After=local-fs.target
+Conflicts=eidolon-android.service
+ConditionPathExists=/var/lib/eidolon/android/images
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/lib/eidolon/eidolon-android-mini stop
+ExecStartPre=-/usr/lib/eidolon/eidolon-android-mounts stop
+ExecStart=/usr/lib/eidolon/eidolon-android-mounts start
+ExecStart=/usr/lib/eidolon/eidolon-android-mini start
+ExecStart=/usr/lib/eidolon/eidolon-android-mini graphics
+ExecStart=/usr/lib/eidolon/eidolon-android-mini keys
+ExecStart=/usr/lib/eidolon/eidolon-android-mini framework
+# The menu entries, once the framework is up (about 3 minutes).
+ExecStartPost=-/bin/sh -c 'n=0; while [ $n -lt 40 ]; do /usr/lib/eidolon/eidolon-android-mini desktop 2>/dev/null && exit 0; n=$((n+1)); sleep 10; done; exit 1'
+ExecStop=/usr/lib/eidolon/eidolon-android-mini stop
+ExecStopPost=-/usr/lib/eidolon/eidolon-android-mounts stop
+TimeoutStartSec=900
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

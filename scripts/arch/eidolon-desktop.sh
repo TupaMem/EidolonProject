@@ -84,7 +84,9 @@ files() {
     # backlight() there turned the screen back on right after the UI slept.
     printf '%s\n%s%s%s\n' "# eidolon-desktop (profile data): connectors that are never a screen stay off," \
         "$rules" \
-        "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP\", GROUP=\"video\", MODE=\"0660\"
+        "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP|qcom,system|qcom,display\", GROUP=\"video\", MODE=\"0660\"
+KERNEL==\"kgsl-3d0\", MODE=\"0666\"
+KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\"
 " \
         "ACTION==\"add\", SUBSYSTEM==\"backlight\", RUN+=\"/usr/bin/chgrp video /sys/class/backlight/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/backlight/%k/brightness\", RUN+=\"/usr/local/bin/eidolon-desktop backlight\"
 " \
@@ -129,6 +131,8 @@ hyprphone_setup() {
     if [ -n "$user" ] && [ "$user" != root ]; then
         id "$user" >/dev/null 2>&1 || die "no user $user"
         home="$(getent passwd "$user" | cut -d: -f6)"
+        # Unpacked as root; install.sh builds in the archive as the user and needs to write there.
+        chown -R "$user" "$src"
         runuser -u "$user" -- env HOME="$home" USER="$user" \
             bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE" ||
             die "hyprphone install failed for $user"
@@ -163,6 +167,24 @@ RULES
     chmod 0644 /etc/polkit-1/rules.d/49-eidolon-power.rules
 }
 
+# The screen goes off after a minute without a touch or key, the way the power
+# key turns it off. The shell's "keep awake" switch holds it on.
+idle_setup() {
+    local user="${1:-root}" home
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    [ -n "$home" ] || home="${HOME:-/root}"
+    mkdir -p "$home/.config/hypr" "$home/.config/systemd/user/graphical-session.target.wants"
+    [ -e "$home/.config/hypr/hypridle.conf" ] || cat > "$home/.config/hypr/hypridle.conf" <<'IDLE'
+# Seconds without input before the screen goes off.
+listener {
+    timeout = 60
+    on-timeout = ~/.local/bin/hyprphone-screen off
+}
+IDLE
+    ln -sfn /usr/lib/systemd/user/hypridle.service "$home/.config/systemd/user/graphical-session.target.wants/hypridle.service"
+    [ "$user" = root ] || chown -hR "$user:" "$home/.config/hypr" "$home/.config/systemd"
+}
+
 setup() {
     local set="${1:-desktop}" comp user home="" uid="" gid="" ud l
     local links dirs seat
@@ -189,6 +211,7 @@ setup() {
     getent group input >/dev/null || groupadd -r input
     if [ "$comp" = hyprland ]; then
         hyprphone_setup "$user"
+        idle_setup "$user"
     fi
     mkdir -p /etc/eidolon
     if [ -n "$uid" ]; then
@@ -335,6 +358,12 @@ session() {
     # and Hyprland failed to open it five times. The desktop user needs the video and input groups.
     [ -e "$DRM_CARD" ] && chgrp video "$DRM_CARD" && chmod 0660 "$DRM_CARD" || true
     for e in /dev/input/event*; do [ -e "$e" ] && chgrp input "$e" && chmod 0660 "$e" || true; done
+    # udevd missed the backlight add event after boot (2026-12-21): the panel light stayed root:root 0644.
+    for b in /sys/class/backlight/*; do [ -e "$b/brightness" ] && chgrp video "$b/brightness" && chmod 0660 "$b/brightness" || true; done
+    # SPR (docs/DISPLAY_SPR.md): the CRTC property goes on before Hyprland's first commit. An older binary
+    # takes "--spr" as a device and waits; the timeout ends it.
+    ui=/usr/lib/eidolon/eidolon-ui; [ -x "$ui" ] || ui=/usr/local/bin/eidolon-ui
+    [ -x "$ui" ] && timeout 10 "$ui" --spr || true
     sleep 1
     if [ -z "$user" ] || [ "$user" = root ] || ! id "$user" >/dev/null 2>&1; then
         HOME=/root exec "$0" run

@@ -1,0 +1,10 @@
+[Unit]
+Description=Small Android: one request of the desktop user
+
+[Service]
+ExecStart=/usr/lib/eidolon/eidolon-android-ctl
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# The window and the touch server it starts outlive the request.
+KillMode=process

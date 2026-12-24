@@ -87,9 +87,10 @@ mirrors itself. Our own packages (the GPU driver `eidolon-turnip-kgsl`,
 needs one, the phone builds it itself after its `pacman -Syu`
 (`eidolon-build`, also by hand over SSH). The Android set also downloads the
 small Android's binaries (`eidolon-composer`, `eidolon-binder-stub`,
-`eidolon-aaudio-sink`) from this repository's release
-[`android-tools`](https://github.com/TupaMem/EidolonProject/releases/tag/android-tools),
-which `android-tools.yml` publishes (`eidolon-android-fetch`). What the phone
+`eidolon-aaudio-sink`, `eidolon-audio-init`, `eidolon-keymint`) from this repository's release
+`android-tools-VERSION`, which `android-tools.yml` publishes
+(`eidolon-android-fetch`; version and checksums are in
+[`android-tools.lock`](packages/eidolon-android/android-tools.lock)). What the phone
 built comes back to the PC's `~/.cache/eidolon/pkgs` while the script runs,
 so the next root carries it and the phone does not build it again.
 
@@ -104,7 +105,7 @@ Optional switches:
 | --- | --- |
 | `EIDOLON_BOOT` | `direct` (default) or `kexec` (the older stage 1 path) |
 | `EIDOLON_ROOT_IN_IMAGE` | `0` (default), `auto` or `1`: the root over USB or inside the image |
-| `EIDOLON_KERNEL=rebuilt` | the rebuilt kernel instead of LineageOS's (not tried with direct boot) |
+| `EIDOLON_KERNEL=lineage` | LineageOS's own kernel instead of the newest rebuilt one (the default; not tried with direct boot) |
 | `EIDOLON_COPROC=0` | do not start the DSPs at boot |
 | `EIDOLON_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |
 | `EIDOLON_ROOT_TRIM=0`, `EIDOLON_EROFS_OPTS` | keep the root whole; other erofs options |
@@ -150,7 +151,8 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 4. The universal layer: one engine with SoC and device profiles
    ([`docs/UNIVERSAL_LAYER.md`](docs/UNIVERSAL_LAYER.md)); `eidolon-doctor` is
    the first piece of its hardware probe.
-5. The modem through ModemManager, sound, a mobile desktop.
+5. Mobile data on the phone ([`docs/MOBILE_DATA.md`](docs/MOBILE_DATA.md):
+   written, not run yet), sound, a mobile desktop.
 
 ## Repository
 

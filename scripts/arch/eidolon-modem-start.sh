@@ -189,3 +189,9 @@ elif [ -w /sys/kernel/cnss/fs_ready ]; then
     while [ "$i" -lt 30 ] && ! wlan_up; do sleep 0.5; i=$((i + 1)); done
     ip -br link | grep -i wlan || say "no wlan interface yet"
 fi
+
+# Mobile data: open the modem's data pipes (docs/MOBILE_DATA.md). Under systemd
+# udev has done it when the interface appeared, and this finds it open.
+if command -v eidolon-rmnet >/dev/null; then
+    say "$(eidolon-rmnet setup 2>&1)"
+fi

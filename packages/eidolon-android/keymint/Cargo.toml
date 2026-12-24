@@ -1,0 +1,24 @@
+# AOSP's own software KeyMint (hardware/interfaces/security/keymint/aidl/default,
+# the "nonsecure" reference service), built with cargo and the NDK instead of
+# a whole AOSP tree. No source of it is here: ci/android/build_keymint.sh puts
+# the pinned AOSP checkouts and what aidl generates in aosp/, and these
+# manifests only say how the pieces fit together, as the Android.bp files do.
+[workspace]
+resolver = "2"
+members = ["service", "crypto", "ta-nonsecure"]
+exclude = ["aosp"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[patch.crates-io]
+kmr-derive = { path = "aosp/keymint/derive" }
+kmr-common = { path = "aosp/keymint/common" }
+kmr-crypto-boring = { path = "aosp/keymint/boringssl" }
+kmr-ta = { path = "aosp/keymint/ta" }
+kmr-tests = { path = "aosp/keymint/tests" }
+kmr-wire = { path = "aosp/keymint/wire" }

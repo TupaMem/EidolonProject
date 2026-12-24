@@ -593,7 +593,7 @@ class DesktopSetTests(unittest.TestCase):
                          # rescue picker with cargo (git comes with the base set)
                          "rust",
                          # the status bar battery icon (D-Bus starts upowerd on demand)
-                         "upower"):
+                         "upower", "eidolon-aquamarine"):
                 self.assertIn(want, pkgs)
             self.assertNotIn("pipewire", pkgs)
             self.assertNotIn("eidolon-turnip-kgsl", pkgs)
@@ -626,7 +626,7 @@ class DesktopSetTests(unittest.TestCase):
             self.assertIn("AttrEventCode=-ABS_PRESSURE;-ABS_MT_WIDTH_MAJOR;-ABS_MT_PRESSURE;", q)
             r = (Path(d) / "usr/lib/udev/rules.d/71-eidolon-desktop.rules").read_text()
             self.assertIn('KERNEL=="card*-Virtual-1", ATTR{status}="off"', r)
-            self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"', r)
+            self.assertIn('SUBSYSTEM=="dma_heap", KERNEL=="system|qcom,system|qcom,display", GROUP="video", MODE="0660"', r)
             self.assertIn('ACTION=="add", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/bin/chmod 0660 '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/local/bin/eidolon-desktop backlight"', r)
@@ -708,6 +708,16 @@ class DesktopSetTests(unittest.TestCase):
                 "trigger --action=add --subsystem-match=input",
                 "trigger --action=add --subsystem-match=backlight",
             ])
+
+    def test_hyprphone_tree_belongs_to_the_desktop_user_before_its_installer(self) -> None:
+        # 2026-12-21: the archive is unpacked as root, and hyprphone's install.sh
+        # builds its Rust tools in it as the desktop user: cargo failed with
+        # Permission denied at .../touch/targetXXXX and the setup failed.
+        src = self.DESKTOP.read_text()
+        fn = src[src.index("hyprphone_setup() {"):src.index("\nsetup() {")]
+        self.assertIn('chown -R "$user" "$src"', fn)
+        self.assertLess(fn.index('chown -R "$user" "$src"'),
+                        fn.index('runuser -u "$user" -- env HOME="$home" USER="$user"'))
 
     def test_root_and_host_carry_it(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()

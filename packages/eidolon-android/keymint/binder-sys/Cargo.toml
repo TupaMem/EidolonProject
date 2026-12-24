@@ -1,0 +1,20 @@
+[package]
+name = "aosp-binder-ndk-sys"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+build = "build.rs"
+
+[lib]
+name = "binder_ndk_sys"
+path = "../aosp/native/libs/binder/rust/sys/lib.rs"
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+libc = "0.2.159"
+
+[build-dependencies]
+bindgen = "0.70.1"

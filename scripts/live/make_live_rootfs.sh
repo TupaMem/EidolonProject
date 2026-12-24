@@ -124,7 +124,7 @@ ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 EIDOLON_SETUP="$ARCH_SCRIPTS/eidolon-setup.sh"
 for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-pacman-init.sh \
          eidolon-firstboot.sh eidolon-logs.sh eidolon-klog.sh eidolon-doctor.sh eidolon-netd.sh eidolon-wifi.sh \
-         eidolon-diag.sh eidolon-app.sh eidolon-build.sh eidolon-android-fetch.sh; do
+         eidolon-diag.sh eidolon-app.sh eidolon-power.sh eidolon-build.sh eidolon-android-fetch.sh; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
 # Where this root came from, for /etc/eidolon-release (stage 2 adds the boot's
@@ -140,6 +140,13 @@ OLD_NAMES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/old-names-root.sh"
 # The sources of our packages, so the phone builds them itself (eidolon-build).
 PKG_SRC_DIR="$REPO_DIR/packages"
 export PKG_SRC_DIR
+# profile: the phone this root is for, a file in profiles/device; its [match]
+# names the SoC profile. eidolon-power reads both on the phone.
+DEVICE_PROFILE="$REPO_DIR/profiles/device/${EIDOLON_DEVICE:-oneplus-dodge}.toml"
+[ -f "$DEVICE_PROFILE" ] || die "no $DEVICE_PROFILE"
+SOC_PROFILE="$REPO_DIR/profiles/soc/$(sed -n 's/^soc = "\([a-z0-9._-]*\)".*/\1/p' "$DEVICE_PROFILE" | head -n 1).toml"
+[ -f "$SOC_PROFILE" ] || die "no SoC profile for $DEVICE_PROFILE"
+export DEVICE_PROFILE SOC_PROFILE
 export RELEASE_BUILD EIDOLON_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS OLD_NAMES_ROOT
 export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR EIDOLON_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS EIDOLON_UI_BIN EIDOLON_LOCAL_PKGS
 
@@ -332,18 +339,21 @@ MARK
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-modem-start.sh" "$root/usr/local/bin/eidolon-modem-start"
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-pacman-init.sh" "$root/usr/local/bin/eidolon-pacman-init"
     # First setup, logs and the health check, the same under both inits.
-    for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app eidolon-build eidolon-android-fetch; do
+    for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app eidolon-build eidolon-android-fetch eidolon-power; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
     mkdir -p "$root/var/log/eidolon" "$root/var/lib/eidolon" "$root/usr/lib/eidolon"
+    install -D -m 0644 "$DEVICE_PROFILE" "$root/usr/lib/eidolon/profile/device.toml"
+    install -D -m 0644 "$SOC_PROFILE" "$root/usr/lib/eidolon/profile/soc.toml"
     printf "%s\n" "$RELEASE_BUILD" > "$root/usr/lib/eidolon/release.build"
     # busybox init (stock LineageOS kernel): stage 2 reads this list and runs
     # each line inside this root ("once" or "respawn", then the command).
     printf "%s\n" "# kind command (stage 2 runs these in this root under busybox init)" \
         "respawn /usr/local/bin/eidolon-klog" "respawn /usr/local/bin/eidolon-netd udev" \
         "respawn /usr/local/bin/eidolon-netd dbus" "respawn /usr/local/bin/eidolon-netd wpa" \
-        "respawn /usr/local/bin/eidolon-netd nm" \
+        "respawn /usr/local/bin/eidolon-netd nm" "respawn /usr/local/bin/eidolon-netd mm" \
         "once /usr/local/bin/eidolon-firstboot" "once /usr/local/bin/eidolon-modem-auto" \
+        "once /usr/local/bin/eidolon-power daemon" \
         > "$root/usr/lib/eidolon/inittab"
     # The on-screen installer: package sets (ID, ticked or not, title,
     # packages), and the marker that makes eidolon-firstboot wait for it.
@@ -377,7 +387,10 @@ MARK
     printf "%s\n" "# packages eidolon-firstboot adds at its pacman -Syu" $FIRSTBOOT_PKGS \
         > "$root/usr/lib/eidolon/firstboot.pkgs"
     # NetworkManager leaves the USB link alone (SSH runs over it) and the
-    # modem data links to ModemManager later. DNS stays the public servers
+    # interface of the modem driver (rmnet_ipa0): it would take that down, and
+    # the kernel crashes when it is brought up a second time. Mobile data runs
+    # over qmapmux* links, which ModemManager hands to NetworkManager
+    # (docs/MOBILE_DATA.md). DNS stays the public servers
     # of eidolon-pacman-init, which work over USB and Wi-Fi alike. Wi-Fi power
     # save is off: on this phone it holds TCP cwnd near 10 on long paths
     # (~0.4 MB/s on, 3-5 MB/s off, 2026-12-19).
@@ -401,6 +414,11 @@ MARK
         > "$u/eidolon-klog.service"
     ln -sf ../eidolon-firstboot.service "$u/multi-user.target.wants/eidolon-firstboot.service"
     ln -sf ../eidolon-klog.service "$u/multi-user.target.wants/eidolon-klog.service"
+    # Limits by temperature and while the screen is off (docs/POWER.md). After
+    # the governor switch, which waits for SSH: build 35 hung before USB.
+    printf "[Unit]\nDescription=eidolon limits by temperature and while the screen is off\nAfter=eidolon-governor.service\n\n[Service]\nExecStart=/usr/local/bin/eidolon-power daemon\nRestart=on-failure\nRestartSec=30\nNice=-5\n\n[Install]\nWantedBy=multi-user.target\n" \
+        > "$u/eidolon-power.service"
+    ln -sf ../eidolon-power.service "$u/multi-user.target.wants/eidolon-power.service"
     printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n" > "$root/etc/systemd/journald.conf.d/eidolon.conf"
     # Android-like resource control with upstream systemd: the user manager
     # gets MemoryHigh/MemoryMax; oomd watches its memory pressure and kills
@@ -449,6 +467,7 @@ eidolon-doctor: what came up (USB, net, DSPs, battery, screen, touch, GPU, Wi-Fi
 eidolon-logs: every log of this boot in one archive (the PC script pulls it).
 eidolon-diag [-w S] [-c S] -- CMD: run a diagnostic with wall/CPU limits and low uclamp.
 eidolon-app [--background] -- CMD: run an app in its own user scope (freeze/thaw, oomd).
+eidolon-power status: temperatures, limits and what keeps the phone awake.
 pacman sets itself up once there is internet: a full pacman -Syu plus
 NetworkManager (eidolon-firstboot --status). Wi-Fi: eidolon-wifi, eidolon-wifi NAME.
 Kernel log: /var/log/eidolon/kernel.log. Release: /etc/eidolon-release.

@@ -190,14 +190,14 @@ if [ -n "${EIDOLON_FIRMWARE_ZIP:-}" ]; then
 fi
 
 # --- Kernel: LineageOS's own, or the rebuilt one -------------------------------
-# EIDOLON_KERNEL=lineage (default): the official kernel and modules; busybox runs
+# EIDOLON_KERNEL=lineage: the official kernel and modules; busybox runs
 # the Arch root, since that kernel has no FHANDLE or DEVTMPFS.
-# EIDOLON_KERNEL=rebuilt (newest successful linux-kernel-build run) or a run id:
+# EIDOLON_KERNEL=rebuilt (default: newest successful linux-kernel-build run) or a run id:
 # the same LineageOS kernel rebuilt with those options and its modules built
 # from source. The installer runs first under busybox and systemd takes over
 # PID 1 when the install is done (EIDOLON_INIT=systemd: systemd at once). The
 # module lists stay LineageOS's.
-KERNEL_MODE="${EIDOLON_KERNEL:-lineage}"
+KERNEL_MODE="${EIDOLON_KERNEL:-rebuilt}"
 KERNEL_ARGS=(--stock-boot "$STOCK/images/boot.img"); MODS="$STOCK/modules"; INIT=busybox; KTAG=""
 case "$KERNEL_MODE" in
     lineage) ;;
@@ -215,7 +215,7 @@ case "$KERNEL_MODE" in
             # the kernel inside is the same.
             KART="$(gh api "repos/$GH_REPO/actions/runs/$KRUN/artifacts" \
                 --jq "[.artifacts[] | select(.name | startswith(\"eidolon-linux-kernel-\") or startswith(\"$(old_name eidolon-linux-kernel-)\")) | select(.expired | not)][0].name")"
-            [ -n "$KART" ] && [ "$KART" != null ] || die "Kernel run $KRUN has no eidolon-linux-kernel artifact (they expire after 14 days)."
+            [ -n "$KART" ] && [ "$KART" != null ] || die "Kernel run $KRUN has no eidolon-linux-kernel artifact (they expire after 90 days)."
             say "downloading the rebuilt kernel $KART (run $KRUN)"
             rm -rf -- "$KDIR.part"
             gh run download "$KRUN" -R "$GH_REPO" -n "$KART" -D "$KDIR.part"

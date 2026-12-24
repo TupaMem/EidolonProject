@@ -1,0 +1,15 @@
+# The data interfaces of a Qualcomm modem on the downstream kernel, for
+# ModemManager (docs/MOBILE_DATA.md). They are virtual devices with nothing in
+# sysfs that ties them to the modem, so eidolon-rmnet says it, from the phone's
+# profile. It prints nothing for any other interface or phone.
+ACTION=="remove", GOTO="eidolon_rmnet_end"
+SUBSYSTEM!="net", GOTO="eidolon_rmnet_end"
+KERNEL!="rmnet*|qmapmux*", GOTO="eidolon_rmnet_end"
+
+IMPORT{program}="/usr/bin/eidolon-rmnet udev $name"
+
+# Opens the pipes at boot, and again for the new interface of a modem that
+# restarted.
+ENV{EIDOLON_RMNET}=="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="eidolon-rmnet.service"
+
+LABEL="eidolon_rmnet_end"

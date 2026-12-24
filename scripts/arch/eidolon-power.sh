@@ -1,0 +1,729 @@
+#!/usr/bin/env bash
+# eidolon-power: what Android's thermal engine and power manager do for heat
+# and battery life, for Arch on the phone's kernel (docs/POWER.md).
+#
+#   eidolon-power daemon         limits by temperature and while the screen is off
+#   eidolon-power status         temperatures, limits and what keeps the phone awake
+#   eidolon-power measure [SEC]  read-only: average load, clocks, heat and battery draw
+#   eidolon-power trial [SEC [LEVEL...]]  on battery, screen dark: measure without the
+#                                daemon, with it (at each dark LEVEL), without, SEC seconds each
+#   eidolon-power suspend-test STAGE  one step of the kernel's own suspend test:
+#                                freezer, devices, platform, processors, core, or real
+#                                (asleep for 30 s)
+#   eidolon-power suspend-trial  all of them in turn with the cable pulled, up to the
+#                                first that fails; scripts/host/eidolon-suspend-try.sh
+#   eidolon-power sleep-trial [MIN]  asleep for MIN minutes with the cable pulled: what the
+#                                battery lost, how deep the chip slept, what woke it
+#
+# It only ever asks for less than the kernel allows. The CPU limit is
+# scaling_max_freq and the GPU's is max_pwrlevel: for both the kernel takes the
+# stricter of ours and its own thermal limit, so neither can loosen it. Cooling
+# devices, trip points and charging are never written.
+#
+# All facts about the chip and the phone come from the profiles
+# (profiles/soc, profiles/device; [power] and [power.cap], the phone's own
+# values first), in /usr/lib/eidolon/profile on the phone. Without a profile
+# nothing is limited.
+set -u
+LC_ALL=C; export LC_ALL
+
+SYS="${EIDOLON_POWER_SYS:-/sys}"
+PROC="${EIDOLON_POWER_PROC:-/proc}"
+RUN="${EIDOLON_POWER_RUN:-/run/eidolon/power}"
+PROFILE="${EIDOLON_POWER_PROFILE:-/usr/lib/eidolon/profile}"
+KMSG="${EIDOLON_POWER_KMSG:-/dev/kmsg}"
+PACMAN_LOCK="${EIDOLON_POWER_PACMAN_LOCK:-/var/lib/pacman/db.lck}"
+
+ANDROID="${EIDOLON_POWER_ANDROID:-/usr/lib/eidolon/eidolon-android-mini}"
+ACG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"
+
+say() { echo "eidolon-power: $*"; { echo "eidolon-power: $*" > "$KMSG"; } 2>/dev/null || true; }
+die() { echo "eidolon-power: $*" >&2; exit 1; }
+
+rd() {  # FILE: its first line in $V, without a fork; empty if it cannot be read
+    V=""
+    { IFS= read -r V < "$1"; } 2>/dev/null || [ -n "$V" ]
+}
+int() { case "$1" in ''|-|*[!0-9-]*|?*-*) return 1 ;; esac; }
+put() {  # FILE VALUE: never blocks for long (a cpufreq write hung build 35)
+    timeout 10 sh -c 'echo "$2" > "$1"' sh "$1" "$2" 2>/dev/null || { say "could not write $2 to $1"; return 1; }
+}
+
+prof() {  # SECTION KEY DEFAULT: a number, a string or a one-line list from the profiles
+    local f out
+    for f in "$PROFILE/device.toml" "$PROFILE/soc.toml"; do
+        [ -r "$f" ] || continue
+        out="$(awk -v s="[$1]" -v k="$2" '
+            /^[ \t]*\[/ { sub(/[ \t]*(#.*)?$/, ""); on = ($0 == s); next }
+            on && index($0, "=") {
+                key = $0; sub(/[ \t]*=.*/, "", key); sub(/^[ \t]*/, "", key)
+                if (key != k) next
+                v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]*#.*$/, "", v)
+                gsub(/[][",]/, " ", v); gsub(/[ \t]+/, " ", v); sub(/^ /, "", v); sub(/ $/, "", v)
+                print v; exit
+            }' "$f")"
+        [ -z "$out" ] || { echo "$out"; return; }
+    done
+    echo "$3"
+}
+
+settings() {
+    GPU="$SYS/class/kgsl/$(prof power gpu none)"
+    WIFI="$(prof wifi interface "")"
+    CPU_HOT="$(prof power cpu_hot 0)"; CPU_COOL="$(prof power cpu_cool 0)"
+    BATT_HOT="$(prof power battery_hot 0)"; BATT_COOL="$(prof power battery_cool 0)"
+    DARK_LEVEL="${EIDOLON_POWER_DARK_LEVEL:-$(prof power dark_level 0)}"; DARK_AFTER="$(prof power dark_after 10)"
+    ANDROID_AFTER="${EIDOLON_POWER_ANDROID_AFTER:-$(prof power android_after 0)}"
+    SUSPEND="$(prof power suspend off)"
+    [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
+    SUSPEND_AFTER="$(prof power suspend_after 60)"
+    SUSPEND_WIFI="$(prof power suspend_wifi off)"
+    # Globs of thermal zone types.
+    ZONE_GLOBS="$(prof power zones "")"
+    GPU_CAPS="$(prof power.cap gpu "0")"
+    local v
+    ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
+    int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER"; do
+        int "$v" || die "profile: '$v' in [power] is not a number"
+    done
+    [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
+    MAX_LEVEL=0
+    ZONES=(); POLICIES=(); CAPS=()
+    local z g p c n
+    set -f; local globs=($ZONE_GLOBS); set +f
+    for z in "$SYS"/class/thermal/thermal_zone*; do
+        rd "$z/type" || continue
+        for g in "${globs[@]}"; do
+            # shellcheck disable=SC2053
+            if [[ "$V" == $g ]]; then ZONES+=("$z/temp"); break; fi
+        done
+    done
+    for p in "$SYS"/devices/system/cpu/cpufreq/policy*; do
+        [ -e "$p/scaling_max_freq" ] || continue
+        c="$(prof power.cap "${p##*/}" "")"
+        [ -n "$c" ] || continue
+        for n in $c; do int "$n" && [ "$n" -ge 10 ] && [ "$n" -le 100 ] || die "profile: '$n' in [power.cap] is not 10 to 100 percent"; done
+        for n in $GPU_CAPS; do int "$n" && [ "$n" -ge 0 ] || die "profile: '$n' in [power.cap] gpu is not a number of steps"; done
+        POLICIES+=("$p"); CAPS+=("$c")
+        set -- $c; [ $(($# - 1)) -le "$MAX_LEVEL" ] || MAX_LEVEL=$(($# - 1))
+    done
+}
+
+hottest() {  # the hottest of the profile's zones in whole degrees, in $T; 0 if none reads
+    local f; T=0
+    for f in "${ZONES[@]}"; do
+        rd "$f" && int "$V" || continue
+        V=$((V / 1000))
+        [ "$V" -gt "$T" ] && [ "$V" -lt 150 ] && T=$V
+    done
+}
+battery() {  # the battery's folder in $B
+    local s; B=""
+    for s in "$SYS"/class/power_supply/*; do
+        rd "$s/type" && [ "$V" = Battery ] && [ -e "$s/capacity" ] && { B="$s"; return 0; }
+    done
+    return 1
+}
+battery_temp() {  # in whole degrees, in $T; 0 if there is none
+    T=0; battery && rd "$B/temp" && int "$V" && T=$((V / 10))
+    [ "$T" -lt 100 ] || T=0
+}
+external() {  # power from outside: a charger, a PC or a wireless pad
+    local s
+    for s in "$SYS"/class/power_supply/*; do
+        rd "$s/type" || continue
+        [ "$V" != Battery ] && rd "$s/online" && [ "$V" = 1 ] && return 0
+    done
+    return 1
+}
+dark() {  # every backlight at 0: how the screen is switched off here, never DPMS
+    local b some=1
+    for b in "$SYS"/class/backlight/*; do
+        rd "$b/brightness" || continue
+        [ "$V" = 0 ] || return 1
+        some=0
+    done
+    return $some
+}
+uptime_s() { rd "$PROC/uptime"; NOW="${V%%.*}"; int "$NOW" || NOW=0; }
+
+pick() {  # LEVEL VALUES...: the value for this level, the last one if there are fewer
+    local l="$1"; shift
+    [ "$l" -lt $# ] || l=$(($# - 1))
+    shift "$l"; PICK="$1"
+}
+
+gpu_base() {  # the GPU's own top level, kept over a restart of the daemon
+    if ! rd "$RUN/gpu-base" || ! int "$V"; then
+        rd "$GPU/max_pwrlevel" && int "$V" || return 1
+        echo "$V" > "$RUN/gpu-base"
+    fi
+    GPU_BASE="$V"
+}
+
+apply() {  # LEVEL: 0 is no limit
+    local i f n
+    for i in "${!POLICIES[@]}"; do
+        # shellcheck disable=SC2086
+        pick "$1" ${CAPS[$i]}
+        rd "${POLICIES[$i]}/cpuinfo_max_freq" && int "$V" || continue
+        f=$((V / 100 * PICK))
+        [ "$PICK" != 100 ] || f=$V
+        put "${POLICIES[$i]}/scaling_max_freq" "$f"
+    done
+    if [ -e "$GPU/max_pwrlevel" ] && gpu_base; then
+        # shellcheck disable=SC2086
+        pick "$1" $GPU_CAPS
+        n=$((GPU_BASE + PICK))
+        rd "$GPU/num_pwrlevels" && int "$V" && [ "$n" -ge "$V" ] && n=$((V - 1))
+        put "$GPU/max_pwrlevel" "$n"
+    fi
+    LEVEL="$1"
+    echo "$1" > "$RUN/level"
+}
+
+wifi_save() {  # on|off
+    [ -n "$WIFI" ] && [ -d "$SYS/class/net/$WIFI" ] && command -v iw > /dev/null || return 0
+    timeout 10 iw dev "$WIFI" set power_save "$1" 2>/dev/null || true
+}
+
+wifi_stay() {  # Wi-Fi keeps its connection asleep. Without a wake trigger the kernel leaves the
+    # network on the way to sleep, and the driver's wake locks for that call the sleep off.
+    # The driver only looks at whether there is a trigger. Set before each sleep: a restart of the driver forgets it.
+    [ -n "$WIFI" ] && command -v iw > /dev/null && rd "$SYS/class/net/$WIFI/phy80211/name" && [ -n "$V" ] || return 1
+    timeout 10 iw phy "$V" wowlan enable any 2>/dev/null || timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null
+}
+
+# suspend_wifi: sleep that a magic packet ends, also with a cable in (docs/POWER.md).
+# Without a connection nothing but the power key would wake it: then as before.
+wifi_wake() {
+    [ "$SUSPEND_WIFI" = on ] && [ -n "$WIFI" ] && command -v iw > /dev/null &&
+        rd "$SYS/class/net/$WIFI/operstate" && [ "$V" = up ] &&
+        rd "$SYS/class/net/$WIFI/phy80211/name" && [ -n "$V" ]
+}
+usb_host() {  # something is plugged into the phone: taking the port away would drop it
+    local r
+    for r in "$SYS"/class/usb_role/*/role; do rd "$r" && [ "$V" = host ] && return 0; done
+    return 1
+}
+
+# What a sleep changes, put back by undo_sleep (also when the daemon is stopped).
+UNDO=()
+undo_sleep() {
+    local i n
+    for ((i = ${#UNDO[@]} - 1; i >= 0; i--)); do
+        for n in 1 2 3 4 5; do eval "${UNDO[$i]}" && break; sleep 1; done
+    done
+    UNDO=()
+}
+change() {  # FILE OLD NEW: write NEW now, OLD on the way back
+    put "$1" "$3" && UNDO+=("put $(printf '%q %q' "$1" "$2")")
+}
+
+wifi_sleep() {
+    local f v n mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
+    rd "$SYS/class/net/$WIFI/phy80211/name"
+    if ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
+        say "no wake by Wi-Fi: not sleeping"; return
+    fi
+    # USB: as a PC's device the controller refuses to suspend (dwc3, -16). The
+    # gadget goes first and comes back last.
+    for f in "$SYS"/kernel/config/usb_gadget/*/UDC; do
+        rd "$f" && [ -n "$V" ] || continue
+        v="$V"; change "$f" "$v" ""
+    done
+    for f in "$SYS"/class/usb_role/*/role; do
+        rd "$f" && [ "$V" = device ] && change "$f" device none
+    done
+    # Multicast of the network (mDNS, IPv6) woke it every few seconds.
+    rd "$v6" && [ "$V" = 0 ] && change "$v6" 0 1
+    if rd "$SYS/class/net/$WIFI/flags" && (((V & 0x1000) != 0)) && command -v ip > /dev/null; then
+        timeout 10 ip link set "$WIFI" multicast off && UNDO+=("ip link set $(printf %q "$WIFI") multicast on")
+    fi
+    # The Wi-Fi chip wakes the phone only from s2idle, never from deep.
+    if rd "$SYS/power/mem_sleep"; then
+        mem="${V#*[}"; mem="${mem%%]*}"; change "$SYS/power/mem_sleep" "$mem" s2idle
+    fi
+    # Not systemctl suspend: it returns before the sleep, and all this must hold until the wake.
+    # No wakeup_count: a cable holds a wake lock ("wired wakelock"), and reading the count waits for it.
+    # A packet on the way in calls the sleep off; a few seconds later it goes through.
+    for n in 1 2 3 4 5; do
+        sleep 2
+        { echo mem > "$SYS/power/state"; } 2>/dev/null && break
+        say "the kernel did not suspend"
+    done
+    undo_sleep
+    say "awake"
+}
+
+awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing speaks against it
+    WHY=""
+    if wifi_wake; then
+        if usb_host; then WHY="a USB device is attached"; return 0; fi
+    elif external; then WHY="external power"; return 0; fi
+    if [ -e "$PACMAN_LOCK" ]; then WHY="pacman is running"; return 0; fi
+    # An SSH session: port 22 (0016) on this side, established (01).
+    if awk '$2 ~ /:0016$/ && $4 == "01" { found = 1 } END { exit !found }' "$PROC/net/tcp" "$PROC/net/tcp6" 2>/dev/null; then
+        WHY="an SSH session"; return 0
+    fi
+    if [ -d /run/systemd/system ] && command -v systemd-inhibit > /dev/null &&
+        systemd-inhibit --list --no-legend --no-pager 2>/dev/null | awk '/sleep/ && $NF == "block" { f = 1 } END { exit !f }'; then
+        WHY="a program holds a sleep inhibitor"; return 0
+    fi
+    return 1
+}
+
+sleep_now() {
+    local count
+    say "suspend"
+    if wifi_wake; then wifi_sleep; return; fi
+    wifi_stay || true
+    if [ -d /run/systemd/system ]; then
+        systemctl suspend || say "systemctl suspend failed"
+    else
+        # The kernel's own race check: a wakeup since the count was read stops it.
+        rd "$SYS/power/wakeup_count" || return 0
+        count="$V"
+        { echo "$count" > "$SYS/power/wakeup_count"; } 2>/dev/null && { echo mem > "$SYS/power/state"; } 2>/dev/null ||
+            say "the kernel did not suspend"
+    fi
+}
+
+# Waiting: a change of a backlight ends it at once (the limit must be gone
+# when the screen comes on), without looking every second.
+EV=""; EVPID=""
+watch_backlight() {
+    [ "${EIDOLON_POWER_NO_UDEV:-0}" != 1 ] && command -v udevadm > /dev/null || return 0
+    exec {EV}< <(exec udevadm monitor --kernel --subsystem-match=backlight 2>/dev/null)
+    EVPID=$!
+}
+nap() {  # SECONDS
+    local i=0
+    if [ -n "${EIDOLON_POWER_TICK:-}" ]; then sleep "$EIDOLON_POWER_TICK"; return; fi   # tests
+    if [ -n "$EV" ]; then
+        if IFS= read -r -t "$1" -u "$EV" _; then
+            # A slider sends many: take what is there already.
+            while [ "$i" -lt 200 ] && IFS= read -r -t 0.01 -u "$EV" _; do i=$((i + 1)); done
+            return 0
+        elif [ $? -gt 128 ]; then return 0; fi
+        say "no backlight events; looking every 3 s"
+        exec {EV}<&-; EV=""
+    fi
+    [ "$1" -le 3 ] || set -- 3
+    sleep "$1"
+}
+
+android_window() { pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null; }
+android_frozen() { rd "$ACG/cgroup.freeze" && [ "$V" = 1 ]; }
+# The small Android sleeps when nobody can see it: the screen is dark or its
+# window is not open, for ANDROID_AFTER seconds. $1: the screen is dark.
+# 0 (the default) never: Android's watchdog killed system_server after a long
+# sleep (2026-12-23, after 8 min), and nothing restarts it.
+android_sleep() {
+    if [ "$1" = 0 ] && android_window; then
+        AIDLE=""
+        ! android_frozen || { timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake"; }
+        return 0
+    fi
+    [ "$ANDROID_AFTER" -gt 0 ] || return 0
+    [ -n "$AIDLE" ] || AIDLE=$NOW
+    [ $((NOW - AIDLE)) -ge "$ANDROID_AFTER" ] && ! android_frozen || return 0
+    # Its first sleep takes half a minute: not in the way of the limits.
+    [ -z "$APID" ] || ! kill -0 "$APID" 2>/dev/null || return 0
+    # It refuses while still booting or at work (exec, install): again next time.
+    { timeout 90 "$ANDROID" freeze > /dev/null 2>&1 && say "Android asleep"; } &
+    APID=$!
+}
+
+# Android leaves RAM after ANDROID_UNLOAD seconds (0: never) without its window.
+# A dark screen alone keeps it: the app in the window would be lost.
+android_unload() {
+    local V=""
+    if [ "$ANDROID_UNLOAD" = 0 ] || android_window || ! grep -qs "^populated 1" "$ACG/cgroup.events"; then
+        UIDLE=""
+        return 0
+    fi
+    [ -n "$UIDLE" ] || UIDLE=$NOW
+    [ $((NOW - UIDLE)) -ge "$ANDROID_UNLOAD" ] || return 0
+    UIDLE=""   # refused (apps in RAM, still booting): asked again after as long
+    [ -z "$UPID" ] || ! kill -0 "$UPID" 2>/dev/null || return 0
+    { timeout 120 "$ANDROID" unload > /dev/null 2>&1 && say "Android unloaded"; } &
+    UPID=$!
+}
+
+daemon() {
+    settings
+    [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
+    mkdir -p "$RUN" || die "cannot make $RUN"
+    LEVEL=-1 RT_UNDO=()
+    AIDLE="" APID="" UIDLE="" UPID=""
+    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
+    trap 'exit 0' TERM INT HUP
+    release() {
+        local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
+        [ -z "$EVPID" ] || kill "$EVPID" 2>/dev/null
+        undo_sleep
+        UNDO=("${RT_UNDO[@]}"); undo_sleep
+        apply 0
+        [ "$saving" = 0 ] || wifi_save off
+        [ -z "$APID" ] || kill "$APID" 2>/dev/null
+        ! android_frozen || timeout 30 "$ANDROID" thaw > /dev/null 2>&1 || true
+        say "stopped, no limits"
+    }
+    trap release EXIT
+    # The kernel runs every real-time thread (display, GPU) at the top clock
+    # unless told otherwise; Android sets this to 0 too (docs/POWER.md).
+    local rt="$PROC/sys/kernel/sched_util_clamp_min_rt_default"
+    if rd "$rt" && [ "$V" != 0 ]; then change "$rt" "$V" 0; RT_UNDO=("${UNDO[@]}"); UNDO=(); fi
+    # Not before the boot's own governor switch (20 s after SSH): writing to
+    # cpufreq before USB was up hung build 35.
+    for ((i = 0; i < ${EIDOLON_POWER_WAIT:-120}; i++)); do
+        rd "${POLICIES[0]}/scaling_governor"; [ "$V" = performance ] || break
+        sleep 1
+    done
+    watch_backlight
+    say "limits from CPU/GPU $CPU_HOT C and battery $BATT_HOT C, dark level $DARK_LEVEL, suspend $SUSPEND, ${#ZONES[@]} zones"
+    while :; do
+        uptime_s
+        hottest; cpu=$T; battery_temp; batt=$T
+        # The chip heats and cools in seconds: one step each time.
+        if [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge "$CPU_HOT" ]; then [ "$cpu_level" -ge "$MAX_LEVEL" ] || cpu_level=$((cpu_level + 1))
+        elif [ "$cpu" -le "$CPU_COOL" ] && [ "$cpu_level" -gt 0 ]; then cpu_level=$((cpu_level - 1)); fi
+        # The battery stands for the case and takes minutes: one step a minute.
+        if [ $((NOW - batt_at)) -ge 60 ]; then
+            if [ "$BATT_HOT" -gt 0 ] && [ "$batt" -ge "$BATT_HOT" ]; then
+                [ "$batt_level" -ge "$MAX_LEVEL" ] || batt_level=$((batt_level + 1)); batt_at=$NOW
+            elif [ "$batt" -le "$BATT_COOL" ] && [ "$batt_level" -gt 0 ]; then batt_level=$((batt_level - 1)); batt_at=$NOW; fi
+        fi
+        if dark; then
+            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; skip=0; last_why=""; }
+        else is_dark=0; fi
+
+        want=$cpu_level
+        [ "$batt_level" -le "$want" ] || want=$batt_level
+        pause=10
+        if [ "$is_dark" = 1 ] && [ $((NOW - dark_at)) -ge "$DARK_AFTER" ] && ! external; then
+            [ "$want" -ge "$DARK_LEVEL" ] || want=$DARK_LEVEL
+            [ "$saving" = 1 ] || { saving=1; wifi_save on; }
+            pause=30
+        else
+            [ "$saving" = 0 ] || { saving=0; wifi_save off; }
+        fi
+        if [ "$want" != "$LEVEL" ]; then
+            say "level $want (CPU/GPU ${cpu} C, battery ${batt} C, screen $([ "$is_dark" = 1 ] && echo off || echo on))"
+            apply "$want"
+        fi
+        if [ "$is_dark" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ] &&
+            { [ "$saving" = 1 ] || wifi_wake; }; then
+            if [ "$skip" -gt 0 ]; then skip=$((skip - 1))   # awake for one round after each sleep
+            elif awake_reason; then
+                [ "$WHY" = "$last_why" ] || say "staying awake: $WHY"
+                last_why="$WHY"
+            elif wifi_wake; then
+                sleep_now
+                # 20 s to connect for whoever woke it; a stray packet costs no more.
+                uptime_s; dark_at=$((NOW - SUSPEND_AFTER + 20))
+            else skip=1; sleep_now; fi
+        fi
+        # Close to a limit, or limited by heat: look often.
+        if [ "$cpu_level" -gt 0 ] || { [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge $((CPU_HOT - 10)) ]; }; then pause=2; fi
+        if [ "$is_dark" = 1 ] && [ "$saving" = 0 ]; then [ "$pause" -le 5 ] || pause=5; fi
+        if [ -x "$ANDROID" ] && [ -e "$ACG/cgroup.freeze" ]; then
+            android_sleep "$is_dark"
+            android_unload
+            # A window that opens sends no event: look often while the screen is on.
+            [ "$is_dark" = 1 ] || [ "$pause" -le 2 ] || pause=2
+        fi
+        nap "$pause"
+    done
+}
+
+status() {
+    settings
+    local p
+    hottest; echo "CPU/GPU: $T C (limits from $CPU_HOT, off at $CPU_COOL; ${#ZONES[@]} zones)"
+    battery_temp; echo "battery: $T C (limits from $BATT_HOT, off at $BATT_COOL)"
+    if rd "$RUN/level"; then echo "level: $V of $MAX_LEVEL"; else echo "level: the daemon is not running"; fi
+    for p in "${POLICIES[@]}"; do
+        rd "$p/scaling_cur_freq"; printf '%s: %s kHz' "${p##*/}" "$V"
+        rd "$p/scaling_max_freq"; printf ', at most %s' "$V"
+        rd "$p/cpuinfo_max_freq"; echo " of $V"
+    done
+    if dark; then echo "screen: off"; else echo "screen: on"; fi
+    if awake_reason; then echo "awake: $WHY"; else echo "awake: nothing would stop a suspend (suspend is $SUSPEND in the profile)"; fi
+}
+
+cpu_time() { local u n s i w q sq st; read -r _ u n s i w q sq st _ < "$PROC/stat"; BUSY=$((u + n + s + q + sq + st)); ALL=$((BUSY + i + w)); }
+milli() { # VALUE LIMIT: some drivers give mA and mV, most give uA and uV
+    M=${1#-}; [ "$M" -lt "$2" ] || M=$((M / 1000)); }
+
+# By folder: several sources can have one name (qrtr_ws).
+wakeups() { local i p; for i in "$SYS"/class/wakeup/*; do rd "$i/name" || continue; p="${V// /_}"; rd "$i/event_count" && echo "${i##*/} $p $V"; done | sort; }
+new_wakeups() { join "$1" "$2" 2>/dev/null | awk '$5 > $3 { print "  " $5 - $3, $2 " (" $1 ")" }' | sort -rn; }  # BEFORE AFTER
+
+measure() {  # SECONDS [NAME]
+    local secs="${1:-60}" name="${2:-now}" p f n=0 t_sum=0 t_max=0 p_n=0 p_sum=0 b0 a0 s0 s1 w end i
+    int "$secs" && [ "$secs" -ge 1 ] || die "measure: seconds"
+    [ "${ZONES+set}" ] || settings
+    local -a fsum=(); w="$(mktemp -d)" || return 1
+    local pol=("$SYS"/devices/system/cpu/cpufreq/policy*)
+    wakeups > "$w/a"
+    s0=0; rd "$SYS/power/suspend_stats/success" && s0="$V"
+    cpu_time; b0=$BUSY; a0=$ALL
+    uptime_s; end=$((NOW + secs))
+    while :; do
+        for i in "${!pol[@]}"; do rd "${pol[$i]}/scaling_cur_freq" && int "$V" && fsum[$i]=$((${fsum[$i]:-0} + V / 1000)); done
+        hottest; t_sum=$((t_sum + T)); [ "$T" -le "$t_max" ] || t_max=$T
+        if battery && rd "$B/current_now" && int "$V"; then
+            milli "$V" 20000; f=$M
+            if rd "$B/voltage_now" && int "$V"; then milli "$V" 20000; p_sum=$((p_sum + f * M / 1000)); p_n=$((p_n + 1)); fi
+        fi
+        n=$((n + 1)); uptime_s; [ "$NOW" -lt "$end" ] || break
+        sleep "$([ "$secs" -ge 20 ] && echo 5 || echo 1)"
+    done
+    cpu_time
+    s1=0; rd "$SYS/power/suspend_stats/success" && s1="$V"
+    wakeups > "$w/b"
+    echo "== $name: $secs s, $n samples"
+    echo "screen: $(dark && echo off || echo on); power: $(external && echo 'external (the battery draw below says nothing)' || echo battery)"
+    [ "$ALL" -gt "$a0" ] && echo "CPU load: $(((BUSY - b0) * 1000 / (ALL - a0)))/1000"
+    for i in "${!pol[@]}"; do
+        rd "${pol[$i]}/scaling_governor"; p="$V"; rd "${pol[$i]}/scaling_max_freq"
+        echo "${pol[$i]##*/}: average $((${fsum[$i]:-0} / n)) MHz, at most $((V / 1000)), $p"
+    done
+    echo "CPU/GPU: average $((t_sum / n)) C, highest $t_max C"
+    battery_temp; echo "battery: $T C"
+    if [ "$p_n" -gt 0 ]; then echo "battery draw: average $((p_sum / p_n)) mW"; else echo "battery draw: no reading"; fi
+    echo "suspends: $((s1 - s0))"
+    echo "most wakeup events:"
+    new_wakeups "$w/a" "$w/b" | head -n 5
+    rm -rf -- "$w"
+}
+
+trial() {  # SECONDS
+    local secs="${1:-120}" b i l
+    child=""; was=0; levels=()   # not local: back() runs after this function has ended
+    int "$secs" && [ "$secs" -ge 1 ] || die "trial: seconds"
+    settings
+    [ $# -gt 1 ] && shift || set -- "$DARK_LEVEL"
+    for l in "$@"; do int "$l" && [ "$l" -ge 0 ] && [ "$l" -le "$MAX_LEVEL" ] || die "trial: levels are 0 to $MAX_LEVEL"; done
+    [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
+    if [ -d /run/systemd/system ] && systemctl -q is-active eidolon-power.service; then was=1; systemctl stop eidolon-power.service; fi
+    back() {
+        local i IFS=$' \t\n'
+        [ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; }
+        for i in "${levels[@]}"; do put "${i%%=*}" "${i#*=}"; done
+        [ "$was" = 0 ] || systemctl start eidolon-power.service
+        echo "trial: done"
+    }
+    trap back EXIT; trap 'exit 1' TERM INT HUP
+    echo "trial: waiting up to 5 minutes for the cable to be pulled"
+    for ((i = 0; i < ${EIDOLON_POWER_UNPLUG:-300}; i++)); do external || break; sleep 1; done
+    ! external || { echo "trial: still on external power, nothing measured"; return 1; }
+    for b in "$SYS"/class/backlight/*; do
+        rd "$b/brightness" && [ "$V" != 0 ] && { levels+=("$b/brightness=$V"); put "$b/brightness" 0; }
+    done
+    sleep "${EIDOLON_POWER_SETTLE:-20}"
+    measure "$secs" "without the daemon"
+    for l in "$@"; do
+        # Never a suspend here: the trial is about the limits, and must end by itself.
+        EIDOLON_POWER_NO_SUSPEND=1 EIDOLON_POWER_DARK_LEVEL="$l" bash "$SELF" daemon & child=$!
+        sleep $((${EIDOLON_POWER_SETTLE:-20} + DARK_AFTER))
+        measure "$secs" "with the daemon, dark level $l"
+        kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; child=""
+    done
+    sleep "${EIDOLON_POWER_SETTLE:-20}"
+    measure "$secs" "without the daemon again"
+}
+
+suspend_test() {  # STAGE: the kernel's pm_test stops there and comes back after 5 s
+    local stage="${1:-}" p="$SYS/power" rtc="" r ok0 ok1 t0 rc=0 f w
+    settings
+    [ -w "$p/state" ] || die "suspend-test: this kernel has no $p/state"
+    if [ -s "${EIDOLON_ANDROID_BASE:-/run/eidolon/android}/mini/pid" ]; then die "suspend-test: stop the Android container first (eidolon-android-mini stop)"; fi
+    rd "$p/mem_sleep"; echo "mem_sleep: $V"
+    ok0=0; rd "$p/suspend_stats/success" && ok0="$V"
+    case "$stage" in
+        freezer|devices|platform|processors|core)
+            rd "$p/pm_test" && case " $V " in *"$stage"*) ;; *) die "suspend-test: this kernel has no pm_test $stage" ;; esac
+            rd "$p/mem_sleep"
+            case "$stage:$V" in processors:*"[s2idle]"*|core:*"[s2idle]"*) echo "suspend-test: $stage is not part of s2idle, skipped"; return 0 ;; esac
+            trap 'echo none > "$SYS/power/pm_test"' EXIT
+            echo "$stage" > "$p/pm_test" || die "suspend-test: cannot set pm_test"
+            ;;
+        real)
+            for r in "$SYS"/class/rtc/rtc*; do [ -w "$r/wakealarm" ] && rtc="$r" && break; done
+            [ -n "$rtc" ] || die "suspend-test: no clock that can wake the phone, not trying"
+            rd "$p/pm_test" && case "$V" in *"[none]"*) ;; *) die "suspend-test: pm_test is still set" ;; esac
+            echo 0 > "$rtc/wakealarm"; echo "+${EIDOLON_POWER_SLEEP:-30}" > "$rtc/wakealarm" || die "suspend-test: cannot set the alarm of ${rtc##*/}"
+            rd "$rtc/wakealarm" && [ -n "$V" ] || die "suspend-test: ${rtc##*/} did not take the alarm, not trying"
+            ;;
+        *) die "suspend-test: freezer, devices, platform, processors, core or real" ;;
+    esac
+    wifi_stay && echo "Wi-Fi: stays connected asleep" || echo "Wi-Fi: no wake trigger set"
+    put "$p/pm_debug_messages" 1   # the kernel then names what called a sleep off
+    w="$(mktemp -d)" || return 1
+    say "suspend-test $stage: begin"
+    sync
+    wakeups > "$w/a"
+    uptime_s; t0=$NOW
+    { echo mem > "$p/state"; } 2>/dev/null || rc=1
+    [ "$stage" != real ] || echo 0 > "$rtc/wakealarm" 2>/dev/null
+    uptime_s; ok1=0
+    wakeups > "$w/b"; put "$p/pm_debug_messages" 0
+    if rd "$p/suspend_stats/success"; then
+        ok1="$V"
+        # A wakeup at the last moment can end a sleep that never was.
+        [ "$stage" != real ] || [ "$ok1" -gt "$ok0" ] || rc=1
+    fi
+    say "suspend-test $stage: back after $((NOW - t0)) s, $([ "$rc" = 0 ] && echo ok || echo refused), successes $ok0 -> $ok1"
+    [ "$rc" = 0 ] || { echo "wakeup events meanwhile:"; new_wakeups "$w/a" "$w/b" | head -n 12; echo "failures since the start of the phone (last_failed_dev can be an old one):"; }
+    rm -rf -- "$w"
+    for f in failed_freeze failed_prepare failed_suspend failed_suspend_late failed_suspend_noirq failed_resume failed_resume_early failed_resume_noirq last_failed_dev last_failed_errno last_failed_step last_hw_sleep; do
+        rd "$p/suspend_stats/$f" && [ -n "$V" ] && [ "$V" != 0 ] && echo "$f: $V"
+    done
+    return "$rc"
+}
+
+blink() {  # N: the only sign of the step that outlives a hang, as the cable is out
+    local b i v n=0
+    for b in "$SYS"/class/backlight/*; do rd "$b/brightness" && v="$V" && n=1 && break; done
+    [ "$n" = 1 ] || return 0
+    [ "$v" != 0 ] || { rd "$b/max_brightness" && v=$((V / 3)); }
+    for ((i = 0; i < $1; i++)); do
+        put "$b/brightness" 0; sleep "${EIDOLON_POWER_BLINK:-0.5}"
+        put "$b/brightness" "$v"; sleep "${EIDOLON_POWER_BLINK:-0.5}"
+    done
+}
+ended() {  # dark for 4 s, then as before: the trial is over, however it went
+    local b v
+    for b in "$SYS"/class/backlight/*; do
+        rd "$b/brightness" && [ "$V" != 0 ] || continue
+        v="$V"; put "$b/brightness" 0; sleep "${EIDOLON_POWER_ENDED:-4}"; put "$b/brightness" "$v"; return 0
+    done
+}
+alive() {  # what a sleep could have broken
+    local d
+    for d in "$SYS"/class/remoteproc/remoteproc*; do rd "$d/name" || continue; printf '%s ' "$V"; rd "$d/state"; printf '%s; ' "$V"; done
+    [ -z "$WIFI" ] || { rd "$SYS/class/net/$WIFI/operstate"; printf '%s %s; ' "$WIFI" "${V:-gone}"; }
+    battery && rd "$B/capacity" && printf 'battery %s%%' "$V"
+    echo
+}
+usb_idle() {  # the USB controllers sleep; awake as a PC's device they refuse every suspend
+    local f
+    for f in "$SYS"/bus/platform/devices/*.dwc3/power/runtime_status "$SYS"/bus/platform/devices/*.usb/power/runtime_status; do
+        rd "$f" || continue
+        [ "$V" != active ] || return 1
+    done
+}
+suspend_trial() {
+    local n=0 stage try ok
+    radio=0   # not local: the trap runs after this function
+    settings
+    trap '[ "$radio" = 0 ] || timeout 20 nmcli radio wifi on; ended; echo "trial: done"' EXIT; trap 'exit 1' TERM INT HUP
+    unplugged || return 1
+    echo "before: $(alive)"
+    for stage in freezer devices platform processors core real; do
+        n=$((n + 1))
+        echo "######## $n $stage"
+        blink "$n"
+        sleep "${EIDOLON_POWER_STEP:-3}"
+        # A chance wakeup can call one try off. The third is without Wi-Fi, to see if that is what refuses.
+        ok=0
+        for try in 1 2 3; do
+            if [ "$try" = 3 ] && [ "$radio" = 0 ]; then
+                command -v nmcli > /dev/null && timeout 20 nmcli radio wifi off || break
+                radio=1; echo "trial: Wi-Fi is off from here on"; sleep "${EIDOLON_POWER_STEP:-3}"
+            fi
+            echo "-- $stage, try $try"
+            bash "$SELF" suspend-test "$stage" && ok=1 && break
+            sleep "${EIDOLON_POWER_STEP:-3}"
+        done
+        [ "$ok" = 1 ] || { echo "trial: $stage failed, stopping here"; n=0; }
+        sleep "${EIDOLON_POWER_STEP:-3}"
+        echo "after: $(alive)"
+        echo "-- kernel log"
+        # Without the lines of the Wi-Fi firmware's log and the charger, which repeat for ever.
+        dmesg 2>/dev/null | awk -v m="suspend-test $stage: begin" 'index($0, m) { on = 1 } on && !/nl_srv_bcast|OPLUS_CHG|wcd_usbss_is_in_reset/ { out = out $0 "\n" } END { printf "%s", out }' | tail -n 600
+        [ "$n" != 0 ] || return 1
+    done
+    echo "trial: the phone slept and came back"
+}
+
+unplugged() {  # wait for the cable to be pulled and USB to sleep
+    local i tries="${EIDOLON_POWER_UNPLUG:-300}"
+    echo "trial: waiting up to 5 minutes for the cable to be pulled"
+    for ((i = 0; i < tries; i++)); do external || break; sleep 1; done
+    ! external || { echo "trial: still on external power, nothing tried"; return 1; }
+    for ((i = 0; i < 60 && i < tries; i++)); do usb_idle && break; sleep 1; done
+    usb_idle || { echo "trial: USB stays awake without the cable, nothing tried"; grep -H . "$SYS"/bus/platform/devices/*.dwc3/power/runtime_status; return 1; }
+}
+deep() {  # the chip's own count of its sleep states (cxsd, aosd: the whole chip; ddr: the memory)
+    local f d="$SYS/kernel/debug"
+    [ -d "$d/qcom_stats" ] || mount -t debugfs debugfs "$d" 2>/dev/null
+    for f in "$d"/qcom_stats/{cxsd,aosd,ddr,adsp,cdsp,modem,soccp,apss}; do [ -r "$f" ] && { echo "[${f##*/}]"; cat "$f"; }; done
+}
+sleep_trial() {  # MINUTES
+    local mins="${1:-15}" r b end start t0 left n=0 ok=0 asleep=0 s0 q0="" q1="" uv=0 w i
+    levels=(); p="$SYS/power"; rtc=""   # not local: back() runs after this function
+    int "$mins" && [ "$mins" -ge 1 ] || die "sleep-trial: minutes"
+    settings
+    back() {
+        local i IFS=$' \t\n'
+        put "$p/pm_debug_messages" 0; echo 0 > "$rtc/wakealarm" 2>/dev/null
+        for i in "${levels[@]}"; do put "${i%%=*}" "${i#*=}"; done
+        ended; echo "trial: done"
+    }
+    if [ -s "${EIDOLON_ANDROID_BASE:-/run/eidolon/android}/mini/pid" ]; then die "sleep-trial: stop the Android container first (eidolon-android-mini stop)"; fi
+    for r in "$SYS"/class/rtc/rtc*; do [ -w "$r/wakealarm" ] && rtc="$r" && break; done
+    [ -n "$rtc" ] || die "sleep-trial: no clock that can wake the phone"
+    trap back EXIT; trap 'exit 1' TERM INT HUP
+    unplugged || return 1
+    for b in "$SYS"/class/backlight/*; do rd "$b/brightness" && [ "$V" != 0 ] && { levels+=("$b/brightness=$V"); put "$b/brightness" 0; }; done
+    sleep "${EIDOLON_POWER_SETTLE:-20}"
+    wifi_stay && echo "Wi-Fi: stays connected asleep" || echo "Wi-Fi: no wake trigger set"
+    put "$p/pm_debug_messages" 1
+    w="$(mktemp -d)" || return 1
+    echo "before: $(alive)"; echo "-- sleep states before"; deep
+    wakeups > "$w/a"
+    battery && { rd "$B/charge_counter" && int "$V" && q0="$V"; rd "$B/voltage_now" && int "$V" && milli "$V" 20000 && uv=$M; }
+    uptime_s; start=$NOW; end=$((NOW + mins * 60))
+    for ((i = 0; i < ${EIDOLON_POWER_TRIES:-300}; i++)); do
+        uptime_s; left=$((end - NOW))
+        [ "$left" -ge 10 ] || break
+        if external; then echo "trial: the cable is back, stopping early"; break; fi
+        n=$((n + 1)); t0=$NOW; s0=0; rd "$p/suspend_stats/success" && s0="$V"
+        echo 0 > "$rtc/wakealarm"; echo "+$left" > "$rtc/wakealarm" || { echo "trial: cannot set the alarm"; break; }
+        { echo mem > "$p/state"; } 2>/dev/null
+        uptime_s
+        if rd "$p/suspend_stats/success" && [ "$V" -gt "$s0" ]; then ok=$((ok + 1)); asleep=$((asleep + NOW - t0)); echo "sleep $n: $((NOW - t0)) s"
+        else echo "sleep $n: called off"; fi
+        dmesg 2>/dev/null | grep -E 'PM: suspend entry|Resume cause|Abort: |pm_system_irq_wakeup|failed to suspend|[Ww][Oo][Ww].*[Rr]eason|wake.*reason' | awk '/PM: suspend entry/ { out = ""; next } { out = out "  " $0 "\n" } END { printf "%s", out }' | cut -c1-220 | head -n 8
+        sleep "${EIDOLON_POWER_STEP:-2}"
+    done
+    uptime_s
+    echo "== asleep $asleep of $((NOW - start)) s, $ok sleeps of $n tries"
+    battery && { rd "$B/charge_counter" && int "$V" && q1="$V"; }
+    if [ -n "$q0" ] && [ -n "$q1" ]; then
+        echo "battery charge: $q0 -> $q1, $uv mV"
+        # uAh, or mAh from some drivers. uAh * mV * 3600 / s / 1e6 = mW
+        [ "$q0" -ge 100000 ] || { q0=$((q0 * 1000)); q1=$((q1 * 1000)); }
+        [ "$NOW" -le "$start" ] || echo "battery draw: average $(((q0 - q1) * uv / 1000 * 3600 / (NOW - start) / 1000)) mW"
+    else echo "battery draw: no charge counter"; fi
+    wakeups > "$w/b"; echo "wakeup events:"; new_wakeups "$w/a" "$w/b" | head -n 15; rm -rf -- "$w"
+    echo "-- sleep states after"; deep
+    echo "after: $(alive)"
+}
+
+SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+case "${1:-}" in
+    daemon) daemon ;;
+    status) status ;;
+    measure) measure "${2:-60}" ;;
+    trial) shift; trial "$@" ;;
+    suspend-test) suspend_test "${2:-}" ;;
+    suspend-trial) suspend_trial ;;
+    sleep-trial) sleep_trial "${2:-15}" ;;
+    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]" >&2; exit 2 ;;
+esac

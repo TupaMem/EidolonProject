@@ -308,7 +308,7 @@ class MicroSystemTests(unittest.TestCase):
     def test_scripts_parse(self) -> None:
         for n in ("eidolon-firstboot", "eidolon-logs", "eidolon-klog", "eidolon-doctor", "eidolon-pacman-init",
                   "eidolon-coproc", "eidolon-modem-start", "eidolon-modem-auto", "eidolon-netd", "eidolon-wifi",
-                  "eidolon-diag", "eidolon-app"):
+                  "eidolon-diag", "eidolon-app", "eidolon-power"):
             subprocess.run(["bash", "-n", str(ROOT / f"scripts/arch/{n}.sh")], check=True)
 
     def test_wifi_password_is_never_in_the_image(self) -> None:
@@ -514,7 +514,7 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn('pacman -Syu --needed --noconfirm $pkgs', fb)
         self.assertIn("systemctl enable --now NetworkManager.service", fb)
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
-        for want in ('"respawn /usr/local/bin/eidolon-netd udev"', '"respawn /usr/local/bin/eidolon-netd nm"', '"respawn /usr/local/bin/eidolon-netd wpa"',
+        for want in ('"respawn /usr/local/bin/eidolon-netd udev"', '"respawn /usr/local/bin/eidolon-netd nm"', '"respawn /usr/local/bin/eidolon-netd mm"', '"respawn /usr/local/bin/eidolon-netd wpa"',
                      "networkmanager wpa_supplicant iw", "unmanaged-devices=interface-name:usb*",
                      "80-drivers.rules", "99-default.link", "dns=none"):
             self.assertIn(want, s)
@@ -853,6 +853,9 @@ class SystemdHandOverTests(unittest.TestCase):
             trigger = (u / "eidolon-udev-trigger.service").read_text()
             self.assertIn("udevadm trigger --subsystem-match=net", trigger)
             self.assertIn("udevadm trigger --subsystem-match=tty", trigger)
+            self.assertIn("--sysname-match=kgsl-3d0 --sysname-match=uinput", trigger)
+            self.assertTrue((u / "multi-user.target.wants/eidolon-spr.service").is_symlink())
+            self.assertIn("Before=systemd-user-sessions.service", (u / "eidolon-spr.service").read_text())
             self.assertIn("--autologin root", (u / "serial-getty@ttyGS0.service.d/eidolon-live.conf").read_text())
             self.assertEqual(os.readlink(u / "systemd-udev-trigger.service"), "/dev/null")
             self.assertEqual(os.readlink(u / "systemd-firstboot.service"), "/dev/null")

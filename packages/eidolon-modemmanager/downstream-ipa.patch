@@ -1,0 +1,218 @@
+Support Qualcomm's downstream IPA driver.
+
+ModemManager handles a Qualcomm SoC modem through the upstream IPA driver. The
+kernel Android ships has another one, and every difference that matters here is
+read from two udev properties, so nothing changes without them:
+
+  ID_MM_IPA_DIR           on the data interface: a directory with the files the
+                          upstream driver has in <interface>/device (modem/
+                          *_endpoint_id, feature/*_offload), kept by whoever
+                          opened the pipes. It also means that the interface
+                          must not be taken down, and that the pipes have one
+                          format, which the modem must be told.
+  ID_MM_NET_DRIVER        on a network interface without a driver in sysfs: the
+                          driver to take it for ("ipa").
+  ID_MM_NET_LOWER_DEVICE  on a data link: the interface below it, where the
+                          kernel has no lower_* link in sysfs.
+
+diff --git a/src/kerneldevice/mm-kernel-device-udev.c b/src/kerneldevice/mm-kernel-device-udev.c
+index 7fede02..35f28fa 100644
+--- a/src/kerneldevice/mm-kernel-device-udev.c
++++ b/src/kerneldevice/mm-kernel-device-udev.c
+@@ -83,8 +83,18 @@ preload_contents_other (MMKernelDeviceUdev *self)
+      * together. Also, obviously, no vendor, product, revision or interface. */
+     self->priv->driver = g_strdup (g_udev_device_get_driver (self->priv->device));
+ 
++    /* Downstream Qualcomm kernels create the IPA data interface as a virtual
++     * device, with no driver to read from sysfs: a udev rule may name it. */
++    if (!self->priv->driver)
++        self->priv->driver = g_strdup (g_udev_device_get_property (self->priv->device, "ID_MM_NET_DRIVER"));
++
+     /* But look for a lower real physical device, as we may have one */
+     lower_device_name = mm_kernel_device_get_lower_device_name (g_udev_device_get_sysfs_path (self->priv->device));
++
++    /* The downstream rmnet driver does not link its devices to the lower one
++     * in sysfs: a udev rule may name that as well. */
++    if (!lower_device_name)
++        lower_device_name = g_strdup (g_udev_device_get_property (self->priv->device, "ID_MM_NET_LOWER_DEVICE"));
+     if (lower_device_name) {
+         g_autoptr(GUdevDevice)  lower_device = NULL;
+         const gchar            *subsystem;
+diff --git a/src/mm-port-qmi.c b/src/mm-port-qmi.c
+index 80bde14..1c8e08e 100644
+--- a/src/mm-port-qmi.c
++++ b/src/mm-port-qmi.c
+@@ -59,6 +59,7 @@ struct _MMPortQmiPrivate {
+     GList     *services;
+     gchar     *net_driver;
+     gchar     *net_sysfs_path;
++    gchar     *net_ipa_dir;
+     guint      net_preallocated_links_requested;
+ #if defined WITH_QRTR
+     QrtrNode  *node;
+@@ -699,6 +700,20 @@ initialize_preallocated_links_ready (MMPortQmi    *self,
+     }
+ }
+ 
++/* The upstream IPA driver describes its pipes in sysfs, below the device of
++ * the network interface. Downstream kernels don't: there, the program that
++ * opened the pipes leaves the same files in a directory of its own, named by
++ * the ID_MM_IPA_DIR udev property. */
++static gchar *
++build_ipa_attribute_path (MMPortQmi   *self,
++                          const gchar *group,
++                          const gchar *name)
++{
++    if (self->priv->net_ipa_dir)
++        return g_build_filename (self->priv->net_ipa_dir, group, name, NULL);
++    return g_build_filename (self->priv->net_sysfs_path, "device", group, name, NULL);
++}
++
+ static QmiDeviceAddLinkFlags
+ get_rmnet_device_add_link_flags (MMPortQmi *self)
+ {
+@@ -711,8 +726,8 @@ get_rmnet_device_add_link_flags (MMPortQmi *self)
+         g_autofree gchar *tx_sysfs_str = NULL;
+         g_autofree gchar *rx_sysfs_str = NULL;
+ 
+-        tx_sysfs_path = g_build_filename (self->priv->net_sysfs_path, "device", "feature", "tx_offload", NULL);
+-        rx_sysfs_path = g_build_filename (self->priv->net_sysfs_path, "device", "feature", "rx_offload", NULL);
++        tx_sysfs_path = build_ipa_attribute_path (self, "feature", "tx_offload");
++        rx_sysfs_path = build_ipa_attribute_path (self, "feature", "rx_offload");
+ 
+         if (g_file_get_contents (rx_sysfs_path, &rx_sysfs_str, NULL, NULL) && rx_sysfs_str) {
+             if (g_str_has_prefix (rx_sysfs_str, "MAPv4"))
+@@ -959,23 +974,14 @@ delete_all_links_ready (QmiDevice    *device,
+ }
+ 
+ static void
+-net_link_down_ready (MMPortNet    *data,
+-                     GAsyncResult *res,
+-                     GTask        *task)
++internal_reset_delete_all_links (GTask *task)
+ {
+     MMPortQmi            *self;
+     InternalResetContext *ctx;
+-    GError               *error = NULL;
+ 
+     self = g_task_get_source_object (task);
+     ctx  = g_task_get_task_data (task);
+ 
+-    if (!mm_port_net_link_setup_finish (data, res, &error)) {
+-        g_task_return_error (task, error);
+-        g_object_unref (task);
+-        return;
+-    }
+-
+     /* first, delete all links found, if any */
+     mm_obj_dbg (self, "deleting all links in data interface '%s'",
+                 mm_port_get_device (ctx->data));
+@@ -986,6 +992,22 @@ net_link_down_ready (MMPortNet    *data,
+                                  task);
+ }
+ 
++static void
++net_link_down_ready (MMPortNet    *data,
++                     GAsyncResult *res,
++                     GTask        *task)
++{
++    GError *error = NULL;
++
++    if (!mm_port_net_link_setup_finish (data, res, &error)) {
++        g_task_return_error (task, error);
++        g_object_unref (task);
++        return;
++    }
++
++    internal_reset_delete_all_links (task);
++}
++
+ static void
+ internal_reset (MMPortQmi           *self,
+                 MMPort              *data,
+@@ -1004,6 +1026,14 @@ internal_reset (MMPortQmi           *self,
+     ctx->device = g_object_ref (device);
+     g_task_set_task_data (task, ctx, (GDestroyNotify) internal_reset_context_free);
+ 
++    /* The downstream IPA driver enables NAPI on every open and never disables
++     * it on close, so bringing its interface down and up again is a kernel
++     * BUG. It stays up; nothing in here needs it down. */
++    if (self->priv->net_ipa_dir) {
++        internal_reset_delete_all_links (task);
++        return;
++    }
++
+     /* mhi_net has a custom default MTU set by the kernel driver */
+     if (g_strcmp0 (self->priv->net_driver, "mhi_net") == 0)
+         mtu = MHI_NET_MTU_DEFAULT;
+@@ -1625,6 +1655,31 @@ setup_data_format_completed (GTask *task)
+     return FALSE;
+ }
+ 
++/* The pipes of a downstream IPA are already open in one format, which can't be
++ * changed any more: the modem has to be told that one and no other. */
++static gboolean
++ipa_dir_allows_dap (MMPortQmi                     *self,
++                    QmiWdaDataAggregationProtocol  dap)
++{
++    g_autofree gchar *path = NULL;
++    g_autofree gchar *str = NULL;
++
++    if (!self->priv->net_ipa_dir)
++        return TRUE;
++
++    path = build_ipa_attribute_path (self, "feature", "rx_offload");
++    if (!g_file_get_contents (path, &str, NULL, NULL)) {
++        mm_obj_warn (self, "IPA data pipes are not open: no %s", path);
++        return FALSE;
++    }
++
++    if (g_str_has_prefix (str, "MAPv5"))
++        return dap == QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV5;
++    if (g_str_has_prefix (str, "MAPv4"))
++        return dap == QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAPV4;
++    return dap == QMI_WDA_DATA_AGGREGATION_PROTOCOL_QMAP;
++}
++
+ static void
+ check_data_format_combination (GTask *task)
+ {
+@@ -1656,6 +1711,9 @@ check_data_format_combination (GTask *task)
+              (ctx->action != MM_PORT_QMI_SETUP_DATA_FORMAT_ACTION_SET_MULTIPLEX)))
+             continue;
+ 
++        if (!ipa_dir_allows_dap (self, combination->wda_dap))
++            continue;
++
+         kernel_data_mode_str = mm_port_qmi_kernel_data_mode_build_string_from_mask (combination->kernel_data_mode);
+         mm_obj_dbg (self, "selected data format setup:");
+         mm_obj_dbg (self, "    kernel data mode: %s", kernel_data_mode_str);
+@@ -1793,8 +1851,8 @@ dpm_open_port (GTask *task)
+     self = g_task_get_source_object (task);
+     ctx  = g_task_get_task_data (task);
+ 
+-    tx_sysfs_path = g_build_filename (self->priv->net_sysfs_path, "device", "modem", "tx_endpoint_id", NULL);
+-    rx_sysfs_path = g_build_filename (self->priv->net_sysfs_path, "device", "modem", "rx_endpoint_id", NULL);
++    tx_sysfs_path = build_ipa_attribute_path (self, "modem", "tx_endpoint_id");
++    rx_sysfs_path = build_ipa_attribute_path (self, "modem", "rx_endpoint_id");
+ 
+     if (g_file_get_contents (rx_sysfs_path, &rx_sysfs_str, NULL, NULL) &&
+         g_file_get_contents (tx_sysfs_path, &tx_sysfs_str, NULL, NULL)) {
+@@ -2720,6 +2778,9 @@ mm_port_qmi_set_net_details (MMPortQmi *self,
+     g_assert (!self->priv->net_sysfs_path);
+     self->priv->net_sysfs_path = g_strdup (mm_kernel_device_get_sysfs_path (first_net_dev));
+ 
++    g_assert (!self->priv->net_ipa_dir);
++    self->priv->net_ipa_dir = g_strdup (mm_kernel_device_get_property (first_net_dev, "ID_MM_IPA_DIR"));
++
+     g_assert (!self->priv->net_preallocated_links_requested);
+     self->priv->net_preallocated_links_requested = mm_kernel_device_get_global_property_as_int (first_net_dev, "ID_MM_QMI_PREALLOCATED_LINKS");
+ 
+@@ -2939,6 +3000,7 @@ dispose (GObject *object)
+ 
+     g_clear_pointer (&self->priv->net_driver, g_free);
+     g_clear_pointer (&self->priv->net_sysfs_path, g_free);
++    g_clear_pointer (&self->priv->net_ipa_dir, g_free);
+ 
+     G_OBJECT_CLASS (mm_port_qmi_parent_class)->dispose (object);
+ }

@@ -9,10 +9,13 @@
 # If the phone's USB adapter came back without this PC's address (the gadget
 # reconnects, for example when the ADSP starts), the address is put back
 # first (sudo asks for your password).
+# A session ends by itself some 20 s after the phone stopped answering.
+# EIDOLON_SSH_NOFIX=1 leaves the PC's address alone (for a session in the background).
 # Settings and folders under the old names still work for now (scripts/lib/old-names.sh).
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 PC_ADDR="${EIDOLON_PC_ADDR:-172.16.42.2}"
 for n in /sys/class/net/*; do
+    [ "${EIDOLON_SSH_NOFIX:-0}" != 1 ] || break
     d="$(readlink -f "$n/device" 2>/dev/null)" || continue
     while [ -n "$d" ] && [ "$d" != / ]; do
         if [ -f "$d/idVendor" ]; then
@@ -27,4 +30,5 @@ for n in /sys/class/net/*; do
     done
 done
 exec ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=4 \
     "root@${EIDOLON_PHONE_ADDR:-172.16.42.1}" "$@"

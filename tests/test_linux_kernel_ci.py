@@ -111,10 +111,10 @@ class LinuxKernelBuildTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/linux-kernel-build.yml").read_text(encoding="utf-8")
         self.assertIn("KERNEL_WORKSPACE: ${{ runner.temp }}/eidolon-kernel\n", workflow)
 
-    def test_workflow_is_manual_and_actions_are_pinned(self) -> None:
+    def test_workflow_triggers_and_actions_are_pinned(self) -> None:
         workflow = (ROOT / ".github/workflows/linux-kernel-build.yml").read_text(encoding="utf-8")
-        self.assertRegex(workflow, r"on:\n  workflow_dispatch:\n\n")
-        self.assertNotIn("push:", workflow)
+        self.assertIn("  workflow_dispatch:\n\n", workflow)
+        self.assertIn("  push:\n    paths:\n      - ci/linux/**\n", workflow)
         self.assertNotIn("pull_request", workflow)
         for uses in re.findall(r"uses: (\S+)", workflow):
             self.assertRegex(uses, r"@[0-9a-f]{40}$")

@@ -1,0 +1,32 @@
+[package]
+name = "aosp-kmr-hal"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "kmr_hal"
+path = "../aosp/keymint/hal/src/lib.rs"
+
+[features]
+default = ["hal_v2", "hal_v3", "hal_v4", "hal_v5"]
+hal_v2 = []
+hal_v3 = []
+hal_v4 = []
+hal_v5 = []
+
+[dependencies]
+android_hardware_security_keymint = { path = "../aidl/keymint" }
+android_hardware_security_rkp = { path = "../aidl/rkp" }
+android_hardware_security_secureclock = { path = "../aidl/secureclock" }
+android_hardware_security_sharedsecret = { path = "../aidl/sharedsecret" }
+binder = { package = "aosp-binder", path = "../binder" }
+ciborium = { version = "0.2", default-features = false }
+ciborium-io = "0.2"
+hex = "0.4"
+kmr-derive = "*"
+kmr-wire = "*"
+log = "0.4"
+regex = "1"
+rustutils = { package = "eidolon-rustutils", path = "../rustutils" }
+thiserror = "1"

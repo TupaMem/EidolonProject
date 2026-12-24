@@ -1,0 +1,35 @@
+# aquamarine (Hyprland's output library) that waits for the GPU before it
+# hands a frame to a display driver without DRM syncobj timelines (Qualcomm's
+# vendor driver): Arch's build drops the fence there and the panel shows
+# frames still being drawn. Beside Arch's package, first in ld.so's search.
+# A new aquamarine soname leaves this copy unused: move pkgver with it.
+pkgname=eidolon-aquamarine
+pkgver=0.16.0
+pkgrel=1
+pkgdesc="aquamarine that waits for the GPU on drivers without syncobj timelines"
+arch=(aarch64)
+url="https://github.com/hyprwm/aquamarine"
+license=(BSD-3-Clause)
+depends=(aquamarine)
+makedepends=(cmake hyprwayland-scanner wayland-protocols)
+source=("aquamarine-$pkgver.tar.gz::https://github.com/hyprwm/aquamarine/archive/refs/tags/v$pkgver.tar.gz"
+        fence-wait.patch eidolon-aquamarine.conf)
+sha256sums=('42339c3096c9de6582c0d71bc86b7e63334a3faf6a2b917d385ad093caf66c3c'
+            '24cd61ec4041f0d87b6b70bfebe74e6923a1d25ebfeb7353f4caffc95f480a96'
+            'b65742dc65ffd8648a58cacc73a7f518e7ef631a732abcd8a51509913f9f6050')
+
+prepare() {
+    patch -d "aquamarine-$pkgver" -p1 < fence-wait.patch
+}
+
+build() {
+    cmake -S "aquamarine-$pkgver" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build --target aquamarine
+}
+
+package() {
+    install -d "$pkgdir/usr/lib/eidolon/aquamarine"
+    cp -a build/libaquamarine.so.* "$pkgdir/usr/lib/eidolon/aquamarine/"
+    install -Dm644 eidolon-aquamarine.conf "$pkgdir/etc/ld.so.conf.d/00-eidolon-aquamarine.conf"
+    install -Dm644 "aquamarine-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

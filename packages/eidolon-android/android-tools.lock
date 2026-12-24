@@ -1,0 +1,27 @@
+# What the small Android's own binaries are built from, and what comes out.
+# ci/android/build_tools.sh reads the inputs and checks the result against
+# the sums below; the phone (eidolon-android-fetch) takes only files with
+# these sums. The same inputs give the same bytes: after a change to the
+# sources or the inputs, raise VERSION, run android-tools.yml and copy the
+# sums it prints.
+VERSION=5
+# scrcpy-server (touch in the window) comes from scrcpy's own release as it is.
+SCRCPY=5.2
+SCRCPY_SHA256=24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56
+NDK=30.0.16248370
+BUILD_TOOLS=37.0.0
+AOSP_TAG=android-16.0.0_r4
+INTERFACES_COMMIT=aa229558cbf04bc997ed27465c5e7ad497123d1b
+NATIVE_COMMIT=fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103
+# eidolon-keymint: AOSP's KeyMint (android-17.0.0_r1) over the interfaces and
+# the libbinder_ndk of LineageOS 24.0, the image that runs it.
+RUST=1.97.0
+KEYMINT_COMMIT=cfeefc94bf8c4f19d19dca193d376a1fc05e8e3e
+AIDL_COMMIT=9a94664f74536bf28010207fd1804b04c6435e2c
+LINEAGE_INTERFACES_COMMIT=a0221f11248a924532444fc7de85d41998b9fe1e
+LINEAGE_NATIVE_COMMIT=2366c0f273df2d37a667e96c1c267d3459bf4568
+sha256 5669562c82aad2a9838e3a2af74dda1cd416d71498a6a36fbadd2107c9608f77 eidolon-aaudio-sink
+sha256 18630062f7b513f2feae27f369e07bfdfe35b4642c0eb81d8efad9ba14b38838 eidolon-audio-init
+sha256 52c2fa8702cd69d2a91875f04077979e641e4339e47627023f9d271635629653 eidolon-binder-stub
+sha256 870629c7582e339ee17a761d519064e94787fcef7c87c92901ca4ffabd4ce4a4 eidolon-composer
+sha256 1e44e1877575192af8e39b61676cfdcc8ba4dd2c878b17c7399e4fad58ef8ed6 eidolon-keymint

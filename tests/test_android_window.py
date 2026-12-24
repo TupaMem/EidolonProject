@@ -1,0 +1,248 @@
+"""The socket between eidolon-composer and eidolon-android-window, without Android:
+window_link.h (the composer's end) is built for this machine and talks to a stand-in window."""
+import array
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LINK = ROOT / "packages/eidolon-android/composer/window_link.h"
+WINDOW = ROOT / "packages/eidolon-android-window/eidolon-android-window.c"
+
+# Reads lines "VALUE" on stdin and sends a 4x2 frame, rows of 6 pixels, filled with VALUE.
+SENDER = r"""
+#include <stdio.h>
+#include <sys/mman.h>
+#define LOG(...) (fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
+#define ERR(...) LOG(__VA_ARGS__)
+#include "window_link.h"
+int main(int argc, char** argv) {
+    static Window* w = new Window(argv[1]);
+    unsigned v;
+    while (scanf("%u", &v) == 1) {
+        uint32_t px[12];
+        for (auto& p : px) p = v;
+        int fd = memfd_create("frame", 0);
+        if (write(fd, px, sizeof px) != sizeof px) return 1;
+        w->send(0, Frame{4, 2, 6, {fd}, {7, 8, 9}});
+        printf("sent %u\n", v);
+        fflush(stdout);
+    }
+    usleep(200000);
+    _exit(0);
+}
+"""
+HEAD = struct.Struct("=7IiII")
+
+
+def take(conn):
+    data, anc, _, _ = conn.recvmsg(4096, socket.CMSG_SPACE(32))
+    fds = array.array("i")
+    for level, kind, raw in anc:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            fds.frombytes(raw)
+    f = HEAD.unpack_from(data)
+    px = os.pread(fds[0], 48, 0)
+    for fd in fds:
+        os.close(fd)
+    return {"magic": f[0], "version": f[1], "seq": f[2], "size": f[4:6], "stride": f[6],
+            "ints": struct.unpack_from("=3i", data, HEAD.size), "value": struct.unpack("=12I", px)[0]}
+
+
+@unittest.skipUnless(shutil.which("gcc"), "no C compiler")
+class TouchMessageTests(unittest.TestCase):
+    def test_scrcpy_touch_event_bytes(self):
+        src = WINDOW.read_text()
+        code = src[src.index("#define TOUCH_LEN"):src.index("#define FINGERS")]
+        main = """int main(void) { uint8_t m[TOUCH_LEN]; touch_msg(m, 0, 3, 540, 800, 1080, 2400);
+                  return fwrite(m, 1, sizeof m, stdout) != sizeof m; }"""
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Path(tmp) / "t.c"
+            c.write_text("#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n" + code + main)
+            subprocess.run(["gcc", "-o", str(c.with_suffix("")), str(c)], check=True)
+            out = subprocess.run([str(c.with_suffix(""))], capture_output=True, check=True).stdout
+        self.assertEqual(out, struct.pack(">BBqiiHHHii", 2, 0, 3, 540, 800, 1080, 2400, 0xFFFF, 0, 0))
+
+
+@unittest.skipUnless(shutil.which("gcc") and shutil.which("wayland-scanner")
+                     and Path("/usr/share/wayland-protocols/stable").is_dir(), "no Wayland build tools")
+class BuildTests(unittest.TestCase):
+    def test_window_compiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            protocols = []
+            for name in ("xdg-shell", "viewporter", "presentation-time", "linux-dmabuf"):
+                v = "-v1" if name == "linux-dmabuf" else ""
+                xml = f"/usr/share/wayland-protocols/stable/{name}/{name}{v}.xml"
+                subprocess.run(["wayland-scanner", "client-header", xml, f"{tmp}/{name}{v}-client-protocol.h"], check=True)
+                subprocess.run(["wayland-scanner", "private-code", xml, f"{tmp}/{name}.c"], check=True)
+                protocols.append(f"{tmp}/{name}.c")
+            r = subprocess.run(["gcc", "-Wall", "-Werror=implicit-function-declaration", f"-I{tmp}", "-o", f"{tmp}/w",
+                                str(WINDOW), *protocols, "-lwayland-client"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+@unittest.skipUnless(shutil.which("gcc"), "no C compiler")
+class ResizeTests(unittest.TestCase):
+    def test_android_takes_the_windows_shape(self):
+        src = WINDOW.read_text()
+        code = src[src.index("static void android_size"):src.index("/* Where Android's lw x lh")]
+        main = """int main(void) { int w, h;
+            int t[][2] = {{470, 998}, {998, 470}, {500, 500}, {100, 900}};
+            for (int i = 0; i < 4; i++) { android_size(t[i][0], t[i][1], 1080, 2400, &w, &h); printf("%dx%d ", w, h); }
+            return 0; }"""
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Path(tmp) / "t.c"
+            c.write_text("#include <stdint.h>\n#include <stdio.h>\n" + code + main)
+            subprocess.run(["gcc", "-o", str(c.with_suffix("")), str(c)], check=True)
+            out = subprocess.run([str(c.with_suffix(""))], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.split(), ["1080x2293", "2293x1080", "1080x1080", "1080x2400"])
+
+
+class VsyncTests(unittest.TestCase):
+    def test_vsync_locks_to_the_panel(self):
+        main = '''int main() { int64_t n = 8333, t = 100000;
+            // the panel's own rate, 5 us off the grid; then 60 Hz; then unknown
+            printf("%ld ", long(next_vsync(t, n, 3, 8338, 0)));
+            printf("%ld %ld ", long(next_vsync(t, n, 108433, 16667, 0)), long(next_vsync(t, n, 116666, 16667, 0)));
+            printf("%ld %ld", long(next_vsync(t, n, 0, 0, 0)), long(next_vsync(t, n, 0, 0, 900000))); }'''
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Path(tmp) / "t.cpp"
+            c.write_text('#include <stdio.h>\n#define LOG(...)\n#define ERR(...)\n#include "window_link.h"\n' + main)
+            subprocess.run(["g++", "-std=c++17", "-pthread", f"-I{LINK.parent}", "-o", f"{tmp}/t", str(c)], check=True)
+            out = subprocess.run([f"{tmp}/t"], capture_output=True, text=True, check=True).stdout.split()
+        # 13 * 8338 = 108397 (+3); 108433 is the panel's; 116666 - 16667 is too far off: kept
+        self.assertEqual(out, ["108397", "108433", "108333", "108333", "900000"])
+
+
+class CtlTests(unittest.TestCase):
+    def ask(self, line):
+        with tempfile.TemporaryDirectory() as tmp:
+            mini = Path(tmp) / "mini"
+            mini.write_text('#!/bin/sh\necho "$@" >> "$0.log"\n')
+            mini.chmod(0o755)
+            r = subprocess.run(["sh", str(ROOT / "packages/eidolon-android/eidolon-android-ctl")], input=line + "\n",
+                               capture_output=True, text=True, env={"EIDOLON_ANDROID_MINI": str(mini), "PATH": "/usr/bin:/bin"})
+            log = Path(tmp) / "mini.log"
+            return r.stdout.strip(), log.read_text().replace("status\n", "").strip() if log.exists() else ""
+
+    def test_open_starts_an_unloaded_android_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in (("mini", '[ "$1" != status ] || exit 3'), ("systemctl", ":")):
+                f = Path(tmp) / name
+                f.write_text(f'#!/bin/sh\necho {name} "$@" >> {tmp}/log\n{body}\n')
+                f.chmod(0o755)
+            subprocess.run(["sh", str(ROOT / "packages/eidolon-android/eidolon-android-ctl")], input="open a.b\n", text=True,
+                           capture_output=True, env={"EIDOLON_ANDROID_MINI": f"{tmp}/mini", "PATH": f"{tmp}:/usr/bin:/bin"})
+            self.assertEqual((Path(tmp) / "log").read_text().splitlines(),
+                             ["mini status", "systemctl start eidolon-android-mini", "mini open a.b"])
+
+    def test_status_fails_when_not_running(self):
+        s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
+        r = subprocess.run(["sh", "-c", s[:s.rindex('case "${1:-}" in')] + "running() { false; }; status"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3, r.stderr)
+
+    def test_only_open_and_size(self):
+        self.assertEqual(self.ask("open com.example.app"), ("ok", "open com.example.app"))
+        self.assertEqual(self.ask("size 1 1080 2293"), ("ok", "size 1 1080 2293"))
+        self.assertEqual(self.ask("close 2"), ("ok", "close 2"))
+        for bad in ("stop", "exec /system/bin/sh", "open -x", "open a;reboot", "open a b", "size 1 1 1", "size 1080 2293", "close 0", "close 1 2", "close $(id)",
+                    "size 1", "size 1 1080 2000 3", "size $(id) 500 500", "size 8 500 500", "install /etc/passwd"):
+            self.assertEqual(self.ask(bad), ("error", ""), bad)
+
+
+@unittest.skipUnless(shutil.which("g++"), "no C++ compiler")
+class WindowLinkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        (cls.tmp / "sender.cpp").write_text(SENDER)
+        subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-pthread",
+                        "-I", str(LINK.parent), "-o", str(cls.tmp / "sender"), str(cls.tmp / "sender.cpp")], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def setUp(self):
+        self.path = self.tmp / "display"
+        self.path.unlink(missing_ok=True)
+        self.p = subprocess.Popen([str(self.tmp / "sender"), str(self.path)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def tearDown(self):
+        self.p.kill()
+        self.p.communicate()
+
+    def listen(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        s.settimeout(5)
+        s.bind(str(self.path))
+        s.listen(1)
+        self.addCleanup(s.close)
+        return s
+
+    def accept(self, s):
+        c, _ = s.accept()
+        c.settimeout(5)
+        self.addCleanup(c.close)
+        return c
+
+    def send(self, value):
+        self.p.stdin.write(f"{value}\n")
+        self.p.stdin.flush()
+
+    def sent(self):
+        return self.p.stdout.readline().strip()
+
+    def test_a_window_that_opens_late_gets_the_last_frame(self):
+        for v in (1, 2):
+            self.send(v)
+            self.assertEqual(self.sent(), f"sent {v}")  # nobody listens: not held up
+        c = self.accept(self.listen())
+        f = take(c)
+        self.assertEqual((f["value"], f["size"], f["stride"], f["ints"]), (2, (4, 2), 6, (7, 8, 9)))
+        c.sendall(struct.pack("=I", f["seq"]))
+
+    def test_the_composer_waits_for_the_answer_to_this_frame(self):
+        c = self.accept(self.listen())
+        self.send(1)
+        first = take(c)
+        self.assertEqual(self.sent(), "sent 1")  # gave up after 200 ms
+        self.send(2)
+        second = take(c)
+        self.assertEqual(second["seq"], first["seq"] + 1)
+        # The late answer to frame 1 does not count for frame 2.
+        c.sendall(struct.pack("=I", first["seq"]))
+        c.sendall(struct.pack("=I", second["seq"]))
+        self.assertEqual(self.sent(), "sent 2")
+        self.send(3)
+        self.assertEqual(take(c)["value"], 3)
+
+    def test_a_new_window_after_the_old_one_went(self):
+        s = self.listen()
+        c = self.accept(s)
+        self.send(5)
+        c.sendall(struct.pack("=I", take(c)["seq"]))
+        self.assertEqual(self.sent(), "sent 5")
+        c.close()
+        self.send(6)  # finds the socket closed
+        self.sent()
+        self.assertEqual(take(self.accept(s))["value"], 6)
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_both_ends_name_the_same_protocol(self):
+        link, window = LINK.read_text(), WINDOW.read_text()
+        self.assertIn("kMagic = 0x57444945, kWireVersion = 2;", link)
+        self.assertIn("#define WIRE_MAGIC 0x57444945", window)
+        self.assertIn("#define WIRE_VERSION 2\n", window)
+
+
+if __name__ == "__main__":
+    unittest.main()

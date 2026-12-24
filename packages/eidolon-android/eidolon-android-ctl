@@ -1,0 +1,20 @@
+#!/bin/sh
+# What the desktop user may ask of the small Android, one line on the socket
+# eidolon-android-ctl.socket: "open PACKAGE", "size DISPLAY WIDTH HEIGHT" or
+# "close DISPLAY". Nothing else gets to root.
+M="${EIDOLON_ANDROID_MINI:-/usr/lib/eidolon/eidolon-android-mini}"
+# An unloaded Android starts again first: about 4 minutes.
+up() {
+    "$M" status >/dev/null 2>&1 || systemctl start eidolon-android-mini >&2
+}
+IFS=' ' read -r cmd a b rest || exit 1
+ok=0
+case "$cmd" in
+    open) case "$a" in ''|-*|*[!A-Za-z0-9._]*) ;; *) [ -z "$b" ] && up && "$M" open "$a" >&2 && ok=1 ;; esac ;;
+    size) case "$a$b$rest" in ''|*[!0-9]*) ;; *)
+        case "$a" in [1-7])
+            [ "${#b}" -le 4 ] && [ "${#rest}" -le 4 ] && [ "${b:-0}" -ge 200 ] && [ "${rest:-0}" -ge 200 ] &&
+                "$M" size "$a" "$b" "$rest" >&2 && ok=1 ;; esac ;; esac ;;
+    close) case "$a" in [1-7]) [ -z "$b" ] && "$M" close "$a" >&2 && ok=1 ;; esac ;;
+esac
+if [ "$ok" = 1 ]; then echo ok; else echo error; fi

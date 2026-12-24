@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,11 +118,23 @@ class AndroidMountTests(unittest.TestCase):
             (d / "size").write_text("131072\n")
         self.log = t / "log"
         self.base = t / "run"
+        self.dev = t / "dev"
+        self.dev.mkdir()
         self.fake("eidolon-lp", 'echo "lp $*" >> {log}\n[ "$4" = "missing_b" ] && exit 2\n'
                   'echo "0 8 linear $2 2048"')
-        self.fake("dmsetup", 'echo "dmsetup $* <$(cat)>" >> {log}')
+        # udev makes /dev/mapper/eidolon-NAME after dmsetup returns.
+        self.fake("dmsetup", 'echo "dmsetup $* <$(cat)>" >> {log}\n'
+                  'if [ "$1" = create ]; then\n'
+                  '    mkdir -p "$FAKE_DEV/mapper"\n'
+                  '    p="$FAKE_DEV/mapper/$3"\n'
+                  '    if [ -n "$FAKE_DM_DELAY" ]; then\n'
+                  '        (sleep "$FAKE_DM_DELAY"; : > "$p") >/dev/null 2>&1 &\n'
+                  '    else : > "$p"; fi\n'
+                  'elif [ "$1" = remove ]; then rm -f "$FAKE_DEV/mapper/$2"; fi')
         # The fake mount makes the directories a GSI root has.
-        self.fake("mount", 'echo "mount $*" >> {log}\nfor a; do last="$a"; done\n'
+        self.fake("mount", 'echo "mount $*" >> {log}\n'
+                  'for a; do case "$a" in */mapper/eidolon-*) [ -e "$a" ] || exit 9 ;; esac; done\n'
+                  'for a; do last="$a"; done\n'
                   'case "$last" in */rootfs) mkdir -p "$last/vendor/dsp" "$last/odm" "$last/vendor_dlkm" '
                   '"$last/system_dlkm" "$last/system/apex" "$last/system/lib64" "$last/data"; '
                   'touch "$last/system/lib64/libhwc2_compat_layer.so" ;; '
@@ -129,13 +145,15 @@ class AndroidMountTests(unittest.TestCase):
         p.write_text("#!/bin/sh\n" + body.format(log=self.log) + "\n")
         p.chmod(0o755)
 
-    def run_mounts(self, *args):
+    def run_mounts(self, *args, **extra):
         env = dict(os.environ, EIDOLON_ANDROID_BASE=str(self.base), EIDOLON_ANDROID_DATA=str(self.t / "data"),
                    EIDOLON_LP=str(self.t / "eidolon-lp"), EIDOLON_DMSETUP=str(self.t / "dmsetup"),
                    EIDOLON_MOUNT=str(self.t / "mount"), EIDOLON_UMOUNT=str(self.t / "mount"),
-                   EIDOLON_SYSFS=str(self.t / "sys"), EIDOLON_PROC=str(self.t / "proc"), EIDOLON_DEV="/dev",
-                   EIDOLON_ANDROID_OVERLAY=str(self.t / "overlay"))
-        r = subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True)
+                   EIDOLON_SYSFS=str(self.t / "sys"), EIDOLON_PROC=str(self.t / "proc"), EIDOLON_DEV=str(self.dev),
+                   FAKE_DEV=str(self.dev), EIDOLON_ANDROID_OVERLAY=str(self.t / "overlay"), **extra)
+        # The stand-in dmsetup reads its table from stdin; without one it must not wait for this process's.
+        r = subprocess.run(["sh", str(self.SCRIPT), *args], env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
         return r, (self.log.read_text().splitlines() if self.log.exists() else [])
 
     def test_start_maps_read_only_and_builds_root(self):
@@ -145,15 +163,21 @@ class AndroidMountTests(unittest.TestCase):
         self.assertEqual(len(maps), 7)
         for m in maps:
             self.assertIn("create --readonly eidolon-", m)
-        self.assertEqual(sum("linear /dev/sda7 2048" in m for m in maps), 6)
-        self.assertIn("dmsetup create --readonly eidolon-dsp <0 131072 linear /dev/sda9 0>", log)
+        self.assertEqual(sum(f"linear {self.dev}/sda7 2048" in m for m in maps), 6)
+        self.assertIn(f"dmsetup create --readonly eidolon-dsp <0 131072 linear {self.dev}/sda9 0>", log)
         self.assertIn(f"mount --bind -o ro {self.base / 'dsp'} {self.base / 'rootfs/vendor/dsp'}", log)
-        self.assertIn("lp table /dev/sda7 1 system_b", log)
+        self.assertIn(f"lp table {self.dev}/sda7 1 system_b", log)
         for l in log:
             if l.startswith("mount ") and f"--bind {self.t / 'data'}" not in l:
                 self.assertRegex(l, r" -o ro[ ,]")
         self.assertTrue(any("overlay" in l and "eidolon_extra/apex:" in l for l in log))
         self.assertIn(f"mount --bind {self.t / 'data'} {self.base / 'rootfs/data'}", log)
+
+    def test_mount_waits_for_delayed_mapper_nodes(self):
+        # No CONFIG_SYSVIPC: dmsetup returns before udev makes /dev/mapper/eidolon-*.
+        r, log = self.run_mounts("start", FAKE_DM_DELAY="0.2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sum("/mapper/eidolon-" in l for l in log if l.startswith("mount ")), 7)
 
     def test_overlay_replaces_gsi_file_read_only(self):
         lib = self.t / "overlay/system/lib64/libhwc2_compat_layer.so"
@@ -588,45 +612,67 @@ class AndroidMiniTests(unittest.TestCase):
         # and load an SELinux policy into the shared kernel.
         self.assertIn("/system/bin/init second_stage", s)
         self.assertNotIn("selinux_setup", s)
-        self.assertIn("unshare -m -p -f", s)
+        self.assertIn("unshare -m $ns --propagation private", s)
+        self.assertIn('ns="-p -f"; [ "$PIDNS" != 0 ] || ns=""', s)
         self.assertIn('androidboot.init_rc = \\"/mnt/eidolon/init.rc\\"'.replace('\\"', '"'), s)
         # init starts with no selinuxfs (its property checks would fail).
         self.assertIn('mount -t tmpfs -o ro noselinux "$N/sys/fs/selinux"', s)
         # Android 15+ init binds /bootstrap-apex over /apex; the read-only
         # Lineage root has no such dir, so / is our tmpfs.
         self.assertIn('losetup -f --show -r', s)
+        # A crash of the ADSP is a kernel panic until recovery is on.
+        self.assertRegex(s, r"open_nodes\n    recover_dsps\n")
+        self.assertIn('-w "$r" ] && [ "$(cat "$r")" != enabled ] && echo enabled > "$r"',
+                      (ROOT / "scripts/arch/eidolon-coproc.sh").read_text())
+        # init labels its property files and ends if it cannot; the stock
+        # kernel's tmpfs has no xattrs, so they are on an ext4 image in RAM.
+        self.assertIn('mount -t ext4 -o nosuid,nodev,noatime "$LIVE$PROPS_DEV" "$N/dev/__properties__"', s)
+        self.assertEqual(s.count('"$BOOTCONFIG" "$PIDNS" "$PROPS_DEV"'), 2)
         # Services need a seclabel: with no selinuxfs init cannot compute one.
         self.assertIn('sed -e "/^service /a seclabel $LABEL"', s)
         self.assertIn("critical/d", s)
+        # What the vendor needs is the profile's, not this script's.
+        for fact in ("kgsl", "fastrpc", "qti", "1080x2400", "vendor.gralloc"):
+            self.assertNotIn(fact, s)
+        # Nothing is given time and hoped for: what is waited for is named.
+        self.assertNotRegex(s, r"^ *sleep [1-9]")
         # The vendor audio HAL finds its configs by sku; our boot passes none.
         self.assertIn('echo "androidboot.product.vendor.sku = \\"$sku\\""', s)
         # binderfs makes its devices root-only; Android's init.rc opens them.
         self.assertIn('chmod 0666 "$N/dev/binderfs/$b"', s)
         self.assertIn('mount -t binder binder "$N/dev/binderfs"', s)
+        # The window side runs as the desktop user, outside root-only /run/eidolon.
+        self.assertIn("chmod 1777 /run/eidolon-android-sock", s)
+        self.assertIn('mount --bind "$LIVE/run/eidolon-android-sock" "$N/mnt/eidolon/sock"', s)
         self.assertIn("perform_apex_config", s)
-        # init setns()es back into its namespace, which resets its root to
-        # the namespace top: $N must be moved onto /, not only chrooted.
-        self.assertRegex(s, r'cd "\$N"\n\s+mount --move \. /\n\s+exec chroot \. /system/bin/init second_stage')
+        # init setns()es back into its bootstrap namespace, which resets its
+        # root to that namespace's own root (mnt_ns->root). Start the namespace
+        # at PID 1's root, then move $N onto /: chroot alone leaves the
+        # namespace root at the old root (no /bootstrap-apex).
+        self.assertIn('chroot /proc/1/root /usr/bin/unshare -m $ns', s)
+        self.assertIn('/bin/busybox unshare -m $ns --propagation private', s)
+        self.assertRegex(s, r'cd "\$N"\nstat .*\nmount --move \. /\n')
+        self.assertIn('exec chroot . /system/bin/init second_stage', s)
         self.assertNotRegex(s, r"mkfs|\bdd\b|-o rw")
 
     def test_init_rc(self):
         rc = (self.PKG / "init.eidolon.rc").read_text()
-        for imp in ("servicemanager.rc", "android.system.suspend-service.rc", "audiohalservice_qti.rc", "audioserver.rc",
-                    "vendor.qti.audio-adsprpc-service.rc"):
+        for imp in ("servicemanager.rc", "android.system.suspend-service.rc", "audioserver.rc", "surfaceflinger.rc",
+                    "/mnt/eidolon/rc/eidolon-steps.rc"):
             self.assertIn(imp, rc)
+        self.assertNotRegex(rc, r"/vendor/etc/init|qti|1080x2400")
         self.assertIn("setprop ro.cold_boot_done true", rc)
         self.assertIn("setprop sys.use_memfd true", rc)
-        self.assertIn("eidolon-binder-stub activity=android.app.IActivityManager sensor_privacy="
-                      "android.hardware.ISensorPrivacyManager", rc)
         self.assertIn("symlink /odm/lib/rfsa/adsp /data/vendor/audio_dsp/adsp", rc)
-        self.assertIn("service eidolon_audio_volume /data/local/tmp/eidolon-audio-volume", rc)
-        self.assertIn("start eidolon_audio_volume", rc)
         av = self.PKG / "eidolon-audio-volume"
         subprocess.run(["sh", "-n", str(av)], check=True)
         self.assertTrue(os.access(av, os.X_OK))
         self.assertIn("service call media.audio_policy 19 i32 3 i32 0 i32 15", av.read_text())
         self.assertIn("service call media.audio_policy 20 i32 3 i32 1 i32 16 i32 140 i32 0 i32 0 i32 12 i32 0",
                       av.read_text())
+        # By number only where the numbers were checked, and only as the way out.
+        self.assertLess(av.read_text().index("eidolon-audio-init"), av.read_text().index("service call"))
+        self.assertIn("36|37) ;;", av.read_text())
         # Services get the real selinuxfs, with no way to load a policy.
         self.assertIn("mount selinuxfs selinuxfs /sys/fs/selinux", rc)
         self.assertIn("/sys/fs/selinux/deny_unknown bind", rc)
@@ -643,3 +689,336 @@ class AndroidMiniTests(unittest.TestCase):
         p = (self.PKG / "PKGBUILD").read_text()
         self.assertIn('install -Dm644 init.eidolon.rc "$pkgdir/usr/lib/eidolon/android/init.eidolon.rc"', p)
         self.assertIn('install -Dm755 eidolon-audio-volume "$pkgdir/usr/lib/eidolon/android/eidolon-audio-volume"', p)
+
+    def lib(self, code, env):
+        """Runs shell code with eidolon-android-mini's functions, without its last lines (the command)."""
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        s = s[:s.rindex('case "${1:-}" in')]
+        return subprocess.run(["sh", "-c", s + code], env=dict(os.environ, **env), capture_output=True, text=True)
+
+    def test_freeze_sleeps_android_and_thaw_wakes_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            code = """
+W="$EIDOLON_ANDROID_CGROUP"
+running() { true; }
+prop() { echo 1; }
+inside() { echo "$*" >&2; }
+freeze; cat "$CG/cgroup.freeze"; thaw; cat "$CG/cgroup.freeze"
+echo 0 > "$CG/cgroup.freeze"; freeze; thaw
+awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
+"""
+            r = self.lib(code, {"EIDOLON_ANDROID_CGROUP": d, "EIDOLON_ANDROID_WATCHDOG_WAIT": "0",
+                                "EIDOLON_ANDROID_SLEEP_WAIT": "0"})
+            self.assertEqual(r.stdout.split(), ["1", "0"], r.stderr)
+            self.assertEqual(r.stderr.count("watchdog_timeout_millis"), 1, "put off once")
+            self.assertLess(r.stderr.index("KEYCODE_SLEEP"), r.stderr.index("KEYCODE_WAKEUP"))
+            self.assertIn("in use", r.stderr)
+
+    def test_android_autostart_is_there_but_off(self):
+        unit = (self.PKG / "eidolon-android-mini.service").read_text()
+        self.assertIn("Conflicts=eidolon-android.service", unit)
+        steps = [line.split()[-1] for line in unit.splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(steps, ["start", "start", "graphics", "keys", "framework"])
+        package = (self.PKG / "PKGBUILD").read_text()
+        self.assertIn("eidolon-android-mini.service", package)
+        self.assertNotIn('wants/eidolon-android-mini.service', package)
+
+    def test_trim_list_stays_inside_android(self):
+        lines = [x for x in (self.PKG / "trim.list").read_text().splitlines() if x and not x.startswith("#")]
+        self.assertTrue(lines)
+        for x in lines:   # the images script removes these: never outside its folders
+            self.assertRegex(x, r"^(system|system_ext|product|vendor|odm)/[A-Za-z0-9_./*-]+$")
+            self.assertNotIn("..", x)
+            self.assertGreaterEqual(len(x.split("/")), 3, x)
+
+    def android_root(self, t):
+        """A stand-in for the mounted Android root and the package's folders."""
+        r = t / "android/rootfs"
+        for f, body in {
+            "system/etc/init/logd.rc": "service logd /system/bin/logd\n    critical\n",
+            "system/etc/init/servicemanager.rc": "service servicemanager /system/bin/servicemanager\n",
+            "system/etc/init/audioserver.rc": "service audioserver /system/bin/audioserver\n",
+            "system/etc/init/surfaceflinger.rc": "service surfaceflinger /system/bin/surfaceflinger\n",
+            "vendor/etc/init/vndservicemanager.rc": "service vndservicemanager /vendor/bin/vndservicemanager\n",
+            "vendor/etc/init/vendor.qti.hardware.display.allocator-service.rc":
+                "service vendor.qti.hardware.display.allocator /vendor/bin/hw/allocator\n",
+        }.items():
+            (r / f).parent.mkdir(parents=True, exist_ok=True)
+            (r / f).write_text(body)
+        prof = t / "profiles"
+        prof.mkdir()
+        for c in self.PKG.glob("profile-*.conf"):
+            shutil.copy(c, prof / c.name[len("profile-"):])
+        (t / "android/mini").mkdir(parents=True)
+        return {"EIDOLON_ANDROID_BASE": str(t / "android"), "EIDOLON_ANDROID_PROFILES": str(prof),
+                "EIDOLON_ANDROID_RC": str(self.PKG / "init.eidolon.rc"), "EIDOLON_ANDROID_CONF": str(t / "android.conf")}
+
+    def test_a_check_names_each_service_and_leaves_sound_for_last(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            (t / "android/rootfs/vendor/etc/init/vndservicemanager.rc").write_text(
+                "service vndservicemanager /vendor/bin/vndservicemanager\n\non early-init\n    start vndservicemanager\n")
+            r = self.lib("profile; rc_files\n", dict(env, EIDOLON_ANDROID_PAUSE="2", EIDOLON_ANDROID_HOLD="1"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            steps = (t / "android/mini/rc/eidolon-steps.rc").read_text()
+            order = ["2 --next logd\n    start logd", "60 boot\n", "on property:eidolon.services=1",
+                     "2 --next vendor.audio-hal-aidl\n    start vendor.audio-hal-aidl", "60 held\n",
+                     "on property:eidolon.graphics=1", "2 --next surfaceflinger\n    start surfaceflinger"]
+            at = [steps.index(o) for o in order]
+            self.assertEqual(at, sorted(at), steps)
+            # Every service is named before it starts, also by the vendor's own files.
+            lines = steps.splitlines() + (t / "android/mini/rc/vndservicemanager.rc").read_text().splitlines()
+            for before, line in zip(lines, lines[1:]):
+                if line.startswith("    start "):
+                    self.assertTrue(before.endswith("--next " + line.split()[1]), line)
+            self.assertIn("on property:eidolon.services=1", lines[-3:][0])
+            self.assertNotIn("on early-init", "\n".join(lines[-3:]))
+
+    def test_stop_takes_off_every_loop_device(self):
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        # What runs inside must not leave a loop device over a file of the
+        # container's /data: that kept all of /data in RAM after stop. The
+        # APEX ones go with their mounts (losetup -d while mounted).
+        inside = s[s.index('apex-active.sh" <<'):]
+        inside = inside[:inside.index("\nEND\n")]
+        self.assertEqual(inside.count('losetup -r -o'), 1)
+        self.assertEqual(len(re.findall(r'^\s*losetup ', inside, re.M)), 2)
+        self.assertIn('losetup -d "$dev"', inside)
+        # Android's block device nodes are not made in the shared /dev.
+        self.assertIn('mount -t tmpfs -o mode=0755 block "$N/dev/block"\n', s)
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            (t / "android/mini").mkdir(parents=True, exist_ok=True)
+            fake = ('losetup() { case "$1" in -d) echo "detached $2" ;; *) echo "$3" >&3; echo /dev/loop0 ;; esac; }\n'
+                    'inside() { case "$3" in "[ -e"*) return "$THERE" ;; esac; echo "node $5 $6:$7"; }\n'
+                    'prop() { echo "$FRP"; }\ncat() { case "$1" in /sys/block/loop0/dev) echo 7:0 ;; *) command cat "$@" ;; esac; }\n')
+            made = self.lib(fake + "exec 3>&1\nfrp; echo rc=$?; cat \"$W/loops\"\n",
+                            dict(env, FRP="/dev/block/by-name/frp", THERE="1"))
+            self.assertIn("frp.img", made.stdout, made.stderr)
+            self.assertIn("node /dev/block/by-name/frp 7:0\nrc=0\n/dev/loop0\n", made.stdout)
+            gone = self.lib("losetup() { echo \"$1 $2\"; }\ndetach\n", env)
+            self.assertEqual(gone.stdout, "-d /dev/loop0\n", gone.stderr)
+            # Nothing named, or the node is there already: nothing is made.
+            for more in (dict(FRP="", THERE="1"), dict(FRP="/dev/block/by-name/frp", THERE="0")):
+                r = self.lib(fake + "exec 3>&1\nfrp; echo rc=$?\n", dict(env, **more))
+                self.assertEqual(r.stdout, "rc=0\n", r.stderr)
+            self.assertFalse((t / "android/mini/loops").exists())
+
+    def test_a_crash_of_a_dsp_is_not_one_of_the_phone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            for n in ("remoteproc0", "remoteproc1"):
+                (t / n).mkdir()
+                (t / n / "recovery").write_text("disabled\n")
+            r = self.lib("recover_dsps\n", dict(EIDOLON_ANDROID_RPROC=str(t)))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual({(t / n / "recovery").read_text() for n in ("remoteproc0", "remoteproc1")}, {"enabled\n"})
+
+    def test_the_check_brings_the_kernel_log_to_the_pc(self):
+        s = (ROOT / "scripts/host/eidolon-android-try.sh").read_text()
+        subprocess.run(["bash", "-n", str(ROOT / "scripts/host/eidolon-android-try.sh")], check=True)
+        # The logs come first, then recovery for the DSPs, then anything that starts or stops Android.
+        main = s[s.index('"${SSH[@]}" true || die'):]
+        self.assertLess(main.index("    watch\n"), main.index("eidolon-android-mini stop"))
+        self.assertIn("stream kernel 'while cat /dev/kmsg; echo;", s)
+        order = ["step container", "step graphics", "step window", "step keys", "step sound"]
+        at = [s.index(o) for o in order]
+        self.assertEqual(at, sorted(at))
+        with tempfile.TemporaryDirectory() as temp:
+            Path(temp, "kernel").write_text("6,1,1000000,-;old\n6,2,2000000,-;eidolon: check X\n\n"
+                                            "6,2,2000000,-;eidolon: check X\n3,3,2500000,-;oops\n SUBSYSTEM=x\n")
+            f = s[s.index("kernel_log() {"):s.index("\njoin() {")]
+            r = subprocess.run(["bash", "-c", f"STAMP=X PARTS={temp}\n{f}\nkernel_log"], capture_output=True, text=True)
+            self.assertEqual(r.stdout, "[    2.000000] <6> eidolon: check X\n[    2.500000] <3> oops\n", r.stderr)
+
+    def test_steps_come_from_the_profile_in_one_order(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            r = self.lib("profile; rc_files\n", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("profile qcom", r.stdout)
+            steps = (t / "android/mini/rc/eidolon-steps.rc").read_text()
+            order = ["start logd", "start servicemanager", "start vndservicemanager", "60 servicemanager manager",
+                     "start eidolon_binder_stub", "60 stubs activity sensor_privacy", "start vendor.audio-hal-aidl",
+                     "start audioserver", "60 services media.audio_flinger media.audio_policy",
+                     "60 --run audio_volume", "60 boot\n", "on property:eidolon.graphics=1",
+                     "setprop vendor.gralloc.disable_ubwc 1", "start vendor.qti.hardware.display.allocator",
+                     "--stride 1080x2400@420", "start eidolon_composer", "60 composer ", "start surfaceflinger",
+                     "60 graphics SurfaceFlinger", "on property:eidolon.keys=1", "start eidolon_keymint",
+                     "60 keymint android.hardware.security.keymint.IKeyMintDevice/default", "start keystore2",
+                     "60 keys android.system.keystore2.IKeystoreService/default"]
+            at = [steps.index(o) for o in order]
+            self.assertEqual(at, sorted(at), steps)
+            rc = (t / "android/mini/init.rc").read_text()
+            self.assertIn("service eidolon_composer /data/local/tmp/eidolon-composer 1080x2400@420\n", rc)
+            self.assertIn("eidolon-binder-stub activity=android.app.IActivityManager sensor_privacy="
+                          "android.hardware.ISensorPrivacyManager "
+                      "vendor.oplus.hardware.touch.IOplusTouch/default=vendor.oplus.hardware.touch.IOplusTouch "
+                      "vold=android.os.IVold netd=android.net.INetd dnsresolver=android.net.IDnsResolver "
+                      "android.service.gatekeeper.IGateKeeperService=android.service.gatekeeper.IGateKeeperService\n", rc)
+            self.assertIn("import /mnt/eidolon/rc/vndservicemanager.rc", rc)
+            self.assertNotIn("critical", (t / "android/mini/rc/logd.rc").read_text())
+            # The same again gives the same files.
+            before = {p.name: p.read_bytes() for p in (t / "android/mini/rc").iterdir()}
+            self.assertEqual(self.lib("profile; rc_files\n", env).returncode, 0)
+            self.assertEqual({p.name: p.read_bytes() for p in (t / "android/mini/rc").iterdir()}, before)
+
+    def test_no_way_to_the_tee_in_the_hal_manifests(self):
+        def hals(f):
+            return [h.find("name").text for h in ElementTree.parse(f).getroot().iter("hal")]
+
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            v = t / "android/rootfs/vendor/etc/vintf"
+            (v / "manifest").mkdir(parents=True)
+            (t / "android/rootfs/odm/etc/vintf").mkdir(parents=True)
+            hal = "    <hal format=\"aidl\">\n        <name>%s</name>\n        <fqname>IX/default</fqname>\n    </hal>\n"
+            tee = ["android.hardware.security.keymint", "android.hardware.security.sharedsecret",
+                   "android.hardware.keymaster", "android.hardware.gatekeeper", "android.hardware.weaver"]
+            kept = ["android.hardware.audio.core", "vendor.qti.hardware.agm", "android.hardware.securityx"]
+            head = "<!--\n  a comment\n-->\n<manifest version=\"1.0\" type=\"device\">\n"
+            (v / "manifest.xml").write_text(head + "".join(hal % n for n in (tee[0], kept[0], tee[2], tee[3], kept[1]))
+                                            + "</manifest>\n")
+            (v / "manifest/tee.xml").write_text(head + hal % tee[1] + "</manifest>\n")
+            one = "<manifest version=\"1.0\" type=\"device\">" + "".join(
+                f"<hal format=\"aidl\"><name>{n}</name></hal>" for n in (tee[4], kept[2])) + "</manifest>"
+            (t / "android/rootfs/odm/etc/vintf/manifest.xml").write_text(one)
+            r = self.lib("vintf\n", env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = t / "android/mini/vintf"
+            self.assertEqual(hals(out / "vendor/manifest.xml"), kept[:2])
+            self.assertEqual(hals(out / "vendor/manifest/tee.xml"), [])
+            self.assertEqual(hals(out / "odm/manifest.xml"), kept[2:])
+            # Our KeyMint is the only one.
+            self.assertEqual(set(hals(out / "vendor/manifest/eidolon-keymint.xml")),
+                             {"android.hardware.security.keymint", "android.hardware.security.secureclock",
+                              "android.hardware.security.sharedsecret"})
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        self.assertIn('mount --bind "$W/vintf/$p" "$N/$p/etc/vintf"', s)
+
+    def test_an_apex_goes_by_its_modules_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            for folder, name in (("com.android.vndk.current", b"com.android.vndk.v33"), ("com.android.art", b"bad name")):
+                d = t / "android/rootfs/system/apex" / folder
+                d.mkdir(parents=True)
+                (d / "apex_manifest.pb").write_bytes(b"\n" + bytes([len(name)]) + name + b"\x10\x01")
+            r = self.lib("apexes\n", env)
+            self.assertEqual([l.split("\t")[0] for l in r.stdout.splitlines()],
+                             ["com.android.art", "com.android.vndk.v33"], r.stderr)
+
+    def test_the_machines_own_settings_win(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            (t / "android.conf").write_text('SCREEN="1440x3168@560"\n')
+            r = self.lib('profile; echo "$PROFILE $SCREEN"\n', env)
+            self.assertEqual(r.stdout.splitlines()[-1], "qcom 1440x3168@560")
+            (t / "android.conf").write_text('SCREEN="big"\n')
+            self.assertNotEqual(self.lib("profile\n", env).returncode, 0)
+            (t / "android.conf").write_text("PROFILE=nothing\n")
+            r = self.lib("profile\n", env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("nothing.conf", r.stderr)
+
+    def test_device_nodes_get_their_modes_back(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            node = t / "node"
+            node.write_text("")
+            node.chmod(0o640)
+            r = self.lib('NODES="%s/no*"; open_nodes; stat -c %%a "%s"; close_nodes; stat -c %%a "%s"\n'
+                         % (t, node, node), env)
+            self.assertEqual(r.stdout.split(), ["666", "640"], r.stderr)
+
+    def test_a_dead_or_reused_pid_is_not_running(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self.android_root(Path(temp))
+            r = self.lib('sleep 5 & p=$!; echo "$p $(born "$p")" > "$W/pid"; running && echo alive\n'
+                         'kill -9 "$p"; sleep 0.2; running || echo gone\n'   # a zombie of this shell
+                         'echo "$$ 1" > "$W/pid"; running || echo other\n', env)
+            self.assertEqual(r.stdout.split(), ["alive", "gone", "other"], r.stderr)
+
+    def test_android_cannot_reboot_or_crash_the_phone(self):
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        start = s[s.index("\nstart() {"):s.index("\nkill_rest() {")]
+        # Both ways in go through setpriv; init then ends instead of rebooting.
+        self.assertEqual(start.count("setsid "), 2)
+        self.assertEqual(start.count("setsid setpriv --bounding-set=-sys_boot,-sys_time chroot /proc/1/root"), 2)
+        self.assertIn('mount --bind "$LIVE/dev/null" "$N/proc/sysrq-trigger"', start)
+        self.assertLess(start.index("sysrq-trigger\"; fi"), start.index("exec chroot"))
+
+    def test_a_kernel_without_pid_namespaces(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self.android_root(Path(temp))
+            # There init has the PID that start wrote down; no nsenter -p, which would fail.
+            r = self.lib('nsenter() { echo "$@"; }\nsleep 5 & p=$!; echo "$p $(born "$p")" > "$W/pid"\n'
+                         'echo 0 > "$W/pidns"; [ "$(initpid)" = "$p" ] && echo same; inside true; kill $p\n', env)
+            self.assertRegex(r.stdout, r"^same\n-t \d+ -m -r true\n$", r.stderr)
+            r = self.lib('echo "$PIDNS"\n', dict(env, EIDOLON_ANDROID_PIDNS="0"))
+            self.assertEqual(r.stdout, "0\n", r.stderr)
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs chroot")
+    def test_stop_ends_what_outlived_init(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            r = self.lib('mkdir "$W/root"; mount -t tmpfs x "$W/root" 2>/dev/null || { echo skip; exit 0; }\n'
+                         'for d in bin lib lib64 usr; do [ -e /$d ] && mkdir -p "$W/root/$d" && mount --bind /$d "$W/root/$d"; done\n'
+                         'stat -c %d:%i "$W/root" > "$W/rootid"\n'
+                         'sleep 30 & other=$!\nchroot "$W/root" /bin/sleep 30 & in=$!\nsleep 0.5; kill_rest; sleep 0.2\n'
+                         '[ -z "$(born $in)" ] && echo ended; [ -n "$(born $other)" ] && echo untouched; kill $other\n'
+                         '[ -e "$W/rootid" ] || echo forgotten\n'
+                         # Never the root that everything here runs in.
+                         'stat -Lc %d:%i /proc/self/root > "$W/rootid"; kill_rest; echo alive\n'
+                         'umount -R "$W/root"\n', env)
+            if "skip" not in r.stdout:
+                self.assertEqual(r.stdout.split(), ["ended", "untouched", "forgotten", "alive"], r.stderr)
+
+    def run_wait(self, t, *args, found=""):
+        """eidolon-wait with stand-ins for Android's getprop, setprop, service and log."""
+        b = t / "bin"
+        if not b.exists():
+            b.mkdir()
+            (t / "props").mkdir()
+            for n, body in {
+                "getprop": f'cat "{t}/props/$1" 2>/dev/null; exit 0',
+                "setprop": f'printf %s "$2" > "{t}/props/$1"',
+                "service": 'case " $FOUND " in *" $2 "*) echo "Service $2: found" ;; *) echo "Service $2: not found" ;; esac',
+                "log": "exit 0",
+            }.items():
+                (b / n).write_text("#!/bin/sh\n" + body + "\n")
+                (b / n).chmod(0o755)
+        s = (self.PKG / "eidolon-wait").read_text()
+        self.assertIn("\nPATH=/system/bin\n", s)
+        s = s.replace("\nPATH=/system/bin\n", f"\nPATH={b}:$PATH\n")
+        r = subprocess.run(["sh", "-c", s, "eidolon-wait", *args], env=dict(os.environ, FOUND=found),
+                           capture_output=True, text=True)
+        return r.returncode, {p.name: p.read_text() for p in (t / "props").iterdir()}
+
+    def test_a_step_waits_then_reports(self):
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            self.assertEqual(self.run_wait(t, "1", "one", "a", "b", found="a b")[0], 0)
+            rc, props = self.run_wait(t, "1", "--run", "two", "sh", "-c", "echo no sound; exit 1")
+            self.assertEqual((rc, props["eidolon.warning"]), (0, "two: no sound"))
+            rc, props = self.run_wait(t, "1", "three", "a", "gone", found="a")
+            self.assertEqual(rc, 1)
+            self.assertEqual(props["eidolon.failed"], "step three: no gone in 1s")
+            self.assertEqual(props["eidolon.steps"], "one")
+            self.assertEqual(props["eidolon.one.ready"], "1")
+            self.assertNotIn("eidolon.three.ready", props)
+            # Nothing after a failed step counts as done.
+            rc, props = self.run_wait(t, "1", "boot")
+            self.assertEqual(rc, 1)
+            self.assertNotIn("eidolon.boot.ready", props)
+
+    def test_checksums_of_the_sources(self):
+        r = subprocess.run([sys.executable, str(ROOT / "tools/pkg-sums.py"), "--check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)

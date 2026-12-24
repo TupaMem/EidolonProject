@@ -1,0 +1,11 @@
+[Unit]
+Description=Small Android: open an app, resize, for the desktop user
+
+[Socket]
+ListenStream=/run/eidolon-android-ctl.sock
+SocketMode=0660
+SocketGroup=video
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

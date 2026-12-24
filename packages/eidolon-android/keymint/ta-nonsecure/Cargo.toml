@@ -1,0 +1,23 @@
+[package]
+name = "aosp-kmr-ta-nonsecure"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "kmr_ta_nonsecure"
+path = "../aosp/interfaces/security/keymint/aidl/default/ta/lib.rs"
+doctest = false
+
+[dependencies]
+hex = "0.4"
+kmr-common = "*"
+kmr-crypto-boring = { package = "eidolon-kmr-crypto", path = "../crypto" }
+kmr-ta = "*"
+kmr-wire = "*"
+libc = "0.2"
+log = "0.4"
+
+[dev-dependencies]
+# The tests run over the OpenSSL that goes into the binary.
+openssl = { version = "0.10.66", features = ["vendored"] }

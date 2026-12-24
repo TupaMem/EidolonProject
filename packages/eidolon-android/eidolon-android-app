@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""eidolon-android-app PACKAGE: what an Android app's .desktop entry runs."""
+import os
+import socket
+import subprocess
+import sys
+
+def notify(text):
+    subprocess.run(["notify-send", "Android", text], check=False)
+
+
+if not os.path.exists("/sys/fs/cgroup/eidolon-android/cgroup.events") or \
+        "populated 1" not in open("/sys/fs/cgroup/eidolon-android/cgroup.events").read():
+    notify("Starting Android, about 4 minutes")
+try:
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(900)
+    s.connect("/run/eidolon-android-ctl.sock")
+    s.sendall(f"open {sys.argv[1]}\n".encode())
+    ok = s.recv(16).startswith(b"ok")
+except (OSError, IndexError):
+    ok = False
+if not ok:
+    notify("Android did not start (journalctl -u eidolon-android-mini)")
+    sys.exit(1)

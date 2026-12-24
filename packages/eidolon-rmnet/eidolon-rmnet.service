@@ -1,0 +1,9 @@
+[Unit]
+Description=Open the modem's data pipes for ModemManager
+Before=ModemManager.service
+
+# Started for each data interface that appears (78-eidolon-rmnet.rules), so it
+# must not stay active: a restarted modem brings a new one.
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/eidolon-rmnet setup
