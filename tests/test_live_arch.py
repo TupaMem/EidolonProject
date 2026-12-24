@@ -514,7 +514,7 @@ class MicroSystemTests(unittest.TestCase):
         self.assertIn('pacman -Syu --needed --noconfirm $pkgs', fb)
         self.assertIn("systemctl enable --now NetworkManager.service", fb)
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
-        for want in ('"respawn /usr/local/bin/eidolon-netd udev"', '"respawn /usr/local/bin/eidolon-netd nm"', '"respawn /usr/local/bin/eidolon-netd wpa"',
+        for want in ('"respawn /usr/local/bin/eidolon-netd udev"', '"respawn /usr/local/bin/eidolon-netd nm"', '"respawn /usr/local/bin/eidolon-netd mm"', '"respawn /usr/local/bin/eidolon-netd wpa"',
                      "networkmanager wpa_supplicant iw", "unmanaged-devices=interface-name:usb*",
                      "80-drivers.rules", "99-default.link", "dns=none"):
             self.assertIn(want, s)

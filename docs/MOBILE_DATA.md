@@ -1,0 +1,135 @@
+# Mobile data through ModemManager
+
+ModemManager and NetworkManager on LineageOS's stock kernel, with one small
+program of ours for what Android's `netmgrd` does and a small patch to
+ModemManager. No kernel rebuild, nothing written to the phone's partitions.
+
+**Not run on a phone yet.** The table says what was checked and how; "source"
+means read in the code of LineageOS's kernel modules
+(`android_kernel_oneplus_sm8750-modules` 9546408), ModemManager 1.24.2, libqmi
+and NetworkManager, and not seen working.
+
+| Part | Checked |
+| --- | --- |
+| Structures and numbers of the driver's calls | compared with the kernel's own `msm_rmnet.h` |
+| `eidolon-rmnet`: opens once, refuses a second open, restarted modem, plain format, no modem, no profile | tests, with a stand-in for the driver (`tests/test_mobile_data.py`) |
+| Patched ModemManager builds, its own 31 tests pass | run on a PC |
+| Patched ModemManager takes `rmnet_ipa0` and `qmapmux0.0` for ports of the modem, the unpatched way filters both | the real daemon on a PC with two virtual interfaces |
+| It asks the modem only for the format the pipes have | its function called for each format on a PC |
+| The driver opens its pipes with these values, the modem answers, packets flow | source |
+
+## How it fits together
+
+```
+NetworkManager  profile eidolon-mobile (APN from the operator's code), address, route
+      |  D-Bus
+ModemManager    patched daemon /usr/lib/eidolon/ModemManager
+      |  QMI over QRTR: format, data ports, bearer      |  netlink: link qmapmux0.0
+    modem  <==== IPA pipes ====>  rmnet_ipa0  <----  qmapmux0.0 (IP packets)
+                                      ^
+                 eidolon-rmnet opens the pipes, once per boot
+```
+
+1. The IPA driver makes `rmnet_ipa0`. The udev rule `78-eidolon-rmnet.rules`
+   asks `eidolon-rmnet udev` what it is and starts `eidolon-rmnet.service`.
+2. `eidolon-rmnet setup` brings it up and opens one pipe each way
+   (`eidolon-rmnet-ipa`), then describes them in `/run/eidolon/rmnet` with the file
+   names that the upstream IPA driver has in sysfs.
+3. ModemManager finds the modem on QRTR and `rmnet_ipa0` through the udev
+   properties. To connect, it tells the modem the format and the pipe numbers
+   from that folder and makes the link `qmapmux0.0`.
+4. NetworkManager connects `eidolon-mobile` by itself once the modem has
+   registered. Its route metric is 700 and Wi-Fi's 600, so Wi-Fi is used
+   whenever it is up, and mobile data the moment it is not.
+
+Without a modem or its driver, `eidolon-rmnet` does nothing. Without a SIM the
+modem has the state "failed" in ModemManager and NetworkManager does not try.
+
+| Piece | Where |
+| --- | --- |
+| Facts about the chip | `[modem.data]` in `profiles/soc/sm8750.toml`; a phone's own profile wins |
+| Opening the pipes, udev, clean-up | `packages/eidolon-rmnet` |
+| ModemManager patch and its unit's drop-in | `packages/eidolon-modemmanager` |
+| busybox init (stock kernel, no systemd) | `eidolon-netd mm`; `eidolon-modem-start` calls the setup too |
+| Health check | `eidolon-doctor`, rows `mobile` and `mobile-data` |
+
+Mobile data is on once both packages are installed: the installer's set
+"Mobile data (test)", or `eidolon-build eidolon-modemmanager` over SSH and
+`pacman -U` of both files. The set is off by default because a phone on the stock kernel
+cannot package them (no fakeroot): the CI build has to be in the
+`eidolon-packages` release first, which a run on main puts there. After that its
+second column can become 1.
+
+## What not to touch
+
+**`rmnet_ipa0` may be brought up only once in a boot.** The driver enables NAPI
+at every open and never disables it at close, and enabling it twice is a
+`BUG_ON`: the kernel crashes. Hence:
+
+- NetworkManager has `rmnet*` as unmanaged (`make_live_rootfs.sh`). That does not
+  stop mobile data, which runs over `qmapmux*`.
+- The patched ModemManager leaves the interface up; the original takes it down
+  before it sets up data. Do not run Arch's `/usr/bin/ModemManager` with the udev
+  properties of this package.
+- `eidolon-rmnet setup` refuses when the interface was open and is now down. Only
+  a reboot (or a restart of the modem, which makes a new interface) helps.
+
+Never run `ip link set rmnet_ipa0 down`.
+
+## If it behaves differently on the phone
+
+First look, in this order:
+
+```
+eidolon-rmnet status
+dmesg | grep -iE 'ipa|rmnet'
+mmcli -m any
+mmcli -G DEBUG; journalctl -u ModemManager -f
+nmcli connection up eidolon-mobile
+```
+
+| What you see | What to turn |
+| --- | --- |
+| `the pipes of rmnet_ipa0 did not open` | `dmesg` names the step. Buffer sizes are `rx_buffer` and `rx_aggregate`; all else is in `open_pipes()` of `eidolon-rmnet-ipa.c` |
+| `IPA data pipes are not open` from ModemManager | `eidolon-rmnet setup` has not run or failed: `systemctl status eidolon-rmnet` |
+| ModemManager fails to open the DPM port | `dpm = "off"`: the modem then keeps the pipes it knows from its own start |
+| Connected with an address, but nothing comes in or `rx_errors` grow on `qmapmux0.0` | `format = "qmap"`: no checksum headers, the plainest path. Most likely the first thing to try |
+| Packets go out (`tx_bytes`) and nothing answers | the uplink: `aggr_en` in `eidolon-rmnet-ipa.c`, and see below |
+| "APN not found" from NetworkManager | the operator is not in `mobile-broadband-provider-info`: `nmcli connection modify eidolon-mobile gsm.auto-config no gsm.apn NAME` |
+| No connection, and the modem says it is roaming | data while roaming is off on purpose: `nmcli connection modify eidolon-mobile gsm.home-only no` |
+| Traffic stalls or is slow | the modules `rmnet_shs`, `rmnet_perf`, `rmnet_offload`, `rmnet_aps` hook into the same path and expect Android's daemons. Try a boot without them |
+
+A changed profile takes effect after a reboot, since the pipes cannot be closed.
+
+**Uplink checksums.** Packets go to the modem with a plain 4-byte QMAP header
+and checksums made by the CPU. The driver can do them in hardware, but its rmnet
+has the flags for MAPv5 one bit higher than upstream (bit 4 is coalescing, 5
+downlink, 6 uplink), so libqmi cannot ask for it: its "uplink" lands on the
+downlink bit. That is also why `feature/tx_offload` says `MAPv5`; both words
+are needed for the downlink. To have it, libqmi would need that bit and
+`open_pipes()` `cs_offload_en` in the uplink part.
+
+## Where this differs from the plan
+
+The plan's scheme (open the pipes ourselves, patch ModemManager for the rest)
+held. The sources changed five details:
+
+1. The pipes need the V2 calls (`RMNET_IOCTL_EXTENDED_V2`). With the older ones
+   the driver gets a receive buffer of 0 bytes on this chip
+   (`qcom,wan-use-skb-page`, `ipa3_set_aggr_limit`).
+2. `rmnet*` stays unmanaged in NetworkManager, for the crash above.
+3. ModemManager must be held to the format of the pipes. It would try MAPv5
+   first whatever they are.
+4. The kernel does not link `qmapmux*` to `rmnet_ipa0` in sysfs, so udev tells
+   ModemManager, and old links are deleted by `eidolon-rmnet clean`.
+5. There is no setting for the number of links: ModemManager makes one for each
+   connection.
+
+## The patch
+
+`packages/eidolon-modemmanager/downstream-ipa.patch` reads three udev properties
+and changes nothing without them, so any other modem works as before. The
+package has only the daemon, with its plugins inside, and leaves Arch's
+`modemmanager` as it is (mmcli, unit, D-Bus and udev files). For a new
+ModemManager version: change `pkgver`, the checksum, and look whether the patch
+still applies. To go back to Arch's daemon, remove `eidolon-modemmanager`.

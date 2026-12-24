@@ -351,7 +351,7 @@ MARK
     printf "%s\n" "# kind command (stage 2 runs these in this root under busybox init)" \
         "respawn /usr/local/bin/eidolon-klog" "respawn /usr/local/bin/eidolon-netd udev" \
         "respawn /usr/local/bin/eidolon-netd dbus" "respawn /usr/local/bin/eidolon-netd wpa" \
-        "respawn /usr/local/bin/eidolon-netd nm" \
+        "respawn /usr/local/bin/eidolon-netd nm" "respawn /usr/local/bin/eidolon-netd mm" \
         "once /usr/local/bin/eidolon-firstboot" "once /usr/local/bin/eidolon-modem-auto" \
         "once /usr/local/bin/eidolon-power daemon" \
         > "$root/usr/lib/eidolon/inittab"
@@ -387,7 +387,10 @@ MARK
     printf "%s\n" "# packages eidolon-firstboot adds at its pacman -Syu" $FIRSTBOOT_PKGS \
         > "$root/usr/lib/eidolon/firstboot.pkgs"
     # NetworkManager leaves the USB link alone (SSH runs over it) and the
-    # modem data links to ModemManager later. DNS stays the public servers
+    # interface of the modem driver (rmnet_ipa0): it would take that down, and
+    # the kernel crashes when it is brought up a second time. Mobile data runs
+    # over qmapmux* links, which ModemManager hands to NetworkManager
+    # (docs/MOBILE_DATA.md). DNS stays the public servers
     # of eidolon-pacman-init, which work over USB and Wi-Fi alike. Wi-Fi power
     # save is off: on this phone it holds TCP cwnd near 10 on long paths
     # (~0.4 MB/s on, 3-5 MB/s off, 2026-12-19).

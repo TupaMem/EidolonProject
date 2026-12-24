@@ -151,7 +151,8 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 4. The universal layer: one engine with SoC and device profiles
    ([`docs/UNIVERSAL_LAYER.md`](docs/UNIVERSAL_LAYER.md)); `eidolon-doctor` is
    the first piece of its hardware probe.
-5. The modem through ModemManager, sound, a mobile desktop.
+5. Mobile data on the phone ([`docs/MOBILE_DATA.md`](docs/MOBILE_DATA.md):
+   written, not run yet), sound, a mobile desktop.
 
 ## Repository
 

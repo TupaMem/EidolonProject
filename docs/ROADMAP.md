@@ -67,10 +67,12 @@ features (`trim.list`), the HAL host must not.
 
 ## 5. Mobile network
 
-Have: modem DSP running, `mmcli`, `qmicli`, `rmnet_ipa0` down.
+Have: the SIM registers in ModemManager; the data path is written and not yet
+run on the phone ([MOBILE_DATA.md](MOBILE_DATA.md)).
 
-1. Read-only: does the modem see the SIM and register (`qmicli`)?
-2. Data through ModemManager or the radio HAL, whichever registers.
+1. Data: install the set "Mobile data (test)", connect, and go by the table
+   "If it behaves differently on the phone".
+2. Put the set on by default once the packages are in the release.
 3. SMS, then calls (audio routing is its own step).
 
 ## 6. Fingerprint
