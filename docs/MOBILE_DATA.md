@@ -13,7 +13,7 @@ and NetworkManager, and not seen working.
 | --- | --- |
 | Structures and numbers of the driver's calls | compared with the kernel's own `msm_rmnet.h` |
 | `eidolon-rmnet`: opens once, refuses a second open, restarted modem, plain format, no modem, no profile | tests, with a stand-in for the driver (`tests/test_mobile_data.py`) |
-| Patched ModemManager builds, its own 31 tests pass | run on a PC |
+| Patched ModemManager builds, its own 31 tests pass | run on a PC and on arm64 in Arch Linux ARM (CI), which made both packages |
 | Patched ModemManager takes `rmnet_ipa0` and `qmapmux0.0` for ports of the modem, the unpatched way filters both | the real daemon on a PC with two virtual interfaces |
 | It asks the modem only for the format the pipes have | its function called for each format on a PC |
 | The driver opens its pipes with these values, the modem answers, packets flow | source |
@@ -53,12 +53,18 @@ modem has the state "failed" in ModemManager and NetworkManager does not try.
 | busybox init (stock kernel, no systemd) | `eidolon-netd mm`; `eidolon-modem-start` calls the setup too |
 | Health check | `eidolon-doctor`, rows `mobile` and `mobile-data` |
 
-Mobile data is on once both packages are installed: the installer's set
-"Mobile data (test)", or `eidolon-build eidolon-modemmanager` over SSH and
-`pacman -U` of both files. The set is off by default because a phone on the stock kernel
-cannot package them (no fakeroot): the CI build has to be in the
-`eidolon-packages` release first, which a run on main puts there. After that its
-second column can become 1.
+Mobile data is on once both packages are installed. A phone on the stock kernel
+cannot package them itself (no fakeroot), so they come from CI:
+
+- **Now:** the artifact of an `eidolon-packages` run by hand on this branch with
+  `packages` = `eidolon-rmnet eidolon-modemmanager`; on the phone `pacman -U` of
+  both files, then a reboot or `systemctl daemon-reload` and
+  `systemctl restart ModemManager`. Files in the folder `EIDOLON_LOCAL_PKGS` of the
+  root build go into the image, and the installer's set "Mobile data (test)" uses them.
+- **After a run on main:** the set downloads them from the `eidolon-packages`
+  release. It is off by default until then, because a set that can neither
+  download nor build its packages stops the install; after that its second column
+  in `install.profiles` can become 1.
 
 ## What not to touch
 
