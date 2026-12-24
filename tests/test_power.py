@@ -116,7 +116,7 @@ class PowerTests(unittest.TestCase):
         mini = t / "mini"
         mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\ncase $1 in freeze) v=1;; *) v=0;; esac\necho $v > {t}/cg/cgroup.freeze\n")
         (t / "bin").mkdir()
-        (t / "bin/pgrep").write_text(f"#!/bin/sh\ntest -e {t}/window\n")
+        (t / "bin/pgrep").write_text(f'#!/bin/sh\ncase "$2" in *eidolon-bt*) exit 1;; esac\ntest -e {t}/window\n')
         for f in (mini, t / "bin/pgrep"):
             f.chmod(0o755)
         self.p.put("cg/cgroup.freeze", 0)
@@ -190,7 +190,7 @@ class PowerTests(unittest.TestCase):
         mini = t / "mini"
         mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
         (t / "bin").mkdir()
-        (t / "bin/pgrep").write_text(f"#!/bin/sh\ntest -e {t}/window\n")
+        (t / "bin/pgrep").write_text(f'#!/bin/sh\ncase "$2" in *eidolon-bt*) exit 1;; esac\ntest -e {t}/window\n')
         for f in (mini, t / "bin/pgrep"):
             f.chmod(0o755)
         self.p.put("cg/cgroup.freeze", 0)
