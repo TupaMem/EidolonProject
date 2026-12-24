@@ -445,7 +445,7 @@ daemon() {
         want=$cpu_level
         [ "$batt_level" -le "$want" ] || want=$batt_level
         pause=10
-        if [ "$is_dark" = 1 ] && [ $((NOW - dark_at)) -ge "$DARK_AFTER" ] && ! external; then
+        if [ "$is_dark" = 1 ] && [ $((NOW - dark_at)) -ge "$DARK_AFTER" ] && { ! external || usb_pc; }; then
             [ "$want" -ge "$DARK_LEVEL" ] || want=$DARK_LEVEL
             [ "$saving" = 1 ] || { saving=1; wifi_save on; }
             pause=30

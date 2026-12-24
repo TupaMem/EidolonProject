@@ -247,7 +247,7 @@ class PowerTests(unittest.TestCase):
         self.until(lambda: self.p.get("run/level") == "2", "no second step")
         self.end(d)
 
-    def test_dark_screen_limits_only_on_battery(self) -> None:
+    def test_dark_screen_limits_on_battery_and_on_a_pc_not_on_a_charger(self) -> None:
         d = self.daemon()
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
         self.p.put("sys/class/power_supply/usb/online", 1)
@@ -260,6 +260,14 @@ class PowerTests(unittest.TestCase):
         self.until(lambda: self.p.get("run/level") == "3", "not limited in the dark")
         self.p.put("sys/class/backlight/panel0/brightness", 500)
         self.until(lambda: self.p.get("run/level") == "0", "still limited with the screen on")
+        # A PC feeds 500 mA: the dark phone saves as on battery.
+        self.p.put("sys/class/power_supply/usb/online", 1)
+        self.p.put("sys/class/udc/a600000.dwc3/state", "configured")
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("proc/uptime", "1040.00 1")
+        time.sleep(0.4)
+        self.p.put("proc/uptime", "1060.00 1")
+        self.until(lambda: self.p.get("run/level") == "3", "not limited on a PC")
         self.end(d)
 
     def test_a_backlight_event_ends_the_wait_and_stop_releases(self) -> None:

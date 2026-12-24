@@ -80,7 +80,8 @@ wins:
   minute. It stands for how warm the case is; the phone has no skin sensor that
   the kernel names as one.
 - **Dark screen:** `dark_level`, `dark_after` seconds after every backlight is
-  at 0, and only on battery. Wi-Fi power save is on for that time.
+  at 0, on battery or connected to a PC (not on a charger). Wi-Fi power save is
+  on for that time, so downloads are slow then.
 
 It looks every 10 s, every 30 s in the dark, every 2 s near a limit. A change
 of the backlight wakes it at once (`udevadm monitor`), so the limit is gone
