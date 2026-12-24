@@ -16,6 +16,7 @@ sh -n "$ROOT/ci/seed/apply-caps"
 bash -n "$ROOT/packages/eidolon-rmnet/eidolon-rmnet.sh"
 for s in "$ROOT"/packages/eidolon-modules/eidolon-load-modules "$ROOT"/packages/eidolon-android/eidolon-android-* "$ROOT"/packages/eidolon-android/eidolon-wait; do
     case "$(head -n 1 "$s")" in *python*) continue ;; esac
+    case "$s" in *.c) continue ;; esac
     sh -n "$s"
 done
 sh -n "$ROOT/ci/live/stage1/init"
