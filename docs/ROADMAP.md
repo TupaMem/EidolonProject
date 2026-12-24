@@ -78,12 +78,24 @@ created on the modem, sending and receiving are not checked.
    session, so the desktop setup gives it `org.freedesktop.ModemManager1.Messaging`
    with a polkit rule.
 
-Bluetooth (not working): the chip (`peach`, the vendor HAL calls it `ganges`)
-is powered through `/dev/btpower` and answers on `/dev/ttyHS0`. Loading firmware
-from Linux stops after the rampatch. The vendor HAL registers in the small
-Android when the VINTF manifest keeps `android.hardware.bluetooth`, and then
-needs the thermal HAL; declaring both without starting them keeps the framework
-from booting. Next: start both with the container and trace the HAL's UART.
+Bluetooth (not working yet). The chip (`peach`, the vendor HAL calls it
+`ganges`) is powered through `/dev/btpower` and sits on `/dev/ttyHS0`. Loading
+the firmware by hand from Linux stalls, but the vendor HAL does it in the small
+Android (2026-12-24):
+
+- keep `android.hardware.bluetooth` and `.thermal` in `KEEP_HALS`, and start
+  both services with the framework (`FRAMEWORK_VENDOR_RC`, `FRAMEWORK_START`
+  in `/etc/eidolon/android.conf`); declared but not started, the framework
+  does not boot;
+- give it the firmware: `image/` of the `bluetooth` partition at
+  `/vendor/bt_firmware`, and `image/tmel_peach_20.elf` of the `modem`
+  partition at `/vendor/firmware_mnt/image`;
+- call `IBluetoothHci.initialize`.
+
+Order seen in the HAL's log: peripheral patch (`brhperifw20`, 8 Mbaud), then
+TME-L, then Bluetooth. The peripheral patch succeeded; on the first run with
+the TME-L file present the phone rebooted, cause unknown. Next: collect the
+kernel log over the network, then repeat.
 
 ## 6. Fingerprint
 
