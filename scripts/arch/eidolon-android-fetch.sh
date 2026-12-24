@@ -44,7 +44,7 @@ names=""
 while read -r kind sum name; do
     [ "$kind" = sha256 ] || continue
     case "$name" in eidolon-*) ;; *) die "odd file name in $LOCK: $name" ;; esac
-    case "$name" in *[!a-z0-9-]*) die "odd file name in $LOCK: $name" ;; esac
+    case "$name" in *[!a-z0-9.-]*) die "odd file name in $LOCK: $name" ;; esac
     case "$sum" in *[!0-9a-f]*|"") die "odd checksum for $name" ;; esac
     [ "${#sum}" = 64 ] || die "odd checksum for $name"
     get "$name" "$tmp/$name" || die "could not download $name from $URL (no internet, or the release is missing)"

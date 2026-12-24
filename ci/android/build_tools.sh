@@ -92,6 +92,13 @@ done
 # The software KeyMint, which is Rust and has its own way to be built twice.
 bash "$REPO/ci/android/build_keymint.sh" "$WORK/keymint" "$NOLOCK"
 cp "$WORK/keymint/bin/eidolon-keymint" .
+# eidolon-apps.jar (the menu's icons), built twice too.
+jar="$(sdk platforms/android-36 "platforms;android-36")/android.jar"
+d8="$(sdk "build-tools/$BT_VER" "build-tools;$BT_VER")/lib/d8.jar"
+for f in eidolon-apps.jar ../apps-again.jar; do
+    ANDROID_JAR="$jar" D8_JAR="$d8" bash "$REPO/ci/android/build_apps.sh" "$PWD/$f"
+done
+cmp eidolon-apps.jar ../apps-again.jar || { echo "[!] two builds of eidolon-apps.jar differ" >&2; exit 1; }
 echo "[+] two builds, the same bytes; for the lock file:"
 echo "INTERFACES_COMMIT=$(git -C "$WORK/hi" rev-parse HEAD)"
 echo "NATIVE_COMMIT=$(git -C "$WORK/fn" rev-parse HEAD)"

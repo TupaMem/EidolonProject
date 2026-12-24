@@ -12,6 +12,7 @@ on:
   push:
     paths:
       - packages/eidolon-android/aaudio-sink/**
+      - packages/eidolon-android/apps/**
       - packages/eidolon-android/composer/**
       - packages/eidolon-android/keymint/**
       - packages/eidolon-android/android-tools.lock
@@ -80,7 +81,7 @@ jobs:
           tag="android-tools-$(pin VERSION)"
           gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n eidolon-android-tools -D a
           mkdir rel
-          cp a/eidolon-aaudio-sink a/eidolon-audio-init a/eidolon-binder-stub a/eidolon-composer a/eidolon-keymint rel/
+          cp a/eidolon-aaudio-sink a/eidolon-apps.jar a/eidolon-audio-init a/eidolon-binder-stub a/eidolon-composer a/eidolon-keymint rel/
           cp a/eidolon-keymint-LICENSES.txt rel/
           sed -n 's/^sha256 \([0-9a-f]*\) /\1  /p' "$lock" > rel/SHA256SUMS
           (cd rel && sha256sum -c SHA256SUMS)
