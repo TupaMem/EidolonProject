@@ -1,0 +1,50 @@
+# ModemManager's daemon with support for Qualcomm's downstream IPA driver
+# (downstream-ipa.patch, docs/MOBILE_DATA.md). Beside Arch's package, which
+# keeps the rest: mmcli, the libraries, the unit, the D-Bus and udev files. Its
+# plugins are inside the binary, so an update of Arch's cannot mix with them.
+# Not run on a phone yet.
+pkgname=eidolon-modemmanager
+pkgver=1.24.2
+pkgrel=1
+pkgdesc="ModemManager daemon that can use the data path of Qualcomm's downstream kernel"
+arch=(aarch64)
+url="https://modemmanager.org"
+license=(GPL-2.0-or-later)
+depends=(eidolon-rmnet glib2 libgudev libmbim libqmi libqrtr-glib modemmanager polkit systemd-libs)
+makedepends=(dbus gcc gettext meson ninja pkgconf python systemd)
+source=("ModemManager-$pkgver.tar.gz::https://github.com/linux-mobile-broadband/ModemManager/archive/refs/tags/$pkgver.tar.gz"
+        downstream-ipa.patch 10-eidolon.conf)
+sha256sums=('fbc75adcc0d7b0565f256e7ff4e8872b0a37c4413ff576665f7470932d9c1b68'
+            'c6c946deacd070dd6b1934616183522722fb36c66c66bf77d48d207a299fb661'
+            '2607dadda3d737df619cd65677c8edf1ccb3a6c12bd7ad3cd21cf30d438a17dc')
+options=(!debug)
+
+prepare() {
+    patch -d "ModemManager-$pkgver" -p1 < downstream-ipa.patch
+}
+
+build() {
+    # The paths are those of Arch's package, where the daemon looks for its
+    # dispatcher scripts. No examples, manual or bindings: only the daemon.
+    arch-meson "ModemManager-$pkgver" build \
+        -D builtin_plugins=true \
+        -D dist_version="eidolon $pkgver-$pkgrel" \
+        -D bash_completion=false \
+        -D examples=false \
+        -D introspection=false \
+        -D man=false \
+        -D udevdir=/usr/lib/udev
+    meson compile -C build
+}
+
+check() {
+    meson test -C build --print-errorlogs --suite ModemManager
+}
+
+package() {
+    install -Dm755 build/src/ModemManager "$pkgdir/usr/lib/eidolon/ModemManager"
+    install -Dm644 10-eidolon.conf "$pkgdir/usr/lib/systemd/system/ModemManager.service.d/10-eidolon.conf"
+    # Arch leaves its unit off; a phone has a modem to manage.
+    install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+    ln -s ../ModemManager.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/ModemManager.service"
+}

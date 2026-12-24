@@ -1,0 +1,40 @@
+# The modem's data path on Qualcomm's downstream kernel, for ModemManager:
+# opens the pipes that Android's netmgrd opens and tells ModemManager of them
+# (docs/MOBILE_DATA.md). Not run on a phone yet.
+pkgname=eidolon-rmnet
+pkgver=0.1
+pkgrel=1
+pkgdesc="Mobile data interfaces of Qualcomm's downstream kernel for ModemManager"
+arch=(aarch64)
+url="https://github.com/TupaMem/EidolonProject"
+# The project has no licence file yet; the owner picks one. msm_rmnet.h is the
+# kernel's: GPL-2.0-only WITH Linux-syscall-note.
+license=(unknown)
+depends=(bash gawk glibc iproute2 mobile-broadband-provider-info systemd util-linux)
+optdepends=('eidolon-modemmanager: the ModemManager that uses it'
+            'networkmanager: connects by itself with the eidolon-mobile profile')
+makedepends=(gcc)
+source=(eidolon-rmnet-ipa.c msm_rmnet.h eidolon-rmnet.sh eidolon-rmnet.service
+        78-eidolon-rmnet.rules eidolon-mobile.nmconnection)
+sha256sums=('d9da86e9bd35779f00eb59a241da4aab1320ecf2509fb101fef033cfed580a5e'
+            '738db6fa04e73f8af55c2af9a08e548b548b96b0bc337e25310052c487436a21'
+            '9071355c92375bab6ce86ff765e32160daa2fe95ebdb88aa6198d36906023917'
+            '75f8e5784aac6dbf2f396e4a8ed984416fa58dc2254151f21c3666c4cc1b5308'
+            '6b513cd645a891c5ccfd6ffc99764af22461fb8cd3fab2e7eb76e8cbd9c5b88c'
+            'b011dc667c19454e30db3d55a17b0bbcb05cd2e52a58019feb3d8813d24a1e30')
+options=(!debug)
+
+build() {
+    # shellcheck disable=SC2086 # makepkg's flags are lists
+    gcc $CPPFLAGS $CFLAGS -Wall -Wextra $LDFLAGS -o eidolon-rmnet-ipa eidolon-rmnet-ipa.c
+}
+
+package() {
+    install -Dm755 eidolon-rmnet.sh "$pkgdir/usr/bin/eidolon-rmnet"
+    install -Dm755 eidolon-rmnet-ipa "$pkgdir/usr/lib/eidolon/eidolon-rmnet-ipa"
+    install -Dm644 eidolon-rmnet.service "$pkgdir/usr/lib/systemd/system/eidolon-rmnet.service"
+    install -Dm644 78-eidolon-rmnet.rules "$pkgdir/usr/lib/udev/rules.d/78-eidolon-rmnet.rules"
+    # NetworkManager skips a profile that others can read.
+    install -Dm600 eidolon-mobile.nmconnection \
+        "$pkgdir/usr/lib/NetworkManager/system-connections/eidolon-mobile.nmconnection"
+}

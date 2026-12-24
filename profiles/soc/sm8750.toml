@@ -22,6 +22,16 @@ fake_connectors = ["Virtual-1", "Virtual-2"]
 [wifi]
 interface = "wlan0"
 
+# Mobile data (eidolon-rmnet reads this one itself; docs/MOBILE_DATA.md). The
+# pipes to the modem open once per boot: a change here needs a reboot.
+[modem.data]
+backend = "modemmanager" # or "off"
+device = "rmnet_ipa0"    # the IPA driver's network interface
+format = "qmapv5"        # downlink checksums by the chip; "qmap" is the plain format
+dpm = "on"               # ModemManager names the pipes to the modem's Data Port Mapper
+rx_buffer = 32768        # bytes, a power of two up to 32768
+rx_aggregate = 16384     # bytes of packets in one transfer, at least 2048 below the buffer
+
 # Heat and battery life (eidolon-power reads this one itself; docs/POWER.md).
 # The kernel's own protection starts at 95 C for the GPU and 108 C for a CPU
 # core (sun-thermal.dtsi); below that Android limits from user space, and so do

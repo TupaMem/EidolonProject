@@ -1,0 +1,21 @@
+# Mobile data for any SIM. NetworkManager finds the operator's access point in
+# mobile-broadband-provider-info. For one it does not know:
+#   nmcli connection modify eidolon-mobile gsm.auto-config no gsm.apn NAME
+# which saves a changed copy in /etc. Wi-Fi wins while both are up, by
+# NetworkManager's own route metrics (600 against 700).
+[connection]
+id=eidolon-mobile
+uuid=31679fc9-4d89-4f5f-97d8-63a3e77c81ee
+type=gsm
+autoconnect=true
+
+[gsm]
+auto-config=true
+# No data while roaming, which can cost a lot.
+home-only=true
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
