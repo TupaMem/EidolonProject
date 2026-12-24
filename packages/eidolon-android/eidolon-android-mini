@@ -961,7 +961,9 @@ scrcpy_put() {  # the server into Android; sets ver
 }
 
 input_server() {  # N DISPLAY_ID: the touches of window N
-    pgrep -f "com\.genymobile\.scrcpy\.Server .*scid=0000000$1 " > /dev/null && return 0
+    pgrep -f "com\.genymobile\.scrcpy\.Server .*scid=0000000$1 display_id=$2 " > /dev/null && return 0
+    # One left from before the display was plugged anew injects into nothing.
+    pkill -f "com\.genymobile\.scrcpy\.Server .*scid=0000000$1 " || true
     scrcpy_put || { echo "eidolon-android-mini: no touch without scrcpy-server (eidolon-android-fetch)" >&2; return 0; }
     ( echo 0 2>/dev/null > "$CG/cgroup.procs" || true
       exec 8>&- 9>&-

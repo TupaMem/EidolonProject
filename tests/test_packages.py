@@ -1019,6 +1019,13 @@ awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
             self.assertEqual(rc, 1)
             self.assertNotIn("eidolon.boot.ready", props)
 
+    def test_a_touch_server_of_an_old_display_is_replaced(self) -> None:
+        s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
+        body = s[s.index("input_server() {"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("scid=0000000$1 display_id=$2 ", body)
+        self.assertLess(body.index("display_id=$2 "), body.index("pkill -f"))
+
     def test_checksums_of_the_sources(self):
         r = subprocess.run([sys.executable, str(ROOT / "tools/pkg-sums.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
