@@ -11,7 +11,7 @@ arch=(aarch64)
 url="https://modemmanager.org"
 license=(GPL-2.0-or-later)
 depends=(eidolon-rmnet glib2 libgudev libmbim libqmi libqrtr-glib modemmanager polkit systemd-libs)
-makedepends=(dbus gcc gettext meson ninja pkgconf python systemd)
+makedepends=(dbus gcc gettext glib2-devel libxslt meson ninja pkgconf python systemd)
 source=("ModemManager-$pkgver.tar.gz::https://github.com/linux-mobile-broadband/ModemManager/archive/refs/tags/$pkgver.tar.gz"
         downstream-ipa.patch 10-eidolon.conf)
 sha256sums=('fbc75adcc0d7b0565f256e7ff4e8872b0a37c4413ff576665f7470932d9c1b68'
