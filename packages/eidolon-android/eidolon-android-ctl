@@ -17,4 +17,5 @@ case "$cmd" in
                 "$M" size "$a" "$b" "$rest" >&2 && ok=1 ;; esac ;; esac ;;
     close) case "$a" in [1-7]) [ -z "$b" ] && "$M" close "$a" >&2 && ok=1 ;; esac ;;
 esac
-if [ "$ok" = 1 ]; then echo ok; else echo error; fi
+# The window does not wait for the answer to a close: nobody may be there.
+if [ "$ok" = 1 ]; then echo ok; else echo error; fi 2>/dev/null || :
