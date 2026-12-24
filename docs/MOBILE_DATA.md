@@ -53,8 +53,10 @@ modem has the state "failed" in ModemManager and NetworkManager does not try.
 | busybox init (stock kernel, no systemd) | `eidolon-netd mm`; `eidolon-modem-start` calls the setup too |
 | Health check | `eidolon-doctor`, rows `mobile` and `mobile-data` |
 
-Mobile data is on once both packages are installed. A phone on the stock kernel
-cannot package them itself (no fakeroot), so they come from CI:
+Mobile data is on once both packages are installed in a root built from this
+branch or later: an older one has no `[modem.data]` in
+`/usr/lib/eidolon/profile/soc.toml`, and then nothing starts. A phone on the stock
+kernel cannot package them itself (no fakeroot), so they come from CI:
 
 - **Now:** the artifact of an `eidolon-packages` run by hand on this branch with
   `packages` = `eidolon-rmnet eidolon-modemmanager`; on the phone `pacman -U` of
