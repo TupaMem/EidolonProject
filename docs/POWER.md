@@ -103,6 +103,11 @@ The kernel boots with `boost_freq` of the DDR and LLCC buses
 2026-12-24 while charging from a PC, screen off: about 0.2 W less. Discharge
 power and speed under load were not measured.
 
+## Android stays for Bluetooth and sound
+
+Neither freezes nor unloads the small Android while `eidolon-bt.py` (the
+Bluetooth bridge) or `eidolon-aaudio-sink` runs: both work through its HALs.
+
 ## Real-time clock boost
 
 The daemon sets `kernel.sched_util_clamp_min_rt_default` to 0 (Android does the

@@ -345,13 +345,15 @@ nap() {  # SECONDS
 }
 
 android_window() { pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null; }
+# Bluetooth (the bridge to its HAL) and sound live in Android without a window.
+android_held() { pgrep -f '(^|/| )(eidolon-bt\.py|eidolon-aaudio-sink)( |$)' > /dev/null; }
 android_frozen() { rd "$ACG/cgroup.freeze" && [ "$V" = 1 ]; }
 # The small Android sleeps when nobody can see it: the screen is dark or its
 # window is not open, for ANDROID_AFTER seconds. $1: the screen is dark.
 # 0 (the default) never: Android's watchdog killed system_server after a long
 # sleep (2026-12-23, after 8 min), and nothing restarts it.
 android_sleep() {
-    if [ "$1" = 0 ] && android_window; then
+    if android_held || { [ "$1" = 0 ] && android_window; }; then
         AIDLE=""
         ! android_frozen || { timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake"; }
         return 0
@@ -370,7 +372,7 @@ android_sleep() {
 # A dark screen alone keeps it: the app in the window would be lost.
 android_unload() {
     local V=""
-    if [ "$ANDROID_UNLOAD" = 0 ] || android_window || ! grep -qs "^populated 1" "$ACG/cgroup.events"; then
+    if [ "$ANDROID_UNLOAD" = 0 ] || android_window || android_held || ! grep -qs "^populated 1" "$ACG/cgroup.events"; then
         UIDLE=""
         return 0
     fi

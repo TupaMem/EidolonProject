@@ -156,6 +156,35 @@ class PowerTests(unittest.TestCase):
         self.end(d)
         self.assertFalse((t / "calls").exists())
 
+    def test_android_stays_while_bluetooth_or_sound_runs_in_it(self) -> None:
+        t = self.p.t
+        mini = t / "mini"
+        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
+        (t / "bin").mkdir()
+        (t / "bin/pgrep").write_text(f'#!/bin/sh\ncase "$2" in *eidolon-bt*) test -e {t}/bt;; *) false;; esac\n')
+        for f in (mini, t / "bin/pgrep"):
+            f.chmod(0o755)
+        self.p.put("cg/cgroup.freeze", 0)
+        self.p.put("cg/cgroup.events", "populated 1")
+        self.p.put("bt", "")
+        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg",
+                        EIDOLON_POWER_ANDROID_UNLOAD="3", EIDOLON_POWER_ANDROID_AFTER="1",
+                        PATH=f"{t}/bin:{os.environ['PATH']}")
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        clock = [1000]
+
+        def later() -> bool:
+            clock[0] += 2
+            self.p.put("proc/uptime", f"{clock[0]}.00 0.00")
+            return (t / "calls").exists()
+
+        for _ in range(10):
+            self.assertFalse(later(), "put to sleep or unloaded with Bluetooth on")
+            time.sleep(0.05)
+        (t / "bt").unlink()
+        self.until(later, "still held")
+        self.end(d)
+
     def test_android_is_unloaded_without_a_window(self) -> None:
         t = self.p.t
         mini = t / "mini"
