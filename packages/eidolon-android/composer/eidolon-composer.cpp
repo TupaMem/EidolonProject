@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <string>
@@ -254,7 +255,7 @@ class Client : public c3::BnComposerClient {
     ScopedAStatus setPowerMode(int64_t d, c3::PowerMode m) override {
         return withDisplay(d, [&](Display&) { LOG("display %lld power %d", (long long)d, int(m)); });
     }
-    ScopedAStatus setVsyncEnabled(int64_t d, bool on) override { return withDisplay(d, [&](Display& dp) { dp.vsync = on; }); }
+    ScopedAStatus setVsyncEnabled(int64_t d, bool on) override { return withDisplay(d, [&](Display& dp) { dp.vsync = on; if (on) wake_.notify_one(); }); }
     ScopedAStatus setIdleTimerEnabled(int64_t, int32_t) override { return unsupported(); }
     ScopedAStatus getOverlaySupport(c3::OverlayProperties* out) override { *out = {}; return ScopedAStatus::ok(); }
     ScopedAStatus getHdrConversionCapabilities(std::vector<gc::HdrConversionCapability>* out) override { out->clear(); return ScopedAStatus::ok(); }
@@ -332,6 +333,22 @@ class Client : public c3::BnComposerClient {
     void vsyncLoop() {
         int64_t next = now_ns();
         while (!stop_) {
+            // Nobody asks for ticks (a still or dark screen): look for new windows
+            // ten times a second instead of waking at the panel's rate.
+            {
+                std::unique_lock<std::mutex> l(mu_);
+                auto ticking = [this] {
+                    for (auto& [id, dp] : displays_)
+                        if (dp.vsync) return true;
+                    return false;
+                };
+                if (!wake_.wait_for(l, std::chrono::milliseconds(100), ticking)) {
+                    auto cb = cb_;
+                    l.unlock();
+                    if (cb) plug(cb);
+                    continue;
+                }
+            }
             int64_t at, panel;
             window_.panel(&at, &panel);
             next = next_vsync(next, kVsync, at, panel, now_ns());
@@ -378,6 +395,7 @@ class Client : public c3::BnComposerClient {
     static constexpr int kDisplays = 8;  // eidolon-android-window has as many windows
     unsigned tick_ = 0;
     std::mutex mu_;
+    std::condition_variable wake_;
     std::map<int64_t, Display> displays_;
     std::shared_ptr<c3::IComposerCallback> cb_;
     std::thread vsync_;
