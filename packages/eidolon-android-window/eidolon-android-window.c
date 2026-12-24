@@ -61,6 +61,8 @@ struct win {
     int tw, th; /* the window's size, from the compositor */
     int lw, lh; /* Android's screen: the panel's size until a resize is taken */
     int resize; /* tw, th not yet asked of Android */
+    int asked;  /* socket of a size not yet answered, 0 none */
+    int aw, ah; /* that size */
     int configured;
     struct wl_buffer *buf[NBUF];
     void *mem[NBUF];
@@ -427,42 +429,62 @@ static void apply_view(struct win *win)
                            wl_fixed_from_int(((int)win->h - ch) / 2), wl_fixed_from_int(cw), wl_fixed_from_int(ch));
     wp_viewport_set_destination(win->view, win->dw, win->dh);
 }
-/* One request to eidolon-android-ctl (root's side of the window). */
-static int ask(const char *line)
+/* One request to eidolon-android-ctl (root's side of the window): the socket
+ * the answer comes on, -1 if not sent. */
+static int ask_send(const char *line)
 {
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     snprintf(a.sun_path, sizeof a.sun_path, "/run/eidolon-android-ctl.sock");
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct timeval t = {.tv_sec = 5};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
-    char reply[8] = "";
     int n = strlen(line);
-    int ok = !connect(fd, (struct sockaddr *)&a, sizeof a) && send(fd, line, n, MSG_NOSIGNAL) == n &&
-             recv(fd, reply, sizeof reply - 1, 0) >= 2 && !strncmp(reply, "ok", 2);
+    if (!connect(fd, (struct sockaddr *)&a, sizeof a) && send(fd, line, n, MSG_NOSIGNAL) == n) return fd;
+    close(fd);
+    return -1;
+}
+/* Waits for the answer (or takes the one that came) and closes. */
+static int answer(int fd)
+{
+    char reply[8] = "";
+    int ok = recv(fd, reply, sizeof reply - 1, 0) >= 2 && !strncmp(reply, "ok", 2);
     close(fd);
     return ok;
 }
-/* Android's screen for this window; without it the picture is only fitted. */
-static int ask_size(uint32_t id, int w, int h)
+static int ask(const char *line)
 {
-    char line[48];
-    snprintf(line, sizeof line, "size %u %d %d\n", id, w, h);
-    return ask(line);
+    int fd = ask_send(line);
+    struct timeval t = {.tv_sec = 5};
+    if (fd >= 0) setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
+    return fd >= 0 && answer(fd);
 }
+/* Android takes most of a second for a size: frames go on while it does, so
+ * the answer is read by the main loop. Without it the picture is only fitted. */
 static void resize_android(void)
 {
     for (int i = 0; i < MAX_DISPLAYS; i++) {
         struct win *win = &wins[i];
-        if (!win->used || !win->resize) continue;
+        if (!win->used || !win->resize || win->asked) continue;
         win->resize = 0;
         int lw, lh;
         android_size(win->tw, win->th, win->w, win->h, &lw, &lh);
-        if ((lw == win->lw && lh == win->lh) || !ask_size(win->id, lw, lh)) continue;
-        win->lw = lw;
-        win->lh = lh;
-        apply_view(win);
-        wl_surface_commit(win->surface);
+        if (lw == win->lw && lh == win->lh) continue;
+        char line[48];
+        snprintf(line, sizeof line, "size %u %d %d\n", win->id, lw, lh);
+        int fd = ask_send(line);
+        if (fd < 0) continue;
+        win->asked = fd;
+        win->aw = lw;
+        win->ah = lh;
     }
+}
+static void resized(struct win *win)
+{
+    int ok = answer(win->asked);
+    win->asked = 0;
+    if (!ok) return;
+    win->lw = win->aw;
+    win->lh = win->ah;
+    apply_view(win);
+    wl_surface_commit(win->surface);
 }
 static int64_t now_ms(void)
 {
@@ -559,6 +581,8 @@ static void drop_window(uint32_t id)
             if (fingers[f].win == win) fingers[f].down = 0;
         if (pointed == win) pointed = NULL;
         if (win->input_fd >= 0) close(win->input_fd);
+        if (win->asked) close(win->asked);
+        win->asked = 0;
         xdg_toplevel_destroy(win->top);
         xdg_surface_destroy(win->xs);
         wp_viewport_destroy(win->view);
@@ -734,15 +758,20 @@ int main(int argc, char **argv)
     int conn = -1;
     for (;;) {
         wl_display_flush(dpy);
-        struct pollfd p[2] = {{wl_display_get_fd(dpy), POLLIN, 0}, {conn >= 0 ? conn : ls, POLLIN, 0}};
+        struct pollfd p[2 + MAX_DISPLAYS] = {{wl_display_get_fd(dpy), POLLIN, 0}, {conn >= 0 ? conn : ls, POLLIN, 0}};
         int waiting = 0;
-        for (int i = 0; i < MAX_DISPLAYS; i++) waiting |= wins[i].used && wins[i].resize;
+        for (int i = 0; i < MAX_DISPLAYS; i++) {
+            waiting |= wins[i].used && wins[i].resize && !wins[i].asked;
+            p[2 + i] = (struct pollfd){wins[i].used && wins[i].asked ? wins[i].asked : -1, POLLIN, 0};
+        }
         /* A compositor that keeps the buffer (screen off) may not stall Android. */
-        int ready = poll(p, 2, ack_wait ? 50 : waiting ? SETTLE_MS : -1);
+        int ready = poll(p, 2 + MAX_DISPLAYS, ack_wait ? 50 : waiting ? SETTLE_MS : -1);
         if (ready < 0 && errno != EINTR) break;
         if (ready == 0) {
             if (ack_wait) flush_ack();
         }
+        for (int i = 0; i < MAX_DISPLAYS; i++)
+            if (p[2 + i].revents && wins[i].used && wins[i].asked) resized(&wins[i]);
         if (waiting && now_ms() - sized_at >= SETTLE_MS) resize_android();
         if (p[0].revents & POLLIN) {
             if (wl_display_dispatch(dpy) < 0) break;

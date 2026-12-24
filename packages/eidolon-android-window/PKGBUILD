@@ -11,7 +11,7 @@ depends=(wayland)
 makedepends=(wayland-protocols)
 source=(eidolon-android-window.c)
 # tools/pkg-sums.py writes this after a change.
-sha256sums=('3dc308f0e1625803429937d246a28920aa828382e8abede15f6a4a3d69c0bf74')
+sha256sums=('4f7114749d03da5f999eb8e692b01fce3bcc560509be735cd59430fd256b1ae2')
 
 build() {
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
