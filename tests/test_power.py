@@ -310,6 +310,15 @@ class PowerTests(unittest.TestCase):
         self.end(d)
         self.assertEqual(self.p.get(rt), "1024")
 
+    def test_memory_bus_is_not_pinned_at_top_while_it_runs(self) -> None:
+        d = "sys/devices/system/cpu/bus_dcvs/DDR"
+        self.p.put(f"{d}/boost_freq", 4761000)
+        self.p.put(f"{d}/hw_min_freq", 547000)
+        daemon = self.daemon()
+        self.until(lambda: self.p.get(f"{d}/boost_freq") == "547000", "bus still pinned")
+        self.end(daemon)
+        self.assertEqual(self.p.get(f"{d}/boost_freq"), "4761000")
+
     def test_wifi_sleep_drops_usb_and_puts_it_back(self) -> None:
         self.suspend_profile()
         self.p.put("sys/class/power_supply/usb/online", 1)   # a cable does not keep it awake

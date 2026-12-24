@@ -406,7 +406,16 @@ daemon() {
     # The kernel runs every real-time thread (display, GPU) at the top clock
     # unless told otherwise; Android sets this to 0 too (docs/POWER.md).
     local rt="$PROC/sys/kernel/sched_util_clamp_min_rt_default"
-    if rd "$rt" && [ "$V" != 0 ]; then change "$rt" "$V" 0; RT_UNDO=("${UNDO[@]}"); UNDO=(); fi
+    if rd "$rt" && [ "$V" != 0 ]; then change "$rt" "$V" 0; fi
+    # The kernel boots with a "boost" floor at the top clock on the memory and
+    # cache buses, so they never slow down (docs/POWER.md).
+    local bus old
+    for bus in "$SYS"/devices/system/cpu/bus_dcvs/{DDR,LLCC}; do
+        rd "$bus/boost_freq" || continue
+        old="$V"
+        if rd "$bus/hw_min_freq" && [ "$V" != "$old" ]; then change "$bus/boost_freq" "$old" "$V"; fi
+    done
+    RT_UNDO=("${UNDO[@]}"); UNDO=()
     # Not before the boot's own governor switch (20 s after SSH): writing to
     # cpufreq before USB was up hung build 35.
     for ((i = 0; i < ${EIDOLON_POWER_WAIT:-120}; i++)); do

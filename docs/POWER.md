@@ -93,6 +93,15 @@ writes a cooling device, a trip point or anything of the charger; a test keeps
 it so. If it dies its last limit stays, which is slower, not hotter; systemd
 starts it again (the stock kernel's busybox boot does not). Stopped normally it removes its limits.
 
+## Memory and cache bus boost
+
+The kernel boots with `boost_freq` of the DDR and LLCC buses
+(`/sys/devices/system/cpu/bus_dcvs/`) at their top clock, which holds them there
+(4761 and 1211 MHz) with nothing to do. The daemon sets it to the lowest clock
+(547 and 350 MHz) and the load monitors raise the clock as needed. Measured on
+2026-12-24 while charging from a PC, screen off: about 0.2 W less. Discharge
+power and speed under load were not measured.
+
 ## Real-time clock boost
 
 The daemon sets `kernel.sched_util_clamp_min_rt_default` to 0 (Android does the
