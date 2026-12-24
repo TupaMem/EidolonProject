@@ -48,6 +48,7 @@ dark_level = 3           # the step while the screen is off and nothing charges
 dark_after = 10          # s
 suspend = "on"           # 15 min tried on 2026-12-23: 896 s of 903 asleep, 94 mW
 suspend_after = 60       # s of a dark screen
+partial_sleep = 30       # s of a dark screen: apps freeze, USB keeps working (0: never)
 suspend_wifi = "on"      # with Wi-Fi up: a magic packet wakes it, a cable does not keep it awake
 
 [power.cap]              # a value for each step, step 0 first

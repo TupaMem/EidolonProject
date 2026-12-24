@@ -185,6 +185,36 @@ class PowerTests(unittest.TestCase):
         self.assertEqual((t / "calls").read_text().split()[0], "unload")
         self.end(d)
 
+    def test_partial_sleep_freezes_apps_and_keeps_usb(self) -> None:
+        user = "sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"
+        apps = [f"{user}/background.slice", f"{user}/app.slice/app-x.scope", "android/apps"]
+        stay = [f"{user}/app.slice/hyprphone-screen.service", "android"]
+        for g in apps + stay:
+            self.p.put(f"{g}/cgroup.freeze", 0)
+        self.p.put("sys/class/udc/a600000.dwc3/state", "configured")
+        self.p.put("proc/asound/card0/pcm0p/sub0/status", "state: RUNNING")
+        conf = self.p.t / "profile/soc.toml"
+        conf.write_text(conf.read_text().replace("partial_sleep = 30", "partial_sleep = 1"))
+        frozen = lambda: [self.p.get(f"{g}/cgroup.freeze") for g in apps]
+        d = self.daemon(EIDOLON_ANDROID_CGROUP=f"{self.p.t}/android", EIDOLON_POWER_ANDROID="/nonexistent")
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("proc/uptime", "1100.00 5000.00")
+        time.sleep(0.5)
+        self.assertEqual(frozen(), ["0"] * 3)   # sound is playing
+        self.p.put("proc/asound/card0/pcm0p/sub0/status", "closed")
+        self.p.put("proc/uptime", "1200.00 5000.00")
+        self.until(lambda: frozen() == ["1"] * 3, "apps not frozen")
+        self.assertEqual([self.p.get(f"{g}/cgroup.freeze") for g in stay], ["0", "0"])
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        self.until(lambda: frozen() == ["0"] * 3, "apps not thawed by the light")
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("proc/uptime", "1300.00 5000.00")
+        time.sleep(0.3)
+        self.p.put("proc/uptime", "1400.00 5000.00")
+        self.until(lambda: frozen() == ["1"] * 3, "apps not frozen again")
+        self.end(d)
+        self.assertEqual(frozen(), ["0"] * 3)
+
     def test_cool_phone_has_no_limit(self) -> None:
         d = self.daemon()
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")

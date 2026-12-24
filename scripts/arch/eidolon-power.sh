@@ -2,7 +2,8 @@
 # eidolon-power: what Android's thermal engine and power manager do for heat
 # and battery life, for Arch on the phone's kernel (docs/POWER.md).
 #
-#   eidolon-power daemon         limits by temperature and while the screen is off
+#   eidolon-power daemon         limits by temperature and while the screen is off; in the dark
+#                                it freezes apps (partial sleep) and USB keeps working
 #   eidolon-power status         temperatures, limits and what keeps the phone awake
 #   eidolon-power measure [SEC]  read-only: average load, clocks, heat and battery draw
 #   eidolon-power trial [SEC [LEVEL...]]  on battery, screen dark: measure without the
@@ -78,13 +79,14 @@ settings() {
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
     SUSPEND_WIFI="$(prof power suspend_wifi off)"
+    PARTIAL_AFTER="$(prof power partial_sleep 0)"
     # Globs of thermal zone types.
     ZONE_GLOBS="$(prof power zones "")"
     GPU_CAPS="$(prof power.cap gpu "0")"
     local v
     ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
     int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
-    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER"; do
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
     [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
@@ -208,6 +210,35 @@ usb_host() {  # something is plugged into the phone: taking the port away would 
     return 1
 }
 
+usb_pc() {  # a PC talks to the phone over USB
+    local f
+    for f in "$SYS"/class/udc/*/state; do rd "$f" && [ "$V" = configured ] && return 0; done
+    return 1
+}
+inhibited() {
+    [ -d /run/systemd/system ] && command -v systemd-inhibit > /dev/null &&
+        systemd-inhibit --list --no-legend --no-pager 2>/dev/null | awk '/sleep/ && $NF == "block" { f = 1 } END { exit !f }'
+}
+
+# Partial sleep: apps stop, everything that serves them or wakes the phone runs on
+# (compositor, shell, power key, network, modem, SSH, Android's system_server and HALs).
+# Frozen: programs started in their own scope (eidolon-app), background.slice and
+# the Android apps' processes. A sleep inhibitor or playing sound keeps them running.
+# shortcut: apps the shell starts inside the compositor's unit keep running.
+FROZEN=()
+partial_in() {
+    local g u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
+    ! inhibited && ! grep -qs RUNNING "$PROC"/asound/card*/pcm*p/sub*/status || return 0
+    for g in $u/background.slice $u/app.slice/*.scope "$ACG/apps"; do
+        rd "$g/cgroup.freeze" && [ "$V" = 0 ] && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
+    done
+}
+partial_out() {
+    local f
+    for f in "${FROZEN[@]}"; do [ ! -e "$f" ] || put "$f" 0; done
+    FROZEN=()
+}
+
 # What a sleep changes, put back by undo_sleep (also when the daemon is stopped).
 UNDO=()
 undo_sleep() {
@@ -261,16 +292,15 @@ awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing 
     WHY=""
     if wifi_wake; then
         if usb_host; then WHY="a USB device is attached"; return 0; fi
+        # The sleep takes the USB gadget away: partial sleep only.
+        if [ "$PARTIAL_AFTER" -gt 0 ] && usb_pc; then WHY="a PC on USB"; return 0; fi
     elif external; then WHY="external power"; return 0; fi
     if [ -e "$PACMAN_LOCK" ]; then WHY="pacman is running"; return 0; fi
     # An SSH session: port 22 (0016) on this side, established (01).
     if awk '$2 ~ /:0016$/ && $4 == "01" { found = 1 } END { exit !found }' "$PROC/net/tcp" "$PROC/net/tcp6" 2>/dev/null; then
         WHY="an SSH session"; return 0
     fi
-    if [ -d /run/systemd/system ] && command -v systemd-inhibit > /dev/null &&
-        systemd-inhibit --list --no-legend --no-pager 2>/dev/null | awk '/sleep/ && $NF == "block" { f = 1 } END { exit !f }'; then
-        WHY="a program holds a sleep inhibitor"; return 0
-    fi
+    if inhibited; then WHY="a program holds a sleep inhibitor"; return 0; fi
     return 1
 }
 
@@ -364,6 +394,7 @@ daemon() {
         local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
         [ -z "$EVPID" ] || kill "$EVPID" 2>/dev/null
         undo_sleep
+        partial_out
         UNDO=("${RT_UNDO[@]}"); undo_sleep
         apply 0
         [ "$saving" = 0 ] || wifi_save off
@@ -399,6 +430,8 @@ daemon() {
         if dark; then
             [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; skip=0; last_why=""; }
         else is_dark=0; fi
+        if [ "$is_dark" = 0 ]; then partial_out
+        elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - dark_at)) -ge "$PARTIAL_AFTER" ]; then partial_in; fi
 
         want=$cpu_level
         [ "$batt_level" -le "$want" ] || want=$batt_level

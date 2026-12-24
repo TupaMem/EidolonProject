@@ -204,6 +204,16 @@ takes Android out of RAM (`eidolon-android-mini unload`, about 1 GB back). The
 menu entries stay; opening one starts Android again (about 4 minutes, needs the
 `eidolon-android-mini` unit). It is kept while apps are installed into RAM.
 
+## Partial sleep
+
+`[power] partial_sleep` seconds after the screen goes dark the daemon freezes the
+apps: `background.slice`, the scopes of `eidolon-app` and the Android apps'
+processes. Everything else runs: compositor, shell, power key, network, modem,
+SSH, Android's `system_server` and HALs (so its watchdog sees no long sleep).
+The first light thaws them. While a PC is connected over USB the phone does not
+suspend, so USB keeps working. A sleep inhibitor or playing sound holds the apps
+awake. Apps that the shell starts inside the compositor's unit are not frozen.
+
 ## Commands
 
 ```sh
