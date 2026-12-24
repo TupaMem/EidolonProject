@@ -1097,6 +1097,14 @@ open_app() {  # PACKAGE: its window and its first screen
     inside /system/bin/cmd activity start-activity $launch --display "$id" -n "$act"
 }
 
+left_app() {  # N: Back was pressed there; an app that ended by it leaves a dead picture
+    case "${1:-}" in [1-7]) ;; *) die "usage: eidolon-android-mini left N" ;; esac
+    sleep "${EIDOLON_ANDROID_LEFT_WAIT:-0.7}"   # the last screen on its way out still counts
+    id="$(display_id "$1")"
+    tasks="$(inside /system/bin/cmd activity stack list)"
+    [ -n "$id" ] && [ -n "$tasks" ] || return 0
+    case "$tasks" in *"displayId=$id "*) ;; *) close_app "$1" ;; esac
+}
 case "${1:-}" in
     start) start ;;
     freeze) freeze ;;
@@ -1111,6 +1119,7 @@ case "${1:-}" in
     status) status ;;
     size) shift; resize "$@" ;;
     close) close_app "${2:-}" ;;
+    left) left_app "${2:-}" ;;
     unload) unload ;;
     desktop) desktop ;;
     exec) shift; running || die "not running"

@@ -9,7 +9,8 @@
  *
  * The frame (a gralloc dma-buf) is copied by the CPU into wl_shm. Touches and
  * left clicks go back through scrcpy-server's control socket (abstract name
- * "scrcpy", started by eidolon-android-mini open). Keys and scroll are not done.
+ * "scrcpy", started by eidolon-android-mini open). Escape is Android's Back (the shell's
+ * edge swipe sends it); other keys and scroll are not done.
  *
  * EIDOLON_WINDOW_THUMB=SECONDS: every so often, when the picture changed, a
  * small text picture of it on stderr, so that a log shows what was drawn.
@@ -33,6 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
 #include "viewporter-client-protocol.h"
 #include "presentation-time-client-protocol.h"
 #include "linux-dmabuf-v1-client-protocol.h"
@@ -125,13 +127,22 @@ static struct finger { int down, x, y; int32_t id; struct win *win; } fingers[FI
 static struct win *pointed;
 static int ptr_x, ptr_y;
 
+/* scrcpy's INJECT_KEYCODE: type, action, keycode (4), repeat (4), meta state (4). */
+#define KEY_LEN 14
+#define KEYCODE_BACK 4
+static void key_msg(uint8_t *m, int action, int keycode)
+{
+    memset(m, 0, KEY_LEN);
+    m[1] = action; /* 0 down, 1 up */
+    be(m + 2, keycode, 4);
+}
+
 /* Never blocks: a server that is gone or asleep loses the event, and the next
  * press connects again. */
-static void inject(int action, struct finger *f)
+static void send_input(struct win *win, int press, const uint8_t *m, size_t n)
 {
-    struct win *win = f->win;
     if (win->input_fd < 0) {
-        if (action != 0) return;
+        if (!press) return;
         struct sockaddr_un a = {.sun_family = AF_UNIX};
         /* eidolon-android-mini starts one server a display, scid = its number. */
         int len = snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "scrcpy_%08x", win->id);
@@ -146,12 +157,16 @@ static void inject(int action, struct finger *f)
     }
     char drop[512]; /* the server's hello and clipboard messages */
     while (recv(win->input_fd, drop, sizeof drop, MSG_DONTWAIT) > 0) {}
-    uint8_t m[TOUCH_LEN];
-    touch_msg(m, action, f - fingers, f->x, f->y, win->lw, win->lh);
-    if (send(win->input_fd, m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof m) {
+    if (send(win->input_fd, m, n, MSG_DONTWAIT | MSG_NOSIGNAL) != (ssize_t)n) {
         close(win->input_fd);
         win->input_fd = -1;
     }
+}
+static void inject(int action, struct finger *f)
+{
+    uint8_t m[TOUCH_LEN];
+    touch_msg(m, action, f - fingers, f->x, f->y, f->win->lw, f->win->lh);
+    send_input(f->win, action == 0, m, sizeof m);
 }
 
 static struct win *win_of(struct wl_surface *s)
@@ -246,14 +261,57 @@ static void p_axis(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis, 
 static const struct wl_pointer_listener pointer_l = {
     .enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button, .axis = p_axis};
 
+/* The keymap is needed: wtype's virtual keyboard has key codes of its own. */
+static struct xkb_context *xkb;
+static struct xkb_keymap *keymap;
+static struct win *keyed;
+static int ask_send(const char *line);
+static void k_keymap(void *d, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size)
+{
+    char *text = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (text == MAP_FAILED) return;
+    if (!xkb) xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    xkb_keymap_unref(keymap);
+    keymap = xkb && format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1
+        ? xkb_keymap_new_from_buffer(xkb, text, strnlen(text, size), XKB_KEYMAP_FORMAT_TEXT_V1, 0) : NULL;
+    munmap(text, size);
+}
+static void k_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys)
+{
+    keyed = win_of(s);
+}
+static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) { keyed = NULL; }
+static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
+{
+    const xkb_keysym_t *sym;
+    if (!keymap || !keyed || !keyed->used) return;
+    if (xkb_keymap_key_get_syms_by_level(keymap, key + 8, 0, 0, &sym) != 1 || *sym != XKB_KEY_Escape) return;
+    uint8_t m[KEY_LEN];
+    key_msg(m, state != WL_KEYBOARD_KEY_STATE_PRESSED, KEYCODE_BACK);
+    send_input(keyed, state == WL_KEYBOARD_KEY_STATE_PRESSED, m, sizeof m);
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED) return;
+    /* Back on its first screen ends an app: then the window goes too. */
+    char line[32];
+    snprintf(line, sizeof line, "left %u\n", keyed->id);
+    int fd = ask_send(line);
+    if (fd >= 0) close(fd);
+}
+static void k_mods(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_t b, uint32_t c, uint32_t g) {}
+static const struct wl_keyboard_listener keyboard_l = {
+    .keymap = k_keymap, .enter = k_enter, .leave = k_leave, .key = k_key, .modifiers = k_mods};
+
 static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps)
 {
+    static struct wl_keyboard *keyboard;
     static struct wl_touch *touch;
     static struct wl_pointer *pointer;
     if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !touch)
         wl_touch_add_listener(touch = wl_seat_get_touch(seat), &touch_l, NULL);
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !pointer)
         wl_pointer_add_listener(pointer = wl_seat_get_pointer(seat), &pointer_l, NULL);
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard)
+        wl_keyboard_add_listener(keyboard = wl_seat_get_keyboard(seat), &keyboard_l, NULL);
 }
 /* Version 1 of the seat: no other events come. */
 static const struct wl_seat_listener seat_l = {.capabilities = seat_caps};

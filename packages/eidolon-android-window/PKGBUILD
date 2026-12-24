@@ -2,16 +2,16 @@
 # displays as Wayland windows.
 pkgname=eidolon-android-window
 pkgver=0.1
-pkgrel=4
+pkgrel=5
 pkgdesc="Show the small Android's displays (eidolon-composer) as Wayland windows (untested)"
 arch=(aarch64)
 url="https://github.com/TupaMem/EidolonProject"
 license=(unknown)
-depends=(wayland)
+depends=(wayland libxkbcommon)
 makedepends=(wayland-protocols)
 source=(eidolon-android-window.c)
 # tools/pkg-sums.py writes this after a change.
-sha256sums=('789b5c83b6b2d6c8eb5bb811610fbf306ff60e8e483bc07427b0b1da4f3397cc')
+sha256sums=('089ea4b7f98dff22f650837ca46efb22d59d6e7ef232a878cb55c77db8ef58a5')
 
 build() {
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
@@ -27,7 +27,7 @@ build() {
     wayland-scanner client-header "$dma" linux-dmabuf-v1-client-protocol.h
     wayland-scanner private-code "$dma" linux-dmabuf-v1-protocol.c
     ${CC:-cc} $CFLAGS -Wall -Wextra -Wno-unused-parameter -I. -o eidolon-android-window \
-        eidolon-android-window.c xdg-shell-protocol.c viewporter-protocol.c presentation-time-protocol.c linux-dmabuf-v1-protocol.c $LDFLAGS -lwayland-client
+        eidolon-android-window.c xdg-shell-protocol.c viewporter-protocol.c presentation-time-protocol.c linux-dmabuf-v1-protocol.c $LDFLAGS -lwayland-client -lxkbcommon
 }
 
 package() {

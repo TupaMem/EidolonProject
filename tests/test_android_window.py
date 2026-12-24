@@ -56,16 +56,24 @@ def take(conn):
 
 @unittest.skipUnless(shutil.which("gcc"), "no C compiler")
 class TouchMessageTests(unittest.TestCase):
-    def test_scrcpy_touch_event_bytes(self):
+    def bytes_of(self, main):
         src = WINDOW.read_text()
-        code = src[src.index("#define TOUCH_LEN"):src.index("#define FINGERS")]
-        main = """int main(void) { uint8_t m[TOUCH_LEN]; touch_msg(m, 0, 3, 540, 800, 1080, 2400);
-                  return fwrite(m, 1, sizeof m, stdout) != sizeof m; }"""
+        code = (src[src.index("#define TOUCH_LEN"):src.index("#define FINGERS")]
+                + src[src.index("#define KEY_LEN"):src.index("/* Never blocks")])
         with tempfile.TemporaryDirectory() as tmp:
             c = Path(tmp) / "t.c"
             c.write_text("#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n" + code + main)
             subprocess.run(["gcc", "-o", str(c.with_suffix("")), str(c)], check=True)
-            out = subprocess.run([str(c.with_suffix(""))], capture_output=True, check=True).stdout
+            return subprocess.run([str(c.with_suffix(""))], capture_output=True, check=True).stdout
+
+    def test_back_key_event_bytes(self):
+        out = self.bytes_of("""int main(void) { uint8_t m[KEY_LEN]; key_msg(m, 1, KEYCODE_BACK);
+                  return fwrite(m, 1, sizeof m, stdout) != sizeof m; }""")
+        self.assertEqual(out, struct.pack(">BBiii", 0, 1, 4, 0, 0))
+
+    def test_scrcpy_touch_event_bytes(self):
+        out = self.bytes_of("""int main(void) { uint8_t m[TOUCH_LEN]; touch_msg(m, 0, 3, 540, 800, 1080, 2400);
+                  return fwrite(m, 1, sizeof m, stdout) != sizeof m; }""")
         self.assertEqual(out, struct.pack(">BBqiiHHHii", 2, 0, 3, 540, 800, 1080, 2400, 0xFFFF, 0, 0))
 
 
@@ -82,7 +90,7 @@ class BuildTests(unittest.TestCase):
                 subprocess.run(["wayland-scanner", "private-code", xml, f"{tmp}/{name}.c"], check=True)
                 protocols.append(f"{tmp}/{name}.c")
             r = subprocess.run(["gcc", "-Wall", "-Werror=implicit-function-declaration", f"-I{tmp}", "-o", f"{tmp}/w",
-                                str(WINDOW), *protocols, "-lwayland-client"], capture_output=True, text=True)
+                                str(WINDOW), *protocols, "-lwayland-client", "-lxkbcommon"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
@@ -147,11 +155,20 @@ class CtlTests(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 3, r.stderr)
 
+    def test_back_closes_only_a_window_without_its_app(self):
+        s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
+        code = s[:s.rindex('case "${1:-}" in')] + "display_id() { echo 2; }; inside() { echo \"$TASKS\"; }; close_app() { echo closed $1; }; left_app 1"
+        for tasks, out in (("RootTask id=1 displayId=0 userId=0", "closed 1"), ("RootTask id=9 displayId=2 userId=0", ""), ("", "")):
+            r = subprocess.run(["sh", "-c", code], capture_output=True, text=True,
+                               env={"PATH": "/usr/bin:/bin", "TASKS": tasks, "EIDOLON_ANDROID_LEFT_WAIT": "0"})
+            self.assertEqual(r.stdout.strip(), out, r.stderr)
+
     def test_only_open_and_size(self):
         self.assertEqual(self.ask("open com.example.app"), ("ok", "open com.example.app"))
         self.assertEqual(self.ask("size 1 1080 2293"), ("ok", "size 1 1080 2293"))
         self.assertEqual(self.ask("close 2"), ("ok", "close 2"))
-        for bad in ("stop", "exec /system/bin/sh", "open -x", "open a;reboot", "open a b", "size 1 1 1", "size 1080 2293", "close 0", "close 1 2", "close $(id)",
+        self.assertEqual(self.ask("left 2"), ("ok", "left 2"))
+        for bad in ("left 0", "left 1 2", "stop", "exec /system/bin/sh", "open -x", "open a;reboot", "open a b", "size 1 1 1", "size 1080 2293", "close 0", "close 1 2", "close $(id)",
                     "size 1", "size 1 1080 2000 3", "size $(id) 500 500", "size 8 500 500", "install /etc/passwd"):
             self.assertEqual(self.ask(bad), ("error", ""), bad)
 
