@@ -10,7 +10,7 @@ soc = "sm8750"
 
 [install]                # ./install.sh in the repository's root
 engine = "scripts/live/eidolon-live-arch.sh"   # live boot on the stock LineageOS kernel
-products = ["dodge"]     # what fastboot getvar product or ro.product.device may say, beside codename
+products = ["dodge", "OP5D0DL1"]   # what fastboot getvar product or ro.product.device may say, beside codename
 
 [fastboot]               # scripts/ci/image_check.py reads this (the image check)
 max_download_size = 805306368   # fastboot getvar max-download-size, 2026-12-18 (768 MiB)
