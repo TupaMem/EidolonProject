@@ -68,15 +68,15 @@ features (`trim.list`), the HAL host must not.
 ## 5. Mobile network
 
 Have: LTE data works on the phone (checked 2026-12-24,
-[MOBILE_DATA.md](MOBILE_DATA.md)). The set carries `chatty` for SMS; sending and
-receiving are not checked.
+[MOBILE_DATA.md](MOBILE_DATA.md)). The set carries `chatty` for SMS; an SMS can be
+created on the modem, sending and receiving are not checked.
 
 1. Data: install the set "Mobile data (test)", connect, and go by the table
    "If it behaves differently on the phone".
 2. Put the set on by default once the packages are in the release.
 3. SMS, then calls (audio routing is its own step). The desktop user has no seat
-   session, so polkit refuses it `org.freedesktop.ModemManager1.Messaging`;
-   the installer ships no rule for that yet.
+   session, so the desktop setup gives it `org.freedesktop.ModemManager1.Messaging`
+   with a polkit rule.
 
 Bluetooth (not working): the chip (`peach`, the vendor HAL calls it `ganges`)
 is powered through `/dev/btpower` and answers on `/dev/ttyHS0`. Loading firmware

@@ -163,6 +163,11 @@ polkit.addRule(function(action, subject) {
         /^org\.freedesktop\.login1\.(power-off|reboot)(-multiple-sessions)?$/.test(action.id))
         return polkit.Result.YES;
 });
+// SMS: without a seat session polkit does not see this user as local.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "$1" && action.id == "org.freedesktop.ModemManager1.Messaging")
+        return polkit.Result.YES;
+});
 RULES
     chmod 0644 /etc/polkit-1/rules.d/49-eidolon-power.rules
 }
