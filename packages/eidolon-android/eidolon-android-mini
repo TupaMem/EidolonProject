@@ -742,11 +742,13 @@ for p in vendor odm; do
     if [ -d "$W/vintf/$p" ] && [ -d "$N/$p/etc/vintf" ]; then mount --bind "$W/vintf/$p" "$N/$p/etc/vintf"; fi
 done
 # A window for each app is a display for each app: without this feature Android
-# keeps every activity on the first one.
+# keeps every activity on the first one. And no Bluetooth: Android's own stack
+# would take the chip from Arch, whose HAL has one client (docs/BLUETOOTH.md);
+# without the feature system_server does not start it.
 if [ -d "$N/odm/etc/permissions" ]; then
     rm -rf "$W/permissions"
     cp -R "$N/odm/etc/permissions" "$W/permissions"
-    echo '<permissions><feature name="android.software.activities_on_secondary_displays"/></permissions>' \
+    echo '<permissions><feature name="android.software.activities_on_secondary_displays"/><unavailable-feature name="android.hardware.bluetooth"/><unavailable-feature name="android.hardware.bluetooth_le"/></permissions>' \
         > "$W/permissions/eidolon-displays.xml"
     mount --bind "$W/permissions" "$N/odm/etc/permissions"
 fi

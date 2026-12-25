@@ -83,8 +83,9 @@ bluetoothctl
   (`bt_power`), which cuts its power under the HAL. Off is `bluetoothctl power off`;
   off with the chip is `systemctl stop eidolon-bluetooth`.
 - **No `bt-up.sh` of the experiment beside it.** The HAL takes one client.
-- **Not Android's own Bluetooth.** `com.android.bluetooth` is disabled in the
-  container for the same reason.
+- **Not Android's own Bluetooth.** For the same reason `eidolon-android-mini` tells
+  Android that the phone has none (`unavailable-feature`), so its stack does not
+  start with the apps.
 
 ## Sleep
 
@@ -119,6 +120,7 @@ dmesg | grep -iE 'btpower|hci|ttyHS'
 | Headphones pair but there is no sink | `wpctl status`; `journalctl --user -u wireplumber`; is `50-eidolon-bluetooth.conf` read (`seat-monitoring`)? |
 | Music stutters | a simpler codec, `bluez5.codecs = [ sbc ]` in `50-eidolon-bluetooth.conf`; is the CPU limited by heat (`eidolon-power status`)? |
 | After a suspend the adapter is dead | `systemctl restart eidolon-bluetooth`; if that always helps, a unit after `suspend.target` can do it |
+| The adapter goes when Android's apps start | Android's own stack took the chip after all: `eidolon-android-mini exec /system/bin/cmd bluetooth_manager disable`, and see who gives the feature: `eidolon-android-mini exec /system/bin/pm list features` |
 | Bluetooth in the way of something else | `systemctl mask eidolon-bluetooth`, or `HALS="thermal"` in `/etc/eidolon/android.conf`: then the HAL does not start either |
 
 A change in `BtBridge.java` needs a new `android-tools` (raise `VERSION` in

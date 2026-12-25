@@ -15,6 +15,7 @@ import time
 import tomllib
 import unittest
 from pathlib import Path
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "packages/eidolon-android"
@@ -338,6 +339,12 @@ bt.main()
 
 
 class BtServiceTests(unittest.TestCase):
+    def test_androids_own_stack_does_not_take_the_chip(self):
+        s = (PKG / "eidolon-android-mini").read_text()
+        xml = re.search(r"echo '(<permissions>.*</permissions>)'", s).group(1)
+        self.assertEqual([x.get("name") for x in ElementTree.fromstring(xml).iter("unavailable-feature")],
+                         ["android.hardware.bluetooth", "android.hardware.bluetooth_le"])
+
     def test_the_pieces_name_each_other_right(self):
         daemon, unit, pkg = ((BT / n).read_text() for n in ("eidolon-bt.py", "eidolon-bluetooth.service", "PKGBUILD"))
         self.assertIn("exec app_process / BtBridge", daemon)
