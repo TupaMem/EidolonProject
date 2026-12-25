@@ -92,6 +92,15 @@ sed -i '/{ .compatible = "qcom,sm8650", .data = sm8550_domains, },/a\
     { echo "[!] qcom_pd_mapper.c patch did not apply" >&2; exit 1; }
 echo "[*] qcom_pd_mapper: sm8750/sun/sunp use the sm8550 domain table"
 
+# The battery's current_now is the gauge's own number: mA, charging negative.
+# The kernel's ABI (and UPower, which called a charging phone "discharging") is
+# uA, charging positive. Fixed in the driver, for every reader.
+GKI="$EXT_ROOT/oplus/kernel/charger/v2/oplus_chg_gki.c"
+sed -i '/^static int battery_psy_get_prop(/,/^}/{/case POWER_SUPPLY_PROP_CURRENT_NOW:/,/break;/s/pval->intval = data\.intval;/pval->intval = -data.intval * 1000;/}' "$GKI"
+[ "$(grep -c 'pval->intval = -data\.intval \* 1000;' "$GKI")" = 1 ] ||
+    { echo "[!] oplus_chg_gki.c patch did not apply" >&2; exit 1; }
+echo "[*] oplus_chg_gki: battery current_now in uA, charging positive"
+
 BOARD=("$DEVICE/sm8750-common/BoardConfigCommon.mk" "$DEVICE/dodge/BoardConfig.mk")
 mapfile -t CONFIGS < <(python3 "$VARS" TARGET_KERNEL_CONFIG "${BOARD[@]}")
 mapfile -t EXT_MODULES < <(python3 "$VARS" TARGET_KERNEL_EXT_MODULES "${BOARD[@]}")
@@ -201,7 +210,7 @@ artifact_type=LineageOS 24.0 dodge kernel rebuilt for Arch (systemd) and Halium,
 lineage_build=$LINEAGE_BUILD_FILE
 kernel_source=$KERNEL_URL
 kernel_commit=$KERNEL_COMMIT
-kernel_patches=qcom_pd_mapper sun/sm8750 match (build_kernel.sh)
+kernel_patches=qcom_pd_mapper sun/sm8750 match; oplus battery current_now sign and unit (build_kernel.sh)
 kernel_modules_commit=$KERNEL_MODULES_COMMIT
 device_tree_commit=$DEVICE_TREE_COMMIT
 device_common_commit=$DEVICE_COMMON_COMMIT
