@@ -5,11 +5,14 @@ import math
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -223,6 +226,134 @@ class SoundServiceTests(unittest.TestCase):
         # What the unit stops is what it started.
         path = re.search(r"mini exec (\S+)'", unit).group(1)
         self.assertIn(f"pkill -f '^{path}'", unit)
+
+
+BT = ROOT / "packages/eidolon-bluetooth"
+
+
+@unittest.skipUnless(shutil.which("javac"), "needs a JDK")
+class BtBridgeTests(unittest.TestCase):
+    """BtBridge with stand-ins for Android's binder and a HAL that sends everything back (tests/fake-android)."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        files = [str(f) for f in sorted((ROOT / "tests/fake-android").rglob("*.java"))] + [str(PKG / "apps/BtBridge.java")]
+        subprocess.run(["javac", "-d", cls.tmp.name, *files], check=True, capture_output=True)
+
+    def talk(self, data, **env):
+        r = subprocess.run(["java", "-cp", self.tmp.name, "BtBridge"], input=data, capture_output=True,
+                           env=dict(os.environ, **env), timeout=30)
+        return r.returncode, r.stdout, r.stderr.decode()
+
+    def test_packets_keep_their_type_and_length(self):
+        command = bytes([1, 3, 12, 0])
+        acl = bytes([2, 1, 32]) + struct.pack("<H", 1021) + bytes(range(256)) * 3 + bytes(253)
+        sco = bytes([3, 1, 0, 60]) + b"s" * 60
+        iso = bytes([5, 1, 0]) + struct.pack("<H", 0x4000 | 300) + b"i" * 300   # the two top bits are not length
+        rc, out, err = self.talk(command + acl + sco + iso)
+        self.assertEqual(out, bytes([4]) + command[1:] + acl + sco + iso)
+        calls = [x for x in err.splitlines() if x.startswith(("initialized", "hal:"))]
+        self.assertEqual(calls, ["initialized 0", "hal: 4 3", "hal: 3 1025", "hal: 6 63", "hal: 5 304", "hal: close"])
+        self.assertEqual(rc, 0)
+
+    def test_what_goes_wrong_ends_it(self):
+        self.assertEqual(self.talk(b"", STATUS="3")[0], 1)
+        rc, _, err = self.talk(bytes([1, 255, 255, 0]))
+        self.assertEqual(rc, 1)
+        self.assertIn("the HAL ended", err)
+        rc, _, err = self.talk(b"\x09")
+        self.assertEqual((rc, "type 9" in err), (1, True))
+
+
+class BtDaemonTests(unittest.TestCase):
+    """eidolon-bt.py with a pty that has no kernel adapter on it and a stand-in for the bridge."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = Path(tmp.name)
+        shutil.copy(ROOT / "profiles/soc/sm8750.toml", self.t / "soc.toml")
+        conf = (self.t / "soc.toml").read_text()
+        (self.t / "soc.toml").write_text(conf.replace('["/dev/btpower", "/dev/ttyHS0"]', '["/dev/null"]')
+                                         .replace("start_timeout = 60", "start_timeout = 3"))
+        (self.t / "modprobe").write_text(f"#!/bin/sh\necho modprobe $1 >> {self.t}/log\n")
+        (self.t / "mini").write_text(f"""#!/bin/sh
+case "$*" in *setprop*) echo "$*" >> {self.t}/log; exit ;; esac
+echo "$INIT" >&2
+[ "$INIT" = "initialized 0" ] || exit 1
+cat
+echo closed >> {self.t}/log
+""")
+        for n in ("modprobe", "mini"):
+            (self.t / n).chmod(0o755)
+
+    def start(self, init="initialized 0"):
+        code = f"""
+import importlib.util, os, pty, tty
+s = importlib.util.spec_from_file_location("bt", {str(BT / 'eidolon-bt.py')!r})
+bt = importlib.util.module_from_spec(s); s.loader.exec_module(bt)
+bt.PROFILE, bt.MINI = {str(self.t)!r}, {str(self.t / 'mini')!r}
+real = bt.Bridge.run
+def run(self, ours):   # the kernel's first command comes back
+    real(self, ours)
+    os.write(theirs[0], bytes([1, 3, 12, 0]))
+    print("kernel got", os.read(theirs[0], 9).hex(), flush=True)
+theirs = []
+def opened():
+    a, b = pty.openpty(); theirs.append(b); tty.setraw(b); return a, b
+bt.attach = opened
+bt.Bridge.run = run
+bt.main()
+"""
+        env = dict(os.environ, INIT=init, PATH=f"{self.t}:{os.environ['PATH']}", NOTIFY_SOCKET=str(self.t / "notify"))
+        self.ready = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(self.ready.close)
+        self.ready.bind(str(self.t / "notify"))
+        self.ready.settimeout(10)
+        return subprocess.Popen([sys.executable, "-B", "-c", code], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def log(self):
+        return (self.t / "log").read_text().splitlines()
+
+    def test_packets_go_through_and_a_stop_closes_the_hal(self):
+        p = self.start()
+        self.assertEqual(self.ready.recv(99), b"READY=1")
+        p.terminate()
+        out, err = p.communicate(timeout=10)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertIn("kernel got 01030c00", out)
+        self.assertEqual(self.log(), ["modprobe hci_uart", "modprobe rfcomm", "modprobe hidp", "closed"])
+
+    def test_a_chip_that_does_not_start_gets_a_new_hal(self):
+        p = self.start("initialized 3")
+        _, err = p.communicate(timeout=15)
+        self.assertEqual(p.returncode, 1, err)
+        self.assertEqual(self.log()[-1], "exec /system/bin/setprop ctl.restart vendor.bluetooth-aidl-qti")
+
+    def test_without_its_profile_it_says_so(self):
+        (self.t / "soc.toml").write_text("[wifi]\n")
+        _, err = (p := self.start()).communicate(timeout=10)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("no [bluetooth]", err)
+
+
+class BtServiceTests(unittest.TestCase):
+    def test_the_pieces_name_each_other_right(self):
+        daemon, unit, pkg = ((BT / n).read_text() for n in ("eidolon-bt.py", "eidolon-bluetooth.service", "PKGBUILD"))
+        self.assertIn("exec app_process / BtBridge", daemon)
+        self.assertIn("pkill -f '^app_process / BtBridge'", unit)
+        self.assertIn("/apps\"", (ROOT / "ci/android/build_apps.sh").read_text())
+        self.assertIn("eidolon-apps.jar", (PKG / "android-tools.lock").read_text())
+        for line in ("BindsTo=eidolon-android-mini.service\n", "After=eidolon-android-mini.service\n"):
+            self.assertIn(line, unit)
+        self.assertIn("eidolon-android-mini.service.wants", pkg)
+        # eidolon-power keeps Android awake for a process of this name.
+        self.assertIn(r"eidolon-bt\.py", (ROOT / "scripts/arch/eidolon-power.sh").read_text())
+        chip = tomllib.loads((ROOT / "profiles/soc/sm8750.toml").read_text())["bluetooth"]
+        self.assertIn(f"start {chip['service']}", "start " + re.search(r'START_BOOT vendor[.]bluetooth\S*"',
+                      (PKG / "profile-qcom.conf").read_text()).group(0).split()[1].strip('"'))
+        for node in chip["nodes"]:
+            self.assertIn(f"chown root bluetooth {node}\n", (PKG / "profile-qcom.conf").read_text())
 
 
 if __name__ == "__main__":

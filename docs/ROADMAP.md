@@ -80,11 +80,10 @@ created on the modem, sending and receiving are not checked.
    session, so the desktop setup gives it `org.freedesktop.ModemManager1.Messaging`
    with a polkit rule.
 
-Bluetooth (experiment, works): the vendor HAL in the small Android loads the
-chip and BlueZ gets it as `hci0`; see
-[scripts/experiments/bluetooth](../scripts/experiments/bluetooth/README.md).
-Next: pairing and audio, start at boot, keep the container loaded without
-stopping `eidolon-power`.
+Sound of Arch and Bluetooth are services on the HAL level ([SOUND.md](SOUND.md),
+[BLUETOOTH.md](BLUETOOTH.md)), written 2026-12-25 and not yet run on the phone.
+Next: go by the tables "If it behaves differently on the phone", then the
+microphone and speech over a headset, with calls.
 
 ## 6. Fingerprint
 

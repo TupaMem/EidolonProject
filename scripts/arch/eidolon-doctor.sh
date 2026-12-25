@@ -105,6 +105,11 @@ if [ -e /usr/lib/systemd/system/eidolon-sound.service ]; then
         row sound ok "$(grep -lsq RUNNING /proc/asound/card*/pcm*p/sub*/status && echo playing || echo "ready, nothing plays")"
     else row sound fail "eidolon-sound is $(unit eidolon-sound)"; fi
 fi
+if [ ! -e /usr/lib/eidolon/eidolon-bt.py ]; then row bluetooth none "eidolon-bluetooth not installed (docs/BLUETOOTH.md)"
+elif [ "$(unit eidolon-bluetooth)" != active ]; then row bluetooth fail "eidolon-bluetooth is $(unit eidolon-bluetooth): journalctl -b -u eidolon-bluetooth"
+elif bt="$(timeout 5 bluetoothctl show 2>/dev/null)" && [ -n "$bt" ]; then
+    row bluetooth ok "$(printf '%s\n' "$bt" | sed -n 's/.*Powered: yes.*/on/p;s/.*Powered: no.*/off/p'), connected: $(timeout 5 bluetoothctl devices Connected 2>/dev/null | grep -c '^Device')"
+else row bluetooth fail "the chip runs, but BlueZ shows no adapter ($(unit bluetooth))"; fi
 
 hot=""; hv=0
 for z in /sys/class/thermal/thermal_zone*; do

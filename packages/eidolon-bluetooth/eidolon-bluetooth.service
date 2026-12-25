@@ -1,0 +1,24 @@
+[Unit]
+Description=The phone's Bluetooth chip for BlueZ
+Documentation=https://github.com/TupaMem/EidolonProject
+# The vendor's HAL runs on the HAL level of the small Android (docs/BLUETOOTH.md).
+# BlueZ itself starts when the adapter appears (udev, bluetooth.target).
+BindsTo=eidolon-android-mini.service
+After=eidolon-android-mini.service
+ConditionPathExists=/usr/lib/eidolon/android/eidolon-apps.jar
+# A chip that does not start is left alone after some tries.
+StartLimitIntervalSec=900
+StartLimitBurst=6
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I -u /usr/lib/eidolon/eidolon-bt.py
+# It runs in Android's cgroup, where systemd does not look for it.
+ExecStopPost=-/usr/bin/pkill -f '^app_process / BtBridge'
+Restart=always
+RestartSec=3
+TimeoutStartSec=120
+TimeoutStopSec=15
+
+[Install]
+WantedBy=eidolon-android-mini.service

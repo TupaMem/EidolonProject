@@ -1,5 +1,9 @@
 # Bluetooth through the vendor HAL (experiment)
 
+Now a package that starts by itself: `packages/eidolon-bluetooth`,
+[docs/BLUETOOTH.md](../../../docs/BLUETOOTH.md). This is the version that was seen
+working on the phone, to compare with. Do not run both.
+
 Worked on a OnePlus 13 on 2026-12-24: BlueZ powers `hci0` on and a scan finds
 devices. Pairing, audio and a restart of the phone are not checked.
 

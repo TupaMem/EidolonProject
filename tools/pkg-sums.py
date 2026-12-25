@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = ("eidolon-android", "eidolon-android-window", "eidolon-lp", "eidolon-modemmanager", "eidolon-rmnet")
+NAMES = ("eidolon-android", "eidolon-android-window", "eidolon-bluetooth", "eidolon-lp", "eidolon-modemmanager", "eidolon-rmnet")
 
 
 def want(pkg: Path) -> str:

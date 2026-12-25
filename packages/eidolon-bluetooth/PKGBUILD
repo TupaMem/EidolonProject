@@ -1,0 +1,31 @@
+# The phone's own Bluetooth chip for BlueZ, through the vendor's HAL in the small
+# Android (docs/BLUETOOTH.md). The bridge inside Android is BtBridge of
+# eidolon-apps.jar (android-tools 8). As a service not run on a phone yet.
+pkgname=eidolon-bluetooth
+pkgver=0.1
+pkgrel=1
+pkgdesc="The phone's Bluetooth chip for BlueZ, through Android's vendor HAL"
+arch=(any)
+url="https://github.com/TupaMem/EidolonProject"
+# The project has no licence file yet; the owner picks one.
+license=(unknown)
+depends=(bluez eidolon-android kmod procps-ng python systemd)
+optdepends=('bluez-utils: bluetoothctl, to pair by hand'
+            'pipewire-audio: music over Bluetooth')
+source=(eidolon-bt.py eidolon-bluetooth.service 80-eidolon-bluetooth.rules 50-eidolon-bluetooth.conf)
+sha256sums=('28ee30e000bbc21a4756a1a2e560d756b7ff407df8227d449ba39875758530e9'
+            'fcc4a7741023fccaed0cb97841d86968e9287e0d0e3182fe8c7363b2f81d65f8'
+            'a3044d72cc7503ef9a46213e8d1f7de0823df2adade2191d1a6ec210f0482ae1'
+            '578159537625e89ac3381c002563a6509e6fc673f8557db09af819ac6f92e17a')
+
+package() {
+    install -Dm644 eidolon-bt.py "$pkgdir/usr/lib/eidolon/eidolon-bt.py"
+    install -Dm644 eidolon-bluetooth.service "$pkgdir/usr/lib/systemd/system/eidolon-bluetooth.service"
+    install -Dm644 80-eidolon-bluetooth.rules "$pkgdir/usr/lib/udev/rules.d/80-eidolon-bluetooth.rules"
+    install -Dm644 50-eidolon-bluetooth.conf "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/50-eidolon-bluetooth.conf"
+    # On with the package: it comes with Android's HAL level. Arch leaves BlueZ's
+    # unit off; udev starts bluetooth.target when the adapter appears.
+    install -d "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants" "$pkgdir/usr/lib/systemd/system/bluetooth.target.wants"
+    ln -s ../eidolon-bluetooth.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants/"
+    ln -s ../bluetooth.service "$pkgdir/usr/lib/systemd/system/bluetooth.target.wants/"
+}

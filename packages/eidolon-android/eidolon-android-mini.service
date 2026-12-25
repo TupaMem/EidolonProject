@@ -14,6 +14,8 @@ StartLimitBurst=3
 # ends with it and starts again.
 Type=forking
 PIDFile=/run/eidolon/android/mini/main.pid
+# How "stop" ends it.
+SuccessExitStatus=SIGKILL
 ExecStartPre=-/usr/lib/eidolon/eidolon-android-mini stop
 ExecStartPre=-/usr/lib/eidolon/eidolon-android-mounts stop
 ExecStartPre=/usr/lib/eidolon/eidolon-android-mounts start

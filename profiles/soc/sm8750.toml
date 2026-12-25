@@ -22,6 +22,15 @@ fake_connectors = ["Virtual-1", "Virtual-2"]
 [wifi]
 interface = "wlan0"
 
+# Bluetooth (eidolon-bt.py reads this one itself; docs/BLUETOOTH.md). The chip is
+# behind the vendor's HAL, which hal_bluetooth of eidolon-android's profile starts.
+[bluetooth]
+backend = "hal"          # or "off"
+service = "vendor.bluetooth-aidl-qti"     # the HAL, as Android's init calls it
+nodes = ["/dev/btpower", "/dev/ttyHS0"]   # what it opens: the driver is loaded
+modules = ["hci_uart", "rfcomm", "hidp"]  # the kernel's side, of the stock system_dlkm
+start_timeout = 60       # s for the chip to load its firmware
+
 # Mobile data (eidolon-rmnet reads this one itself; docs/MOBILE_DATA.md). The
 # pipes to the modem open once per boot: a change here needs a reboot.
 [modem.data]

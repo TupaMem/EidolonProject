@@ -119,7 +119,7 @@ Honest split for this phone (SM8750, vendor kernel):
 | Cameras | **Behind the camera HAL** | droidmedia / gst-droid. No open driver path. |
 | Sensors | **Behind the sensors HAL** | sensorfw with the hybris backend. |
 | Audio | **Behind the audio HAL** | pulseaudio-modules-droid (PipeWire bridges exist). |
-| Bluetooth | **Behind the BT HAL** | bluebinder exposes it to BlueZ. |
+| Bluetooth | **Behind the BT HAL** | `eidolon-bluetooth` gives it to BlueZ ([BLUETOOTH.md](BLUETOOTH.md)). |
 | Fingerprint, NFC | Behind HALs | Low priority. |
 
 Recommendation: take the direct path for GPU, Wi-Fi and the rest, and the
