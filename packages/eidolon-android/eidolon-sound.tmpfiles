@@ -1,0 +1,4 @@
+# The way of Arch's sound into Android: PipeWire (the desktop user, group audio)
+# writes, eidolon-sound.service reads.
+d /run/eidolon-sound 0755 root root -
+p /run/eidolon-sound/out 0660 root audio -

@@ -13,11 +13,13 @@ url="https://github.com/TupaMem/EidolonProject"
 license=(unknown)
 depends=(lxc device-mapper util-linux e2fsprogs libarchive eidolon-lp python)
 # The live boot loads the vendor modules itself; an installed system uses this.
-optdepends=('eidolon-modules: load the vendor modules at boot (installed system)')
+optdepends=('pipewire-audio: Arch sound through Android (eidolon-sound.service)'
+            'eidolon-modules: load the vendor modules at boot (installed system)')
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
         init.eidolon.rc profile-qcom.conf pre-init-qcom.sh profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
         eidolon-android-selabel.c trim.list
-        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service eidolon-android-apps.service)
+        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service eidolon-android-apps.service
+        eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
@@ -38,7 +40,11 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '2e3ff433adc8f7a763eb4b0980f3c61deedb7dcea9ca6fa77b2369d2f80073ff'
             'e1512b9aa7e65020d030110c66b6e09c28f1f42e4a1eb4ef756ec522a6d48fbb'
             '1c7e3c3a05ace3b08415ed323a899b2cb9425658c47ff21619eaa1828c46623a'
-            '89bbf5381b09da83206dd2c1800fa80aab99d41e82dc7f94f72c078b148f75d4')
+            '89bbf5381b09da83206dd2c1800fa80aab99d41e82dc7f94f72c078b148f75d4'
+            'a8c66aecc9df1b46e088fe072628f1b35a562ec04378d3a96c635a64e949dd80'
+            'bb18f3ed622ad27ad2dc857014c1d6b53329a344d3aa6aa0470fcff6c4630acc'
+            '86a68749ffdc2d5c2faddbf7633f2bbcb95c7d0e2a177afd818b061ecf3bc248'
+            '9f5ef8f44118fe708fc146f710ae695ab961b7387fb08fa6957b2d0dd544a65c')
 options=(!strip !debug)
 
 build() {
@@ -68,6 +74,13 @@ package() {
     # The HAL level is on by itself, Arch's sound needs it; the apps level is not.
     install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
     ln -s ../eidolon-android-mini.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/"
+    # Arch's sound, with the HAL level (docs/SOUND.md).
+    install -Dm644 eidolon-sound.service "$pkgdir/usr/lib/systemd/system/eidolon-sound.service"
+    install -d "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants"
+    ln -s ../eidolon-sound.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants/"
+    install -Dm644 eidolon-sound.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/eidolon-sound.conf"
+    install -Dm644 eidolon-sound.pipewire.conf "$pkgdir/usr/share/pipewire/pipewire.conf.d/50-eidolon-sound.conf"
+    install -Dm644 eidolon-sound.wireplumber.conf "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/50-eidolon-sound.conf"
     install -Dm644 trim.list "$pkgdir/usr/lib/eidolon/android/trim.list"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"

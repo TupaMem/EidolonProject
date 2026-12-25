@@ -1,9 +1,15 @@
 """Android as services of Arch: its two levels, sound and Bluetooth (docs/ANDROID_APPS.md, SOUND.md, BLUETOOTH.md)."""
+import array
+import fcntl
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
+import termios
+import time
 import unittest
 from pathlib import Path
 
@@ -120,6 +126,96 @@ class LevelTests(unittest.TestCase):
                      '[ -z "$(born $app)" ] && echo ended; [ -n "$(born $hal)" ] && echo stays; kill $hal\n')
         if "skip" not in r.stdout:
             self.assertEqual(r.stdout.split(), ["ended", "stays"], r.stderr)
+
+
+SINK = PKG / "aaudio-sink/eidolon-aaudio-sink.c"
+CC = shutil.which("cc") or shutil.which("gcc")
+
+
+@unittest.skipUnless(CC and os.path.exists("/proc/sys/fs/pipe-max-size"), "needs a C compiler on Linux")
+class SinkTests(unittest.TestCase):
+    """The player with a stand-in for AAudio whose clock runs fast (tests/fake-aaudio)."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        subprocess.run([CC, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-DIDLE_MS=300",
+                        f"-I{ROOT}/tests/fake-aaudio", "-o", f"{cls.tmp.name}/sink", str(SINK), "-lm"], check=True)
+
+    def feed(self, seconds, quantum=1024, speed=20, pauses=(), **env):
+        """Writes a tone as PipeWire's pipe-tunnel does; what was played, what waited in the FIFO, the player's messages."""
+        out = Path(self.tmp.name) / self.id()
+        r, w = os.pipe()
+        os.set_blocking(w, False)
+        p = subprocess.Popen([f"{self.tmp.name}/sink"], stdin=r, stderr=subprocess.PIPE, text=True,
+                             env=dict(os.environ, OUT=str(out), SPEED=str(speed), **env))
+        time.sleep(0.15)
+        level, sent, start = [], 0, time.monotonic()
+        while sent < seconds * 48000:
+            block = array.array("h", [v for f in range(sent, sent + quantum) for v in (int(8000 * math.sin(f * 0.0576)),) * 2])
+            os.write(w, block.tobytes())   # BlockingIOError: the FIFO ran over
+            sent += quantum
+            level.append(struct.unpack("i", fcntl.ioctl(r, termios.FIONREAD, b"0000"))[0] // 4)
+            if sent // quantum in pauses:
+                time.sleep(0.6)
+                start += 0.6
+            time.sleep(max(0, start + sent / 48000 / speed - time.monotonic()))
+        time.sleep(0.6)
+        p.terminate()
+        err = p.communicate()[1]
+        os.close(r)
+        os.close(w)
+        played = array.array("h", out.read_bytes()) if out.exists() else array.array("h")
+        self.assertEqual(played[::2], played[1::2], "left and right mixed up")
+        return played[::2], sent, level, err
+
+    def test_two_clocks_do_not_break_the_sound(self):
+        for ppm in ("-500", "500"):
+            played, sent, level, err = self.feed(40, PPM=ppm)
+            self.assertIn("underruns 0", err)
+            self.assertAlmostEqual(len(played) / sent, 1, delta=0.01)
+            self.assertLess(sum(level[-50:]) / 50, 6000, "the delay grew")
+            # A tone of 8000 never moves more than 461 a frame: no clicks.
+            self.assertLess(max(abs(a - b) for a, b in zip(played, played[1:])), 500)
+
+    def test_no_sound_closes_the_stream(self):
+        played, sent, _, err = self.feed(4, pauses=(90,))
+        self.assertEqual(err.count("stream 48000"), 2, err)
+        self.assertEqual(err.count("fake: closed"), 2, err)
+        self.assertGreater(len(played) / sent, 0.98)   # nothing lost while it opened again
+
+    def test_androids_sound_server_may_restart(self):
+        played, sent, _, err = self.feed(4, DIE_AT="96000")
+        self.assertIn("write: DISCONNECTED", err)
+        self.assertEqual(err.count("stream 48000"), 2, err)
+        self.assertGreater(len(played) / sent, 0.9)
+
+    def test_it_waits_for_the_sound_server(self):
+        played, _, _, err = self.feed(45, OPEN_FAILS="1")
+        self.assertEqual(err.count("open: UNAVAILABLE"), 1, err)
+        self.assertGreater(len(played), 48000)
+
+
+class SoundServiceTests(unittest.TestCase):
+    def test_both_ends_name_one_fifo_and_format(self):
+        pw = (PKG / "eidolon-sound.pipewire.conf").read_text()
+        fifo = re.search(r'pipe.filename = "(.*)"', pw).group(1)
+        self.assertIn(f"exec 0<>{fifo};", (PKG / "eidolon-sound.service").read_text())
+        self.assertRegex((PKG / "eidolon-sound.tmpfiles").read_text(), f"(?m)^p {fifo} 0660 root audio")
+        c = SINK.read_text()
+        for conf, code in (("audio.rate = 48000", "#define RATE 48000"), ("audio.channels = 2", "#define CHANNELS 2"),
+                           ("audio.format = S16LE", "AAUDIO_FORMAT_PCM_I16")):
+            self.assertIn(conf, pw)
+            self.assertIn(code, c)
+        self.assertIn("nofail", pw)   # no PipeWire at all would be worse than no phone speaker
+
+    def test_sound_lives_with_the_drivers(self):
+        unit = (PKG / "eidolon-sound.service").read_text()
+        self.assertIn("BindsTo=eidolon-android-mini.service\nAfter=eidolon-android-mini.service", unit)
+        self.assertIn("eidolon-android-mini.service.wants", (PKG / "PKGBUILD").read_text())
+        # What the unit stops is what it started.
+        path = re.search(r"mini exec (\S+)'", unit).group(1)
+        self.assertIn(f"pkill -f '^{path}'", unit)
 
 
 if __name__ == "__main__":

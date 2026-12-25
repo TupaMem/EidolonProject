@@ -93,6 +93,18 @@ else row mobile none "no modem in ModemManager (mmcli -L)"; fi
 if ! command -v eidolon-rmnet >/dev/null; then row mobile-data none "eidolon-modemmanager not installed (docs/MOBILE_DATA.md)"
 elif md="$(eidolon-rmnet status 2>&1)"; then row mobile-data ok "$(printf '%s\n' "$md" | tail -n 1 | tr -s ' ')"
 else row mobile-data none "$(printf '%s\n' "$md" | tail -n 1 | tr -s ' ')"; fi
+# Android's drivers, which Arch's sound and Bluetooth stand on (docs/ANDROID_APPS.md).
+unit() { systemctl is-active "$1" 2>/dev/null; }
+M=/usr/lib/eidolon/eidolon-android-mini
+if [ ! -x "$M" ]; then row android none "eidolon-android not installed"
+elif [ ! -e /var/lib/eidolon/android/images/system.img ]; then row android none "no Android images (docs/ANDROID_APPS.md)"
+elif "$M" status >/dev/null 2>&1; then row android ok "drivers run; apps: $("$M" status apps >/dev/null 2>&1 && echo up || echo not loaded)"
+else row android fail "eidolon-android-mini is $(unit eidolon-android-mini)"; fi
+if [ -e /usr/lib/systemd/system/eidolon-sound.service ]; then
+    if [ "$(unit eidolon-sound)" = active ]; then
+        row sound ok "$(grep -lsq RUNNING /proc/asound/card*/pcm*p/sub*/status && echo playing || echo "ready, nothing plays")"
+    else row sound fail "eidolon-sound is $(unit eidolon-sound)"; fi
+fi
 
 hot=""; hv=0
 for z in /sys/class/thermal/thermal_zone*; do

@@ -14,7 +14,7 @@ base	1	Основа: sudo, nano, htop, curl, git, звук, модем, Bluetoot
 mobile	0	Мобильный интернет (тест)	eidolon-rmnet eidolon-modemmanager chatty	Mobile data (test)	pkgs
 firefox	0	Браузер Firefox	firefox	Firefox browser	pkgs
 dev	0	Разработка: base-devel	base-devel	Development: base-devel	pkgs
-android	0	Android-приложения окнами (тест)	eidolon-android eidolon-android-window	Android apps in windows (test)	pkgs
+android	0	Android: звук и приложения окнами (тест)	eidolon-android eidolon-android-window	Android: sound and apps in windows (test)	pkgs
 screen	0	Терминал: cage и foot на весь экран	cage foot ttf-dejavu	Terminal: cage and foot on the whole screen	desktop
 desktop	0	Sway: плиточный, лёгкий	sway swaybg foot ttf-dejavu seatd uwsm	Sway: tiling, light	desktop
 hyprland	1	Hyprland: с оболочкой quickshell	hyprland hypridle uwsm quickshell qt6-declarative qt6-svg qt6-wayland python jq qt6-5compat wtype brightnessctl libnotify polkit playerctl upower xdg-desktop-portal-hyprland xdg-desktop-portal-gtk wl-clipboard cliphist matugen ttf-material-symbols-variable noto-fonts-emoji foot ttf-dejavu seatd base-devel rust mesa dolphin	Hyprland: with the quickshell shell	desktop
