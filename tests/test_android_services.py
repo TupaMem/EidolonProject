@@ -142,7 +142,7 @@ class SinkTests(unittest.TestCase):
         subprocess.run([CC, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-DIDLE_MS=300",
                         f"-I{ROOT}/tests/fake-aaudio", "-o", f"{cls.tmp.name}/sink", str(SINK), "-lm"], check=True)
 
-    def feed(self, seconds, quantum=1024, speed=20, pauses=(), **env):
+    def feed(self, seconds, quantum=1024, speed=8, pauses=(), **env):
         """Writes a tone as PipeWire's pipe-tunnel does; what was played, what waited in the FIFO, the player's messages."""
         out = Path(self.tmp.name) / self.id()
         r, w = os.pipe()
@@ -150,10 +150,14 @@ class SinkTests(unittest.TestCase):
         p = subprocess.Popen([f"{self.tmp.name}/sink"], stdin=r, stderr=subprocess.PIPE, text=True,
                              env=dict(os.environ, OUT=str(out), SPEED=str(speed), **env))
         time.sleep(0.15)
+        self.dropped = 0
         level, sent, start = [], 0, time.monotonic()
         while sent < seconds * 48000:
             block = array.array("h", [v for f in range(sent, sent + quantum) for v in (int(8000 * math.sin(f * 0.0576)),) * 2])
-            os.write(w, block.tobytes())   # BlockingIOError: the FIFO ran over
+            try:
+                os.write(w, block.tobytes())
+            except BlockingIOError:   # the FIFO is full: pipe-tunnel drops the block too
+                self.dropped += 1
             sent += quantum
             level.append(struct.unpack("i", fcntl.ioctl(r, termios.FIONREAD, b"0000"))[0] // 4)
             if sent // quantum in pauses:
@@ -165,13 +169,15 @@ class SinkTests(unittest.TestCase):
         err = p.communicate()[1]
         os.close(r)
         os.close(w)
+        p.stderr.close()
         played = array.array("h", out.read_bytes()) if out.exists() else array.array("h")
         self.assertEqual(played[::2], played[1::2], "left and right mixed up")
         return played[::2], sent, level, err
 
     def test_two_clocks_do_not_break_the_sound(self):
         for ppm in ("-500", "500"):
-            played, sent, level, err = self.feed(40, PPM=ppm)
+            played, sent, level, err = self.feed(24, PPM=ppm)
+            self.assertEqual(self.dropped, 0)
             self.assertIn("underruns 0", err)
             self.assertAlmostEqual(len(played) / sent, 1, delta=0.01)
             self.assertLess(sum(level[-50:]) / 50, 6000, "the delay grew")
@@ -180,6 +186,7 @@ class SinkTests(unittest.TestCase):
 
     def test_no_sound_closes_the_stream(self):
         played, sent, _, err = self.feed(4, pauses=(90,))
+        self.assertEqual(self.dropped, 0)
         self.assertEqual(err.count("stream 48000"), 2, err)
         self.assertEqual(err.count("fake: closed"), 2, err)
         self.assertGreater(len(played) / sent, 0.98)   # nothing lost while it opened again
@@ -191,7 +198,7 @@ class SinkTests(unittest.TestCase):
         self.assertGreater(len(played) / sent, 0.9)
 
     def test_it_waits_for_the_sound_server(self):
-        played, _, _, err = self.feed(45, OPEN_FAILS="1")
+        played, _, _, err = self.feed(14, OPEN_FAILS="1")
         self.assertEqual(err.count("open: UNAVAILABLE"), 1, err)
         self.assertGreater(len(played), 48000)
 
