@@ -60,7 +60,7 @@ class Phone:
         return {**os.environ, "EIDOLON_POWER_SYS": f"{t}/sys", "EIDOLON_POWER_PROC": f"{t}/proc",
                 "EIDOLON_POWER_RUN": f"{t}/run", "EIDOLON_POWER_PROFILE": f"{t}/profile", "EIDOLON_POWER_KMSG": "/dev/null",
                 "EIDOLON_POWER_PACMAN_LOCK": f"{t}/db.lck", "EIDOLON_POWER_NO_UDEV": "1", "EIDOLON_POWER_TICK": "0.05",
-                "EIDOLON_POWER_WAIT": "0", **extra}
+                "EIDOLON_POWER_WAIT": "0", "EIDOLON_POWER_USERS": f"{t}/users", **extra}
 
     def max(self, policy: str) -> int:
         return int(self.get(f"sys/devices/system/cpu/cpufreq/{policy}/scaling_max_freq"))
@@ -228,16 +228,24 @@ class PowerTests(unittest.TestCase):
         d = self.daemon(EIDOLON_ANDROID_CGROUP=f"{self.p.t}/android", EIDOLON_POWER_ANDROID="/nonexistent")
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         self.p.put("proc/uptime", "1100.00 5000.00")
-        time.sleep(0.5)
+        time.sleep(0.8)
         self.assertEqual(frozen(), ["0"] * 3)   # sound is playing
         self.p.put("proc/asound/card0/pcm0p/sub0/status", "closed")
+        self.p.put("proc/uptime", "1130.00 5000.00")
+        time.sleep(0.5)
+        self.assertEqual(frozen(), ["0"] * 3)   # between two songs
         self.p.put("proc/uptime", "1200.00 5000.00")
         self.until(lambda: frozen() == ["1"] * 3, "apps not frozen")
+        self.p.put("proc/asound/card0/pcm0p/sub0/status", "state: RUNNING")
+        self.until(lambda: frozen() == ["0"] * 3, "apps frozen though sound plays")
+        self.p.put("proc/asound/card0/pcm0p/sub0/status", "closed")
+        self.p.put("proc/uptime", "1290.00 5000.00")
+        self.until(lambda: frozen() == ["1"] * 3, "apps not frozen after the sound")
         self.assertEqual([self.p.get(f"{g}/cgroup.freeze") for g in stay], ["0", "0"])
         self.p.put("sys/class/backlight/panel0/brightness", 500)
         self.until(lambda: frozen() == ["0"] * 3, "apps not thawed by the light")
         self.p.put("sys/class/backlight/panel0/brightness", 0)
-        self.p.put("proc/uptime", "1300.00 5000.00")
+        self.p.put("proc/uptime", "1310.00 5000.00")
         time.sleep(0.3)
         self.p.put("proc/uptime", "1400.00 5000.00")
         self.until(lambda: frozen() == ["1"] * 3, "apps not frozen again")
@@ -337,6 +345,60 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(self.p.get("sys/power/state"), "")
         (self.p.t / "db.lck").unlink()
         self.until(lambda: self.p.get("sys/power/state") == "mem", "no suspend")
+        self.end(d)
+
+    def fake(self, **cmds: str) -> str:   # programs in a folder of their own; returns the PATH
+        for n, body in cmds.items():
+            self.p.put(f"bin/{n}", "#!/bin/sh\n" + body)
+            (self.p.t / "bin" / n).chmod(0o755)
+        return f"{self.p.t / 'bin'}:{os.environ['PATH']}"
+
+    @unittest.skipIf(Path("/run/systemd/system").is_dir(), "would suspend this machine")
+    def test_suspend_waits_for_sound_and_calls(self) -> None:
+        t = self.p.t
+        self.p.put("users/1000/pulse/native", "")
+        self.p.put("sinks", "1 bluez_output s16le RUNNING")   # Bluetooth: no sound card
+        self.p.put("calls", "")
+        path = self.fake(pactl=f'case "$*" in *sinks) cat "{t}/sinks" ;; esac', mmcli=f'cat "{t}/calls"')
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        d = self.daemon(PATH=path)
+        said = lambda what: self.until(lambda: what in (t / "log").read_text(), f"not said: {what}")
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1100.00 1")
+        said("staying awake: sound is playing")
+        self.p.put("calls", "/org/freedesktop/ModemManager1/Call/0 incoming (ringing-in)")
+        self.p.put("sinks", "1 bluez_output s16le SUSPENDED")
+        said("staying awake: a phone call")
+        self.p.put("calls", "/org/freedesktop/ModemManager1/Call/0 incoming (terminated)")
+        time.sleep(0.4)
+        self.assertEqual(self.p.get("sys/power/state"), "", "asleep between two songs")
+        self.p.put("proc/uptime", "1161.00 1")
+        self.until(lambda: self.p.get("sys/power/state") == "mem", "no suspend")
+        self.end(d)
+
+    def test_alarm_is_a_timer_that_wakes(self) -> None:
+        path = self.fake(id="echo 1000", systemctl='echo "ctl $@"', **{"systemd-run": 'echo "run $@"'})
+        run = lambda *a: subprocess.run(["bash", str(SCRIPT), "alarm", *a], env=self.p.env(PATH=path), capture_output=True, text=True)
+        stop, start = run("clock", "2026-12-26 07:30:00", "ring", "$x").stdout.splitlines()
+        self.assertEqual(stop, "ctl --user stop eidolon-alarm-clock-*.timer")
+        for part in ("--user", "--unit=eidolon-alarm-clock-", "--on-calendar=2026-12-26 07:30:00", "WakeSystem=yes", "-- ring $x"):
+            self.assertIn(part, start)
+        self.assertEqual(run("clock", "off").stdout.splitlines(), [stop])
+        for bad in (("../x", "07:30", "ring"), ("a*", "off"), ("clock", "07:30"), ("clock",)):
+            self.assertNotEqual(run(*bad).returncode, 0, bad)
+
+    def test_wifi_sleep_gives_way_to_the_light(self) -> None:
+        self.suspend_profile()
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("sys/class/net/wlan0/operstate", "up")
+        self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
+        d = self.daemon(PATH=self.fake(iw=":"))
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1100.00 1")
+        self.until(lambda: "suspend\n" in (self.p.t / "log").read_text(), "no try")
+        self.p.put("sys/class/backlight/panel0/brightness", 500)   # within its 2 s
+        self.until(lambda: "awake" in (self.p.t / "log").read_text(), "still at it")
+        self.assertEqual(self.p.get("sys/power/state"), "")
         self.end(d)
 
     def test_real_time_threads_get_no_clock_boost_while_it_runs(self) -> None:
