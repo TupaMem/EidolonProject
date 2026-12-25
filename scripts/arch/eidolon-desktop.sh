@@ -172,22 +172,12 @@ RULES
     chmod 0644 /etc/polkit-1/rules.d/49-eidolon-power.rules
 }
 
-# The screen goes off after a minute without a touch or key, the way the power
-# key turns it off. The shell's "keep awake" switch holds it on.
+# The shell turns the screen off itself (dimmed first, "screen.offAfter" in its config).
+# hypridle, enabled by earlier setups, would do it a second time regardless of that.
 idle_setup() {
-    local user="${1:-root}" home
-    home="$(getent passwd "$user" | cut -d: -f6)"
-    [ -n "$home" ] || home="${HOME:-/root}"
-    mkdir -p "$home/.config/hypr" "$home/.config/systemd/user/graphical-session.target.wants"
-    [ -e "$home/.config/hypr/hypridle.conf" ] || cat > "$home/.config/hypr/hypridle.conf" <<'IDLE'
-# Seconds without input before the screen goes off.
-listener {
-    timeout = 60
-    on-timeout = ~/.local/bin/hyprphone-screen off
-}
-IDLE
-    ln -sfn /usr/lib/systemd/user/hypridle.service "$home/.config/systemd/user/graphical-session.target.wants/hypridle.service"
-    [ "$user" = root ] || chown -hR "$user:" "$home/.config/hypr" "$home/.config/systemd"
+    local home
+    home="$(getent passwd "${1:-root}" | cut -d: -f6)"
+    rm -f "${home:-/root}/.config/systemd/user/graphical-session.target.wants/hypridle.service"
 }
 
 setup() {
