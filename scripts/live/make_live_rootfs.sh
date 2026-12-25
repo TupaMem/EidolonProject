@@ -124,7 +124,7 @@ ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 EIDOLON_SETUP="$ARCH_SCRIPTS/eidolon-setup.sh"
 for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-pacman-init.sh \
          eidolon-firstboot.sh eidolon-logs.sh eidolon-klog.sh eidolon-doctor.sh eidolon-netd.sh eidolon-wifi.sh \
-         eidolon-diag.sh eidolon-app.sh eidolon-power.sh eidolon-build.sh eidolon-android-fetch.sh; do
+         eidolon-diag.sh eidolon-app.sh eidolon-power.sh eidolon-build.sh eidolon-android-fetch.sh eidolon-boost.py; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
 # Where this root came from, for /etc/eidolon-release (stage 2 adds the boot's
@@ -342,6 +342,7 @@ MARK
     for t in eidolon-firstboot eidolon-logs eidolon-klog eidolon-doctor eidolon-netd eidolon-wifi eidolon-installer eidolon-modem-auto eidolon-desktop eidolon-diag eidolon-app eidolon-build eidolon-android-fetch eidolon-power; do
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
+    install -D -m 0755 "$ARCH_SCRIPTS/eidolon-boost.py" "$root/usr/local/bin/eidolon-boost"
     mkdir -p "$root/var/log/eidolon" "$root/var/lib/eidolon" "$root/usr/lib/eidolon"
     install -D -m 0644 "$DEVICE_PROFILE" "$root/usr/lib/eidolon/profile/device.toml"
     install -D -m 0644 "$SOC_PROFILE" "$root/usr/lib/eidolon/profile/soc.toml"
@@ -419,6 +420,11 @@ MARK
     printf "[Unit]\nDescription=eidolon limits by temperature and while the screen is off\nAfter=eidolon-governor.service\n\n[Service]\nExecStart=/usr/local/bin/eidolon-power daemon\nRestart=on-failure\nRestartSec=30\nNice=-5\n\n[Install]\nWantedBy=multi-user.target\n" \
         > "$u/eidolon-power.service"
     ln -sf ../eidolon-power.service "$u/multi-user.target.wants/eidolon-power.service"
+    # A GPU clock floor while the phone is touched (docs/POWER.md); needs python,
+    # which the desktop sets bring.
+    printf "[Unit]\nDescription=eidolon input boost for the GPU\nConditionPathExists=/sys/class/kgsl/kgsl-3d0/min_clock_mhz\nConditionPathExists=/usr/bin/python3\n\n[Service]\nExecStart=/usr/local/bin/eidolon-boost\nExecStopPost=/usr/local/bin/eidolon-boost off\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n" \
+        > "$u/eidolon-boost.service"
+    ln -sf ../eidolon-boost.service "$u/multi-user.target.wants/eidolon-boost.service"
     printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n" > "$root/etc/systemd/journald.conf.d/eidolon.conf"
     # Android-like resource control with upstream systemd: the user manager
     # gets MemoryHigh/MemoryMax; oomd watches its memory pressure and kills

@@ -258,3 +258,11 @@ current says nothing about the phone's use.
 2. The trial at `dark_level` 4 (`eidolon-power-try.sh 120 3 4`), and which wakeups are left.
 3. Freeze background apps in the dark (`background.slice`).
 4. `eidolon-refreshd` under Hyprland.
+
+## Input boost
+
+`eidolon-boost` holds the GPU at 607 MHz or more while the screen is touched or a button is
+pressed, and one second after: the governor reacts only after frames are lost. It never goes
+above the thermal cap (`max_pwrlevel`). touch-shell grabs the touchscreen, so it reports fingers
+to `/run/eidolon-boost.sock` (a datagram with the milliseconds to hold; group `video`). Anything
+else may send the same, for animations that start without a touch.
