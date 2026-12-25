@@ -52,6 +52,7 @@ in one container has not run on a phone yet** (2026-12-25). If it does not come 
 
 | What you see | What to turn |
 | --- | --- |
+| the phone crashes while it boots, since the HAL level starts with it | `systemctl mask eidolon-android-mini` over SSH in the first seconds, or `systemd.mask=eidolon-android-mini.service` on the kernel's command line |
 | the first start works, the one after an unload does not | `systemctl restart eidolon-android-mini`, then open the app: a new container. `android_unload = 0` in the profile keeps the apps level for good |
 | `these apps did not end in 10 s` | a process stuck in the kernel: `ps -o pid,stat,wchan,args -p PID` |
 | sound stops when the apps go | `eidolon-android-mini exec /system/bin/logcat -d -b all` around that time: does `audioserver` end? Then add `ctl.restart audioserver` after the stand-ins in `apps_stop` |
