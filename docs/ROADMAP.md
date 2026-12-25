@@ -9,8 +9,10 @@ Camera, fingerprint and sensors need vendor HALs, not Android apps. They
 start with `eidolon-android-mini start` (init, HALs, no zygote, no framework),
 which costs far less RAM than app mode. So:
 
-- **HAL host**: may run all the time. It must not be frozen.
-- **Apps** (framework): on demand, as now.
+- **HAL level**: runs all the time (`eidolon-android-mini.service`).
+- **Apps level** (framework): on demand on top of it, `eidolon-android-apps.service`.
+
+Written 2026-12-25 ([ANDROID_APPS.md](ANDROID_APPS.md#two-levels)), not yet run on the phone.
 
 To measure first: RAM, wakeups and heat of the HAL host alone, idle.
 

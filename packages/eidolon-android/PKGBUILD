@@ -5,7 +5,7 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=20
+pkgrel=21
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(aarch64 x86_64)
 url="https://github.com/TupaMem/EidolonProject"
@@ -17,15 +17,15 @@ optdepends=('eidolon-modules: load the vendor modules at boot (installed system)
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
         init.eidolon.rc profile-qcom.conf pre-init-qcom.sh profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
         eidolon-android-selabel.c trim.list
-        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service)
+        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service eidolon-android-apps.service)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
-            '99766e1ac624c1a16ddb34df839183ac626ef100c1bbcdf208b97ac0f048c052'
+            '7de6341f8ffb3f8da2b4cc8d2b7ef6695d87259078678a3ac78e76c054716b2b'
             '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
             '959de9b66361e33aa30315e2015661e84f1f3907a899422814d5769e024120a3'
             '93f5dbe7e91f802c63b8b14f3972f317c465949187f997957121070dcf29a761'
-            '97f8ffbafd1fe55512163d2849e76151c752cb60c4a10fa8c7f802f11f563049'
+            '318b50b821e172ff49a12740a015e720b77e9c0de3ac48800e97896d059ce368'
             '2bf775c0e8fa0f798da356c829e0f7b9bd81dc65d3d32cba7a6af1e14b5422ee'
             'c5376e1fee587b877ca567d5bb32fecda6b6206496618c62b210afe092c28f5c'
             '7a6b7aa0d20bfbafd8de98b2ef4373d5c40c6d2ed07351a69835a15f6c3434a9'
@@ -33,11 +33,12 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f'
             '3ee6d878a207964aff10c88f27650b5e615008dc8d9c376aa0b7d03f01c16947'
             '9f81cb3049d9c374c3900ea25f3a02d2b52c8cec4ab2a70f3036e451c637832f'
-            '51c1b402123f6c330b5c1b81fa268963a23feb9f5700becd7fa5fdbd583f944b'
+            '803e567fe92fd382c92acc13459f220b3d7292174582d845733ee46fe3efc18f'
             '2f419423770817efc23da6cefd48a0dc6b19ccf98128967d3614ad4ccc362b79'
             '2e3ff433adc8f7a763eb4b0980f3c61deedb7dcea9ca6fa77b2369d2f80073ff'
-            '6405794510546c1618fc68c457cc79a503ebdfcf3ac27369c9ac26112fc75010'
-            '5a16e2410842713cbbac19c36e200f88cb3d3d40674f25ac2f329e107cc646f2')
+            'e1512b9aa7e65020d030110c66b6e09c28f1f42e4a1eb4ef756ec522a6d48fbb'
+            '1c7e3c3a05ace3b08415ed323a899b2cb9425658c47ff21619eaa1828c46623a'
+            '89bbf5381b09da83206dd2c1800fa80aab99d41e82dc7f94f72c078b148f75d4')
 options=(!strip !debug)
 
 build() {
@@ -63,7 +64,10 @@ package() {
     install -Dm644 -t "$pkgdir/usr/lib/systemd/system" eidolon-android-ctl.socket eidolon-android-ctl@.service
     install -d "$pkgdir/usr/lib/systemd/system/sockets.target.wants"
     ln -s ../eidolon-android-ctl.socket "$pkgdir/usr/lib/systemd/system/sockets.target.wants/"
-    install -Dm644 eidolon-android-mini.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service"
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/system" eidolon-android-mini.service eidolon-android-apps.service
+    # The HAL level is on by itself, Arch's sound needs it; the apps level is not.
+    install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+    ln -s ../eidolon-android-mini.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/"
     install -Dm644 trim.list "$pkgdir/usr/lib/eidolon/android/trim.list"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"

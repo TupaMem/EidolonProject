@@ -2,6 +2,12 @@
 # A small Android next to Arch: LineageOS's own init, but reading only our
 # init.rc (androidboot.init_rc), so it starts the services the vendor HALs
 # need and nothing else: no zygote, no SurfaceFlinger, no ueventd.
+#
+# Two levels. "start" is the HAL level: the vendor's drivers in user space with
+# the sound server, small enough to run all the time, for Arch's sound and
+# Bluetooth. graphics, keys and framework put the apps level on top, and
+# "unload" takes only that away: what Arch uses runs on.
+#
 # Which services, device nodes and properties an image needs is data, in
 # profiles (docs/ANDROID_APPS.md).
 #
@@ -11,10 +17,13 @@
 #                             Returns once every boot step has reported ready,
 #                             or fails and names the step and what it waited for
 #   eidolon-android-mini stop    stop that init (and so every service under it)
+#   eidolon-android-mini apps-stop  end the apps level: framework, apps, graphics, keys
+#   eidolon-android-mini unload  the same for eidolon-power: the menu entries stay
 #   eidolon-android-mini freeze|thaw  all of Android asleep (cgroup freezer) and awake again
 #   eidolon-android-mini install FILE.apk, open PACKAGE  an app, into RAM, and its window
 #   eidolon-android-mini size N WIDTH HEIGHT, close N  the window of display N
-#   eidolon-android-mini status  whether it runs, its boot steps and services
+#   eidolon-android-mini status [apps]  whether it runs (whether apps can be opened),
+#                             its boot steps and services
 #   eidolon-android-mini graphics  start SurfaceFlinger on eidolon-composer, whose
 #                             displays eidolon-android-window shows as windows;
 #                             returns once SurfaceFlinger is registered
@@ -100,7 +109,7 @@ prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
 
 profile() {  # the image's profile, then the machine's own settings over it
     NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""; FRAMEWORK_VENDOR_RC=""; FRAMEWORK_START=""
-    AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH="";
+    AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH=""; HALS=""; WAIT_FILES=""; RC_BOOT=""
     PROFILE="${EIDOLON_ANDROID_PROFILE:-}"
     if [ -z "$PROFILE" ] && [ -f "$CONF" ]; then PROFILE="$(sed -n 's/^PROFILE="\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}$/\1/p' "$CONF")"; fi
     if [ -z "$PROFILE" ]; then
@@ -114,7 +123,35 @@ profile() {  # the image's profile, then the machine's own settings over it
     . "$PROFILES/$PROFILE.conf"
     if [ -f "$CONF" ]; then . "$CONF"; fi
     case "$SCREEN" in *[!0-9x@]*|"") die "profile $PROFILE: bad SCREEN '$SCREEN' (want WIDTHxHEIGHT@DPI)" ;; esac
-    say "profile $PROFILE"
+    for h in $HALS; do
+        case "$h" in *[!a-z0-9_]*) die "bad name in HALS: $h" ;; esac
+        command -v "hal_$h" > /dev/null || die "profile $PROFILE has no hal_$h"
+        "hal_$h"
+    done
+    say "profile $PROFILE${HALS:+, HALs for Arch: $HALS}"
+}
+
+wait_files() {  # what the drivers have to bring up first (the sound card comes with its DSP)
+    i=0
+    for f in $WAIT_FILES; do
+        while [ ! -e "$f" ]; do
+            i=$((i + 1))
+            [ "$i" -le "$TIMEOUT" ] || { say "no $f in ${TIMEOUT}s, going on without it" >&2; return 0; }
+            sleep 1
+        done
+    done
+}
+
+phone_address() {  # NAME: an address of this phone's own for NAME, the same at every start
+    # Made from the serial number, with the bit that says "not from a maker".
+    # The real one is in the modem's memory, which may be off.
+    _id="$(sed -n 's/^androidboot\.serialno = "\(.*\)"$/\1/p' /proc/bootconfig 2>/dev/null || true)"
+    [ -n "$_id" ] || _id="$(sed -n 's/.*androidboot\.serialno=\([^ ]*\).*/\1/p' /proc/cmdline)"
+    [ -n "$_id" ] || _id="$(cat /etc/machine-id 2>/dev/null || true)"
+    [ -n "$_id" ] || return 0
+    _h="$(printf 'eidolon-%s:%s' "$1" "$_id" | sha256sum | cut -c1-12)"
+    printf '%02x:%s\n' $(((0x$(echo "$_h" | cut -c1-2) & 0xfe) | 2)) \
+        "$(echo "$_h" | cut -c3-12 | sed 's/../&:/g; s/:$//')"
 }
 
 open_nodes() {  # let Android's users open the profile's nodes, and note the old modes
@@ -406,9 +443,9 @@ service zygote /system/bin/unshare -n -m /system/bin/sh /mnt/eidolon/rc/zygote.s
     disabled
     oneshot
 
+# Once for each start of the container: the folders and mounts stay when the
+# apps level goes, and with them what the apps keep in /data.
 on property:eidolon.framework=1
-    stop eidolon_binder_stub
-    start eidolon_framework_stub
     mount tmpfs tmpfs /metadata nosuid nodev mode=0771
     mkdir /metadata/aconfig 0775 root system
     mkdir /metadata/aconfig/flags 0770 root system
@@ -443,12 +480,17 @@ END
     mkdir /data/media/0 0770 media_rw media_rw
     exec $LABEL system system -- /system/bin/aconfigd-system platform-init
     exec $LABEL root root -- /system/bin/sh /mnt/eidolon/rc/apex-active.sh
-    start tombstoned
-    start lmkd
     start apexd
     wait_for_prop apexd.status activated
     exec $LABEL root root -- /apex/com.android.sdkext/bin/derive_classpath /data/system/environ/classpath
     load_exports /data/system/environ/classpath
+    setprop eidolon.apps 1
+
+on property:eidolon.apps=1
+    stop eidolon_binder_stub
+    start eidolon_framework_stub
+    start tombstoned
+    start lmkd
     start installd
 $(for n in $FRAMEWORK_START; do echo "    start $n"; done)
     start zygote
@@ -496,6 +538,7 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
             step stubs $(for kv in $STUBS; do echo "${kv%%=*}"; done)
         fi
         echo "on boot"
+        [ -z "$RC_BOOT" ] || printf '%s\n' "$RC_BOOT" | sed -e '/^ *$/d' -e 's/^ */    /'
         [ "$HOLD" != 1 ] || { step boot; echo "on property:eidolon.services=1"; }
         for n in $START_BOOT; do launch "$n"; done
         # shellcheck disable=SC2086
@@ -529,6 +572,14 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
         # The last one that keystore2 registers.
         step keys android.system.keystore2.IKeystoreService/default android.security.legacykeystore
     } > "$W/rc/eidolon-steps.rc"
+    # The services of the apps level, for apps_stop: the framework's first,
+    # then what it stands on.
+    {
+        echo zygote
+        printf '%s\n' $FRAMEWORK_START installd artd idmap2d lmkd tombstoned surfaceflinger bootanim eidolon_composer
+        sed -n 's/^service \([^ ]*\) .*/\1/p' "$W"/rc/*allocator*.rc 2>/dev/null || true
+        printf '%s\n' keystore2 eidolon_keymint eidolon_framework_stub
+    } > "$W/apps.services"
 }
 
 sku_line() {  # androidboot.product.vendor.sku, if the bootloader gave none
@@ -565,6 +616,7 @@ start() {
     mkdir -p "$W" /var/log/eidolon
     kill_rest   # of a container whose init ended by itself
     profile
+    wait_files
     say "extracting APEX payloads to RAM (once per boot)"
     apexes > "$W/apex.list"
     apex_rc
@@ -728,6 +780,7 @@ EOF
     fi
     p=$!
     echo "$p $(born "$p")" > "$W/pid"
+    echo "$p" > "$W/main.pid"   # systemd's
     say "started (pid $p); log: $LOG, Android's own messages: dmesg"
     why="$(await boot)" && ok=1 || ok=0
     # A busybox without stat could not tell it from inside.
@@ -742,13 +795,16 @@ EOF
     [ -z "$f" ] || say "warning: $f" >&2
 }
 
+in_container() {  # ID: the processes with this / as their root
+    stat -Lc '%d:%i %n' /proc/[0-9]*/root 2>/dev/null | sed -n "s|^$1 /proc/\([0-9]*\)/root\$|\1|p"
+}
 kill_rest() {  # what still has the container's / as its root
     [ -s "$W/rootid" ] || return 0
     id="$(cat "$W/rootid")"
     [ "$id" != "$(stat -Lc %d:%i /proc/1/root)" ] && [ "$id" != "$(stat -Lc %d:%i /proc/self/root)" ] || return 0
     i=0
     while [ "$i" -lt 100 ]; do
-        left="$(stat -Lc '%d:%i %n' /proc/[0-9]*/root 2>/dev/null | sed -n "s|^$id /proc/\([0-9]*\)/root\$|\1|p")"
+        left="$(in_container "$id")"
         if [ -z "$left" ]; then rm -f "$W/rootid"; return 0; fi
         # shellcheck disable=SC2086
         kill -9 $left 2>/dev/null || true
@@ -760,7 +816,8 @@ kill_rest() {  # what still has the container's / as its root
 
 stop() {
     rm -f "$W/watchdog"
-    [ -e "$UNLOADED" ] || rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
+    # The entries of apps that go with /data; opening one of the others starts Android.
+    grep -ls '^X-Eidolon-InRam=1' "$APPS"/eidolon-android-*.desktop 2>/dev/null | while read -r f; do rm -f "$f"; done
     { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true   # a frozen init cannot stop
     if running; then
         p="$(pid)"
@@ -777,7 +834,7 @@ stop() {
         done
     fi
     kill_rest
-    rm -f "$W/pid" "$W/pidns"
+    rm -f "$W/pid" "$W/pidns" "$W/main.pid" "$W/apps"
     # The container's cgroups, empty now, innermost first.
     [ ! -d "$CG" ] || find "$CG" -depth -type d -exec rmdir {} + 2>/dev/null || true
     detach
@@ -789,7 +846,52 @@ stop() {
     say "stopped"
 }
 
+booted() { [ "$(prop sys.boot_completed)" = 1 ]; }
+
+apps_stop() {  # back to the HAL level; what Arch uses of it is not interrupted
+    running || return 0
+    rm -f "$W/watchdog" "$W/apps"
+    { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true
+    { cat "${CG%/*}/cpuset.cpus.effective" > "$CG/cpuset.cpus"; } 2>/dev/null || true
+    inside /system/bin/setprop sys.boot_completed 0 || true
+    pkill -f 'com\.genymobile\.scrcpy\.Server ' || true
+    rm -f "$W/slots"
+    for n in $(cat "$W/apps.services"); do
+        [ -z "$(prop "init.svc.$n")" ] || inside /system/bin/setprop ctl.stop "$n" || true
+        [ "$n" = zygote ] || continue
+        # system_server and the apps are zygote's children, and only those have
+        # its network of their own (framework_rc): init may leave some of them.
+        id="$(cat "$W/rootid" 2>/dev/null || true)"; net="$(readlink "/proc/$(initpid)/ns/net" || true)"; i=0
+        while [ -n "$id" ] && [ -n "$net" ]; do
+            left=""
+            for p in $(in_container "$id"); do
+                n="$(readlink "/proc/$p/ns/net" 2>/dev/null)" || continue
+                [ -z "$n" ] || [ "$n" = "$net" ] || left="$left $p"
+            done
+            [ -n "$left" ] || break
+            i=$((i + 1)); [ "$i" -le 100 ] || die "these apps did not end in 10 s:$left"
+            # shellcheck disable=SC2086
+            kill -9 $left 2>/dev/null || true
+            sleep 0.1
+        done
+    done
+    # The stand-ins of the framework again, for the services that stay.
+    [ -z "$(prop init.svc.eidolon_binder_stub)" ] || inside /system/bin/setprop ctl.start eidolon_binder_stub || true
+    # As before the first start of the apps; a failed one may be tried again.
+    done=""
+    for n in $(prop eidolon.steps); do
+        case "$n" in stride|composer|graphics|keymint|keys) ;; *) done="${done:+$done }$n" ;; esac
+    done
+    inside /system/bin/sh -c 'export PATH=/system/bin
+        for p in dev.bootcomplete service.bootanim.exit eidolon.apps eidolon.graphics eidolon.keys eidolon.composer.ready eidolon.graphics.ready eidolon.keymint.ready eidolon.keys.ready; do
+            setprop "$p" 0
+        done
+        setprop eidolon.failed ""; setprop eidolon.steps "$1"' sh "$done" || true
+    say "apps level stopped"
+}
+
 status() {
+    if [ "${1:-}" = apps ]; then running && booted; return; fi
     if running; then
         say "running (pid $(pid)); steps done: $(prop eidolon.steps)"
         f="$(prop eidolon.failed)"
@@ -852,7 +954,9 @@ framework() {  # Android's framework on top of graphics and keys; follow it in l
     # desktop() lifts this once Android is up. (The kernel has no cpu.max.)
     { echo +cpuset > "${CG%/*}/cgroup.subtree_control" &&
         echo "${EIDOLON_ANDROID_BOOT_CPUS:-0-3}" > "$CG/cpuset.cpus"; } 2>/dev/null || say "no CPU limit for the boot"
-    inside /system/bin/setprop eidolon.framework 1
+    : > "$W/apps"
+    if [ "$(prop eidolon.framework)" = 1 ]; then inside /system/bin/setprop eidolon.apps 1   # not the first time
+    else inside /system/bin/setprop eidolon.framework 1; fi
     say "framework starting; sys.boot_completed becomes 1 when it is up"
 }
 
@@ -997,11 +1101,11 @@ display_id() {  # N: Android's own number for it, new at every plug
 }
 
 APPS="${EIDOLON_ANDROID_APPS:-/usr/share/applications}"
-UNLOADED="${EIDOLON_ANDROID_UNLOADED:-/run/eidolon-android.unloaded}"
 ICONS="${EIDOLON_ANDROID_ICONS:-/usr/share/eidolon/android-icons}"
 
 # A .desktop entry for every app with a launcher icon, as scrcpy-server names
-# them. /data is in RAM, so stop takes them away again.
+# them. They stay, and opening one starts Android when it is not there. Apps
+# installed into /data, which is in RAM, go with stop, and so do their entries.
 desktop() {
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
     { cat "${CG%/*}/cpuset.cpus.effective" > "$CG/cpuset.cpus"; } 2>/dev/null || true   # booted: all cores again
@@ -1020,7 +1124,8 @@ desktop() {
     fi
     [ -n "$list" ] || die "Android listed no app"
     mkdir -p "$APPS" "$ICONS"
-    rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png "$UNLOADED"
+    rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
+    mine=" $(inside /system/bin/cmd package list packages -3 < /dev/null | sed 's/^package://' | tr '\n' ' ')"
     printf '%s\n' "$list" | while read -r pkg name; do
         name="$(printf '%s' "$name" | tr -d '\\[:cntrl:]')"
         icon=android
@@ -1028,6 +1133,7 @@ desktop() {
             [ -s "$ICONS/$pkg.png" ]; then icon="$ICONS/$pkg.png"; else rm -f "$ICONS/$pkg.png"; fi
         printf '[Desktop Entry]\nType=Application\nName=%s\nComment=Android\nExec=eidolon-android-app %s\nIcon=%s\n' \
             "$name" "$pkg" "$icon" > "$APPS/eidolon-android-$pkg.desktop"
+        case "$mine" in *" $pkg "*) echo X-Eidolon-InRam=1 >> "$APPS/eidolon-android-$pkg.desktop" ;; esac
     done
 }
 
@@ -1056,20 +1162,14 @@ close_app() {  # N: its window was closed
     plug
 }
 
-# Out of RAM while no window shows it (eidolon-power); the menu entries stay
-# and bring it back. Refuses what a restart would lose: apps installed into RAM.
+# The apps level out of RAM while no window shows it (eidolon-power); the menu
+# entries stay and bring it back. Apps installed into /data stay there.
 unload() {
-    running || return 0
-    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up"
+    [ -e "$W/apps" ] || return 0
+    booted || die "the framework is not up"
     ! frozen || die "frozen (eidolon-android-mini thaw first)"
-    mine="$(inside /system/bin/cmd package list packages -3)" || die "cannot list the apps"
-    [ -z "$mine" ] || die "apps installed into RAM would be lost"
-    mkdir -p "${UNLOADED%/*}" && : > "$UNLOADED"
-    if systemctl is-active -q eidolon-android-mini 2>/dev/null; then
-        systemctl stop eidolon-android-mini
-    else
-        "$0" stop && /usr/lib/eidolon/eidolon-android-mounts stop
-    fi
+    if systemctl is-active -q eidolon-android-apps 2>/dev/null; then systemctl stop eidolon-android-apps
+    else apps_stop; fi
 }
 
 open_app() {  # PACKAGE: its window and its first screen
@@ -1116,6 +1216,10 @@ left_app() {  # N: Back was pressed there; an app that ended by it leaves a dead
     [ -n "$id" ] && [ -n "$tasks" ] || return 0
     case "$tasks" in *"displayId=$id "*) ;; *) close_app "$1" ;; esac
 }
+by_hand() {  # the service runs and this is not one of its own steps: through systemd, or it starts Android again
+    systemctl is-active -q "$1" 2>/dev/null
+}
+
 case "${1:-}" in
     start) start ;;
     freeze) freeze ;;
@@ -1126,8 +1230,9 @@ case "${1:-}" in
     keys) keys ;;
     framework) framework ;;
     graphics) graphics ;;
-    stop) stop ;;
-    status) status ;;
+    stop) if by_hand eidolon-android-mini; then systemctl stop eidolon-android-mini; else stop; fi ;;
+    apps-stop) if by_hand eidolon-android-apps; then systemctl stop eidolon-android-apps; else apps_stop; fi ;;
+    status) status "${2:-}" ;;
     size) shift; resize "$@" ;;
     close) close_app "${2:-}" ;;
     left) left_app "${2:-}" ;;
@@ -1139,5 +1244,5 @@ case "${1:-}" in
           # Under the container's limits too.
           echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|status|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|desktop|size W H|unload|exec CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|desktop|size N W H|close N|exec CMD..." ;;
 esac

@@ -714,14 +714,21 @@ awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
             self.assertLess(r.stderr.index("KEYCODE_SLEEP"), r.stderr.index("KEYCODE_WAKEUP"))
             self.assertIn("in use", r.stderr)
 
-    def test_android_autostart_is_there_but_off(self):
-        unit = (self.PKG / "eidolon-android-mini.service").read_text()
-        self.assertIn("Conflicts=eidolon-android.service", unit)
-        steps = [line.split()[-1] for line in unit.splitlines() if line.startswith("ExecStart=")]
-        self.assertEqual(steps, ["start", "start", "graphics", "keys", "framework"])
+    def test_drivers_start_by_themselves_and_apps_do_not(self):
+        def steps(unit):
+            return [line.split()[-1] for line in unit.splitlines() if line.startswith("ExecStart=")]
+
+        hal, apps = ((self.PKG / f"eidolon-android-{n}.service").read_text() for n in ("mini", "apps"))
+        self.assertIn("Conflicts=eidolon-android.service", hal)
+        self.assertEqual(steps(hal), ["start"])
+        self.assertEqual(steps(apps), ["graphics", "keys", "framework"])
+        self.assertIn("BindsTo=eidolon-android-mini.service\nAfter=eidolon-android-mini.service\n", apps)
+        # systemd follows Android's init by the file that start writes.
+        self.assertIn("PIDFile=/run/eidolon/android/mini/main.pid", hal)
+        self.assertIn('> "$W/main.pid"', (self.PKG / "eidolon-android-mini").read_text())
         package = (self.PKG / "PKGBUILD").read_text()
-        self.assertIn("eidolon-android-mini.service", package)
-        self.assertNotIn('wants/eidolon-android-mini.service', package)
+        self.assertIn("ln -s ../eidolon-android-mini.service", package)
+        self.assertNotIn("ln -s ../eidolon-android-apps.service", package)
 
     def test_trim_list_stays_inside_android(self):
         lines = [x for x in (self.PKG / "trim.list").read_text().splitlines() if x and not x.startswith("#")]

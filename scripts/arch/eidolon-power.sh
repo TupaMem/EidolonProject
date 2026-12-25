@@ -37,6 +37,7 @@ PACMAN_LOCK="${EIDOLON_POWER_PACMAN_LOCK:-/var/lib/pacman/db.lck}"
 
 ANDROID="${EIDOLON_POWER_ANDROID:-/usr/lib/eidolon/eidolon-android-mini}"
 ACG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"
+APPS_UP="${EIDOLON_ANDROID_BASE:-/run/eidolon/android}/mini/apps"   # there while its apps level is
 
 say() { echo "eidolon-power: $*"; { echo "eidolon-power: $*" > "$KMSG"; } 2>/dev/null || true; }
 die() { echo "eidolon-power: $*" >&2; exit 1; }
@@ -368,11 +369,12 @@ android_sleep() {
     APID=$!
 }
 
-# Android leaves RAM after ANDROID_UNLOAD seconds (0: never) without its window.
+# Android's apps leave RAM after ANDROID_UNLOAD seconds (0: never) without their
+# window. Its drivers and sound server stay, so Bluetooth and sound do not hold it.
 # A dark screen alone keeps it: the app in the window would be lost.
 android_unload() {
     local V=""
-    if [ "$ANDROID_UNLOAD" = 0 ] || android_window || android_held || ! grep -qs "^populated 1" "$ACG/cgroup.events"; then
+    if [ "$ANDROID_UNLOAD" = 0 ] || android_window || [ ! -e "$APPS_UP" ]; then
         UIDLE=""
         return 0
     fi
@@ -380,7 +382,7 @@ android_unload() {
     [ $((NOW - UIDLE)) -ge "$ANDROID_UNLOAD" ] || return 0
     UIDLE=""   # refused (apps in RAM, still booting): asked again after as long
     [ -z "$UPID" ] || ! kill -0 "$UPID" 2>/dev/null || return 0
-    { timeout 120 "$ANDROID" unload > /dev/null 2>&1 && say "Android unloaded"; } &
+    { timeout 120 "$ANDROID" unload > /dev/null 2>&1 && say "Android's apps unloaded"; } &
     UPID=$!
 }
 

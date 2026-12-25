@@ -215,9 +215,10 @@ it to sleep (`eidolon-android-mini freeze`) when the screen is dark or
 notification or sound comes from it.
 
 With the window closed for `android_unload` seconds (600, 0: never) the daemon
-takes Android out of RAM (`eidolon-android-mini unload`, about 1 GB back). The
-menu entries stay; opening one starts Android again (about 4 minutes, needs the
-`eidolon-android-mini` unit). It is kept while apps are installed into RAM.
+takes Android's apps level out of RAM (`eidolon-android-mini unload`, about 1 GB
+back). Its drivers and sound server stay, and so do Arch's sound and Bluetooth
+([ANDROID_APPS.md](ANDROID_APPS.md#two-levels)). The menu entries stay too;
+opening one starts the apps level again.
 
 ## Partial sleep
 

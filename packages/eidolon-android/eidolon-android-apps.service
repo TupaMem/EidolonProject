@@ -1,0 +1,23 @@
+[Unit]
+Description=Small Android: its apps in windows
+Documentation=https://github.com/TupaMem/EidolonProject
+# Off by default, it keeps about 1 GB of RAM: opening an app starts it, and
+# eidolon-power stops it when no window has been open for a while.
+BindsTo=eidolon-android-mini.service
+After=eidolon-android-mini.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/eidolon/eidolon-android-mini graphics
+ExecStart=/usr/lib/eidolon/eidolon-android-mini keys
+ExecStart=/usr/lib/eidolon/eidolon-android-mini framework
+# The menu entries, once the framework is up (about 3 minutes).
+ExecStartPost=-/bin/sh -c 'n=0; while [ $n -lt 40 ]; do /usr/lib/eidolon/eidolon-android-mini desktop 2>/dev/null && exit 0; n=$((n+1)); sleep 10; done; exit 1'
+# Also after a start that failed: the next one begins clean.
+ExecStopPost=-/usr/lib/eidolon/eidolon-android-mini apps-stop
+TimeoutStartSec=900
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

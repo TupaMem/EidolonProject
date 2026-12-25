@@ -3,9 +3,9 @@
 # eidolon-android-ctl.socket: "open PACKAGE", "size DISPLAY WIDTH HEIGHT",
 # "close DISPLAY" or "left DISPLAY" (close it if its app is gone). Nothing else gets to root.
 M="${EIDOLON_ANDROID_MINI:-/usr/lib/eidolon/eidolon-android-mini}"
-# An unloaded Android starts again first: about 4 minutes.
+# Without its apps level Android starts that first, which takes minutes.
 up() {
-    "$M" status >/dev/null 2>&1 || systemctl start eidolon-android-mini >&2
+    "$M" status apps >/dev/null 2>&1 || systemctl start eidolon-android-apps >&2
 }
 IFS=' ' read -r cmd a b rest || exit 1
 ok=0

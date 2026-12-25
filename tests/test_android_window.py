@@ -136,9 +136,9 @@ class CtlTests(unittest.TestCase):
             r = subprocess.run(["sh", str(ROOT / "packages/eidolon-android/eidolon-android-ctl")], input=line + "\n",
                                capture_output=True, text=True, env={"EIDOLON_ANDROID_MINI": str(mini), "PATH": "/usr/bin:/bin"})
             log = Path(tmp) / "mini.log"
-            return r.stdout.strip(), log.read_text().replace("status\n", "").strip() if log.exists() else ""
+            return r.stdout.strip(), log.read_text().replace("status apps\n", "").strip() if log.exists() else ""
 
-    def test_open_starts_an_unloaded_android_first(self):
+    def test_open_starts_the_apps_level_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, body in (("mini", '[ "$1" != status ] || exit 3'), ("systemctl", ":")):
                 f = Path(tmp) / name
@@ -147,7 +147,7 @@ class CtlTests(unittest.TestCase):
             subprocess.run(["sh", str(ROOT / "packages/eidolon-android/eidolon-android-ctl")], input="open a.b\n", text=True,
                            capture_output=True, env={"EIDOLON_ANDROID_MINI": f"{tmp}/mini", "PATH": f"{tmp}:/usr/bin:/bin"})
             self.assertEqual((Path(tmp) / "log").read_text().splitlines(),
-                             ["mini status", "systemctl start eidolon-android-mini", "mini open a.b"])
+                             ["mini status apps", "systemctl start eidolon-android-apps", "mini open a.b"])
 
     def test_status_fails_when_not_running(self):
         s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()

@@ -29,8 +29,34 @@ control only: `eidolon-android-fetch` downloads the release pinned in
 an abstract one, so the first local process to connect to it, not only the
 window, can send touches to Android.
 
-Android can start by itself at boot, off unless asked for (it keeps about 1 GB
-of RAM): `systemctl enable --now eidolon-android-mini`.
+## Two levels
+
+| Level | What runs | Unit |
+| --- | --- | --- |
+| HAL | Android's init, service managers, the audio HAL and sound server, the HALs in the profile's `HALS` (thermal, Bluetooth) | `eidolon-android-mini`, at boot |
+| apps | SurfaceFlinger, KeyMint and keystore, zygote, `system_server`, apps | `eidolon-android-apps`, with the first app |
+
+It is one container: the audio HAL and the Bluetooth chip each take one client,
+so apps and Arch have to share them. Arch's sound and Bluetooth
+([SOUND.md](SOUND.md), [BLUETOOTH.md](BLUETOOTH.md)) need only the HAL level.
+Opening an app starts the apps level (up to 4 minutes, about 1 GB of RAM), and
+`eidolon-power` stops it when no window has been open for `android_unload`
+seconds. That ends zygote and all its children, SurfaceFlinger and the keys;
+the drivers, the sound server and what Arch plays go on. `/data` and the
+APEXes stay, so installed apps survive and the next start is no first boot.
+`systemctl enable eidolon-android-apps` has the apps there from boot.
+
+If Android's init ends, systemd starts the container again (three times in 15
+minutes), and with it sound and Bluetooth. **The second start of the apps level
+in one container has not run on a phone yet** (2026-12-25). If it does not come up:
+
+| What you see | What to turn |
+| --- | --- |
+| the first start works, the one after an unload does not | `systemctl restart eidolon-android-mini`, then open the app: a new container. `android_unload = 0` in the profile keeps the apps level for good |
+| `these apps did not end in 10 s` | a process stuck in the kernel: `ps -o pid,stat,wchan,args -p PID` |
+| sound stops when the apps go | `eidolon-android-mini exec /system/bin/logcat -d -b all` around that time: does `audioserver` end? Then add `ctl.restart audioserver` after the stand-ins in `apps_stop` |
+| one HAL ends again and again | take it out: `HALS="thermal"` in `/etc/eidolon/android.conf` |
+| Android starts before the sound card | `WAIT_FILES` in the profile, up to a minute (`EIDOLON_ANDROID_TIMEOUT`) |
 
 One command puts a branch on the phone, starts all of it, shows the boot
 animation in a window and brings one log file back:
@@ -167,6 +193,9 @@ and overrides single values.
 | `STUBS` | framework services to stand in for while no framework runs, `NAME=INTERFACE` |
 | `KEEP_HALS` | the only vendor HALs left in the manifests (a regular expression); nothing starts the others |
 | `FRAMEWORK_VENDOR_RC`, `FRAMEWORK_START` | vendor services for `eidolon-android-mini framework` |
+| `HALS` | HALs that Arch uses too: for each a function `hal_NAME` in the profile adds to the lists here |
+| `RC_BOOT` | lines of Android's init language that run before the HALs start |
+| `WAIT_FILES` | files to wait for before the container starts |
 | `START_INIT`, `START_BOOT` | services to start, before and after `/data` is ready |
 | `WAIT_BOOT` | binder services that have to be there before the start counts as done |
 | `AUDIO_VOLUME` | 1: give the media stream its range and volume |
