@@ -128,9 +128,19 @@ On (`suspend = "on"`) since the 15 minute trial of 2026-12-23: 896 of 903 s
 asleep in two stretches, about 94 mW (565 mW awake with the screen off and the
 limits on), Wi-Fi still connected, and the clock's alarm woke it. One wakeup
 came from the touch panel. With the daemon on, the phone sleeps after `suspend_after` seconds unless there is external power, an SSH session,
-a running pacman or a systemd sleep inhibitor (`systemd-inhibit --what=sleep
-CMD` is our wakelock). Known gaps: alarms do not wake the
-phone, and the Android container, calls and music hold no inhibitor.
+a running pacman, a systemd sleep inhibitor (`systemd-inhibit --what=sleep
+CMD` is our wakelock), a call in ModemManager, or sound that plays or is
+recorded (a `RUNNING` stream of the sound card or in PipeWire, which covers
+Bluetooth), until a minute after the last tone.
+
+Programs' own timers stand still in this sleep. What has to happen on time is
+set with `eidolon-power alarm NAME TIME CMD...` (any user may), a systemd timer
+with `WakeSystem=yes`, which sets the clock's alarm and so wakes the phone.
+hyprphone sets its alarms, snoozes, timers and reminders this way. The timers are
+gone after a restart; hyprphone sets them again when it starts.
+
+Not tried on the phone (2026-12-25): sound and calls holding the sleep off, a
+wake by `eidolon-power alarm`, and whether an incoming call wakes it at all.
 
 ### Wake over Wi-Fi (`suspend_wifi = "on"`)
 
@@ -227,8 +237,8 @@ apps: `background.slice`, the scopes of `eidolon-app` and the Android apps'
 processes. Everything else runs: compositor, shell, power key, network, modem,
 SSH, Android's `system_server` and HALs (so its watchdog sees no long sleep).
 The first light thaws them. While a PC is connected over USB the phone does not
-suspend, so USB keeps working. A sleep inhibitor or playing sound holds the apps
-awake. Apps that the shell starts inside the compositor's unit are not frozen.
+suspend, so USB keeps working. A sleep inhibitor, a call and sound hold the apps
+awake as they do the phone; when one of them starts later, it thaws them. Apps that the shell starts inside the compositor's unit are not frozen.
 
 ## Commands
 

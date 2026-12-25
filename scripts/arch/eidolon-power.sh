@@ -5,6 +5,8 @@
 #   eidolon-power daemon         limits by temperature and while the screen is off; in the dark
 #                                it freezes apps (partial sleep) and USB keeps working
 #   eidolon-power status         temperatures, limits and what keeps the phone awake
+#   eidolon-power alarm NAME TIME [CMD...]  run CMD at TIME, asleep or not ("off" takes it
+#                                back); TIME as in systemd.time: 07:30, 2026-12-26 07:30:00
 #   eidolon-power measure [SEC]  read-only: average load, clocks, heat and battery draw
 #   eidolon-power trial [SEC [LEVEL...]]  on battery, screen dark: measure without the
 #                                daemon, with it (at each dark LEVEL), without, SEC seconds each
@@ -34,6 +36,7 @@ RUN="${EIDOLON_POWER_RUN:-/run/eidolon/power}"
 PROFILE="${EIDOLON_POWER_PROFILE:-/usr/lib/eidolon/profile}"
 KMSG="${EIDOLON_POWER_KMSG:-/dev/kmsg}"
 PACMAN_LOCK="${EIDOLON_POWER_PACMAN_LOCK:-/var/lib/pacman/db.lck}"
+USERS="${EIDOLON_POWER_USERS:-/run/user}"
 
 ANDROID="${EIDOLON_POWER_ANDROID:-/usr/lib/eidolon/eidolon-android-mini}"
 ACG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"
@@ -221,15 +224,42 @@ inhibited() {
         systemd-inhibit --list --no-legend --no-pager 2>/dev/null | awk '/sleep/ && $NF == "block" { f = 1 } END { exit !f }'
 }
 
+# Playing or recording, by the sound card or PipeWire (Bluetooth has no card).
+# It counts for a minute more: a gap between two songs would freeze the player.
+SOUND_AT=""
+sound() {
+    local s on=0
+    if grep -qs RUNNING "$PROC"/asound/card*/pcm*/sub*/status; then on=1
+    elif command -v pactl > /dev/null; then
+        for s in "$USERS"/*/pulse/native; do
+            [ -e "$s" ] || continue
+            if { PULSE_SERVER="unix:$s" timeout 3 pactl list short sinks; PULSE_SERVER="unix:$s" timeout 3 pactl list short sources; } 2>/dev/null |
+                grep -q RUNNING; then on=1; break; fi
+        done
+    fi
+    [ "$on" = 0 ] || SOUND_AT=$NOW
+    [ -n "$SOUND_AT" ] && [ $((NOW - SOUND_AT)) -lt 60 ]
+}
+phone_call() {  # ringing counts
+    command -v mmcli > /dev/null &&
+        timeout 5 mmcli -m any --voice-list-calls 2>/dev/null | grep '/Call/' | grep -qv terminated
+}
+in_use() {  # a dark screen, but somebody needs the apps: why, in $WHY
+    if inhibited; then WHY="a program holds a sleep inhibitor"
+    elif phone_call; then WHY="a phone call"
+    elif sound; then WHY="sound is playing or recorded"
+    else WHY=""; return 1; fi
+}
+
 # Partial sleep: apps stop, everything that serves them or wakes the phone runs on
 # (compositor, shell, power key, network, modem, SSH, Android's system_server and HALs).
 # Frozen: programs started in their own scope (eidolon-app), background.slice and
-# the Android apps' processes. A sleep inhibitor or playing sound keeps them running.
+# the Android apps' processes. What in_use finds keeps them running.
 # shortcut: apps the shell starts inside the compositor's unit keep running.
 FROZEN=()
 partial_in() {
-    local g u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
-    ! inhibited && ! grep -qs RUNNING "$PROC"/asound/card*/pcm*p/sub*/status || return 0
+    local g WHY u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
+    if in_use; then partial_out; return; fi
     for g in $u/background.slice $u/app.slice/*.scope "$ACG/apps"; do
         rd "$g/cgroup.freeze" && [ "$V" = 0 ] && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
     done
@@ -282,6 +312,8 @@ wifi_sleep() {
     # A packet on the way in calls the sleep off; a few seconds later it goes through.
     for n in 1 2 3 4 5; do
         sleep 2
+        # The power key or an alarm was faster.
+        dark || break
         { echo mem > "$SYS/power/state"; } 2>/dev/null && break
         say "the kernel did not suspend"
     done
@@ -301,8 +333,7 @@ awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing 
     if awk '$2 ~ /:0016$/ && $4 == "01" { found = 1 } END { exit !found }' "$PROC/net/tcp" "$PROC/net/tcp6" 2>/dev/null; then
         WHY="an SSH session"; return 0
     fi
-    if inhibited; then WHY="a program holds a sleep inhibitor"; return 0; fi
-    return 1
+    in_use
 }
 
 sleep_now() {
@@ -444,7 +475,8 @@ daemon() {
             [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; skip=0; last_why=""; }
         else is_dark=0; fi
         if [ "$is_dark" = 0 ]; then partial_out
-        elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - dark_at)) -ge "$PARTIAL_AFTER" ]; then partial_in; fi
+        elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - dark_at)) -ge "$PARTIAL_AFTER" ]; then partial_in
+        else sound || true; fi   # only to remember it: the first look may fall into a gap
 
         want=$cpu_level
         [ "$batt_level" -le "$want" ] || want=$batt_level
@@ -497,7 +529,22 @@ status() {
         rd "$p/cpuinfo_max_freq"; echo " of $V"
     done
     if dark; then echo "screen: off"; else echo "screen: on"; fi
+    uptime_s
     if awake_reason; then echo "awake: $WHY"; else echo "awake: nothing would stop a suspend (suspend is $SUSPEND in the profile)"; fi
+}
+
+alarm() {  # NAME TIME|off [CMD...]
+    local name="${1:-}" time="${2:-}" ctl=(systemctl) run=(systemd-run)
+    case "$name" in ''|*[!A-Za-z0-9_]*) die "alarm: a name of letters, digits and _" ;; esac
+    [ -n "$time" ] && { [ "$time" = off ] || [ $# -gt 2 ]; } || die "alarm: NAME TIME CMD..., or NAME off"
+    shift 2
+    # A user's own manager may set the clock's alarm too (CAP_WAKE_ALARM, since systemd 254).
+    [ "$(id -u)" = 0 ] || { ctl+=(--user); run+=(--user); }
+    "${ctl[@]}" stop "eidolon-alarm-$name-*.timer" 2>/dev/null
+    [ "$time" != off ] || return 0
+    # A new unit each time: the old one may still be at work, and be who asks.
+    "${run[@]}" --quiet --collect --expand-environment=no --unit="eidolon-alarm-$name-$$" --on-calendar="$time" \
+        --timer-property=WakeSystem=yes --timer-property=AccuracySec=100ms -- "$@"
 }
 
 cpu_time() { local u n s i w q sq st; read -r _ u n s i w q sq st _ < "$PROC/stat"; BUSY=$((u + n + s + q + sq + st)); ALL=$((BUSY + i + w)); }
@@ -766,10 +813,11 @@ SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 case "${1:-}" in
     daemon) daemon ;;
     status) status ;;
+    alarm) shift; alarm "$@" ;;
     measure) measure "${2:-60}" ;;
     trial) shift; trial "$@" ;;
     suspend-test) suspend_test "${2:-}" ;;
     suspend-trial) suspend_trial ;;
     sleep-trial) sleep_trial "${2:-15}" ;;
-    *) echo "usage: eidolon-power daemon|status|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]" >&2; exit 2 ;;
+    *) echo "usage: eidolon-power daemon|status|alarm NAME TIME|off [CMD...]|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]" >&2; exit 2 ;;
 esac
