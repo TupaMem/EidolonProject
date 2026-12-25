@@ -13,6 +13,7 @@ sh -n "$ROOT/installer/firmware_check.sh"
 sh -n "$ROOT/installer/eidolon-restore.sh"
 sh -n "$ROOT/ci/seed/qemu/init"
 sh -n "$ROOT/ci/seed/apply-caps"
+bash -n "$ROOT/packages/eidolon-bluebinder/eidolon-bluetooth.sh"
 for s in "$ROOT"/packages/eidolon-modules/eidolon-load-modules "$ROOT"/packages/eidolon-android/eidolon-android-* "$ROOT"/packages/eidolon-android/eidolon-wait; do sh -n "$s"; done
 sh -n "$ROOT/ci/live/stage1/init"
 sh -n "$ROOT/ci/live/stage2/init"

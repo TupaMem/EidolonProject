@@ -1,0 +1,29 @@
+[Unit]
+Description=The phone's Bluetooth chip for BlueZ
+Documentation=https://github.com/TupaMem/EidolonProject
+# Not Requires: "up" restarts the HAL host when its Android has ended.
+Wants=eidolon-android-hal.service
+After=eidolon-android-hal.service
+Before=bluetooth.service
+ConditionPathExists=/usr/lib/eidolon/profile/soc.toml
+# A chip that does not start is left alone after some tries.
+StartLimitIntervalSec=600
+StartLimitBurst=6
+
+[Service]
+Type=notify
+ExecStartPre=+/usr/bin/eidolon-bluetooth up
+EnvironmentFile=-/run/eidolon/bluetooth.env
+ExecStart=/usr/lib/eidolon/bluebinder
+# It ends when the HAL does, and the kernel's adapter with it.
+Restart=always
+RestartSec=2
+TimeoutStartSec=360
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_BLUETOOTH AF_UNIX
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

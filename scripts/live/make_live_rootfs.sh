@@ -204,7 +204,7 @@ fakeroot -- bash -Eeuo pipefail -c '
     o="${FIRMWARE_DIR:-/nonexistent}/firmware"
     defaults=("$STOCK_DIR/firmware/vendor_firmware" "$o/vendor_firmware"
         "$o/vendor_firmware_mnt_image" "$STOCK_DIR/firmware/vendor_firmware_mnt_image"
-        "$o/vendor_bt_firmware")
+        "$o/vendor_bt_firmware" "$STOCK_DIR/firmware/vendor_bt_firmware")
     srcs=()
     if [ -f "$STOCK_DIR/firmware/search-order.txt" ]; then
         while read -r n; do
@@ -352,6 +352,7 @@ MARK
         "respawn /usr/local/bin/eidolon-klog" "respawn /usr/local/bin/eidolon-netd udev" \
         "respawn /usr/local/bin/eidolon-netd dbus" "respawn /usr/local/bin/eidolon-netd wpa" \
         "respawn /usr/local/bin/eidolon-netd nm" \
+        "respawn /usr/local/bin/eidolon-netd bt" "respawn /usr/local/bin/eidolon-netd bluez" \
         "once /usr/local/bin/eidolon-firstboot" "once /usr/local/bin/eidolon-modem-auto" \
         "once /usr/local/bin/eidolon-power daemon" \
         > "$root/usr/lib/eidolon/inittab"

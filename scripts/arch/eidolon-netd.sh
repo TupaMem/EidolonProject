@@ -11,8 +11,11 @@
 #                    file starts it only through systemd, so without
 #                    systemd NetworkManager shows Wi-Fi as "unavailable"
 #   eidolon-netd nm     NetworkManager, once eidolon-firstboot has installed it
+#   eidolon-netd bt     the phone's Bluetooth chip, once eidolon-bluebinder is
+#                    installed (docs/BLUETOOTH.md)
+#   eidolon-netd bluez  bluetoothd, once there is an adapter
 #
-# Under systemd the same three are ordinary units and this is not used.
+# Under systemd the same are ordinary units and this is not used.
 # Module loading stays with stage 2: the root masks udev's 80-drivers.rules,
 # and interface names stay as the kernel gives them (wlan0, usb0).
 # busybox init starts this with a short PATH.
@@ -62,5 +65,12 @@ case "${1:-}" in
                 [ "$i" -ge 30 ]; do sleep 1; i=$((i + 1)); done
         fi
         exec /usr/bin/NetworkManager --no-daemon ;;
-    *) echo "usage: eidolon-netd udev|dbus|wpa|nm" >&2; sleep 5; exit 2 ;;
+    bt)
+        [ -x /usr/bin/eidolon-bluetooth ] || { sleep 30; exit 0; }
+        exec eidolon-bluetooth run ;;
+    bluez)
+        [ -x /usr/lib/bluetooth/bluetoothd ] && wait_for /sys/class/bluetooth/hci0 30 || { sleep 30; exit 0; }
+        wait_for /run/dbus/system_bus_socket 30 || exit 0
+        exec /usr/lib/bluetooth/bluetoothd --nodetach ;;
+    *) echo "usage: eidolon-netd udev|dbus|wpa|nm|bt|bluez" >&2; sleep 5; exit 2 ;;
 esac

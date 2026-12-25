@@ -1,0 +1,22 @@
+[Unit]
+Description=Android's vendor HALs for Arch (Bluetooth)
+Documentation=https://github.com/TupaMem/EidolonProject
+# A second small Android with no apps, so it stays when the apps' one is
+# frozen or unloaded. Who needs a HAL starts it (eidolon-bluetooth.service).
+After=local-fs.target eidolon-load-modules.service
+Conflicts=eidolon-android.service
+ConditionPathExists=|/var/lib/eidolon/android/images/system.img
+ConditionPathExists=|/dev/disk/by-partlabel/super
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=EIDOLON_ANDROID_USER=hal
+ExecStartPre=-/usr/lib/eidolon/eidolon-android-mini --hal stop
+ExecStartPre=-/usr/lib/eidolon/eidolon-android-mounts stop
+ExecStart=/usr/lib/eidolon/eidolon-android-mounts start
+ExecStart=/usr/lib/eidolon/eidolon-android-mini --hal start
+ExecStop=/usr/lib/eidolon/eidolon-android-mini --hal stop
+ExecStopPost=-/usr/lib/eidolon/eidolon-android-mounts stop
+TimeoutStartSec=300
+TimeoutStopSec=60

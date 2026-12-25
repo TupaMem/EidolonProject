@@ -4,8 +4,8 @@
 #
 #   bash scripts/host/eidolon-android-images.sh LINEAGE_ZIP OUT
 #
-# OUT gets system, system_ext, product, vendor and odm as .img files (erofs),
-# for EIDOLON_ANDROID_IMAGES. Needs fakeroot, erofs-utils and e2fsprogs.
+# OUT gets system, system_ext, product, vendor and odm as .img files (erofs)
+# and the Bluetooth chip's firmware (bluetooth.img, FAT, as it is), for EIDOLON_ANDROID_IMAGES. Needs fakeroot, erofs-utils and e2fsprogs.
 set -euo pipefail
 [ $# = 2 ] || { echo "usage: $0 LINEAGE_ZIP OUT" >&2; exit 1; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -24,6 +24,9 @@ with zipfile.ZipFile(zip_path) as zf:
         for name in ("system", "system_ext", "product", "vendor", "odm"):
             payload.extract(name, out / f"{name}.img")
             print(f"[+] {name}")
+        if "bluetooth" in payload.partitions:
+            payload.extract("bluetooth", out / "bluetooth.img")
+            print("[+] bluetooth")
 PY
 # ext4 images are unpacked and packed again compressed, to fit the RAM of a
 # live boot. fakeroot keeps Android's owners.
@@ -51,7 +54,7 @@ fakeroot sh -euc '
         mkfs.erofs --quiet -zlz4hc "$p.img" "$p"
         rm -rf "$p" "raw/$p.img"
     done
-    mv raw/vendor.img . && rmdir raw
+    mv raw/*.img . && rmdir raw
     sha256sum ./*.img > SHA256SUMS
 ' sh "$W" "$HERE/packages/eidolon-android/trim.list"
 rm -rf -- "$OUT"; mv -- "$W" "$OUT"

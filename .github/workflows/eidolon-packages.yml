@@ -3,7 +3,8 @@ name: Our Arch packages (arm64)
 # Builds our Arch packages natively on an arm64 runner, in a chroot of the
 # signed Arch Linux ARM tarball: eidolon-turnip-kgsl (Mesa, takes long on the
 # phone), and eidolon-lp and the Android set, which the phone cannot package
-# (the stock kernel has no System V IPC, so fakeroot does not run). A run on
+# (the stock kernel has no System V IPC, so fakeroot does not run), like the one
+# for Bluetooth (eidolon-bluebinder). A run on
 # main (or by hand with "release") publishes them as the rolling GitHub release
 # "eidolon-packages", which the phone's eidolon-build downloads when the version
 # matches its PKGBUILD; it builds the package itself otherwise. Runs only when
@@ -16,6 +17,7 @@ on:
       - packages/eidolon-lp/**
       - packages/eidolon-android/**
       - packages/eidolon-android-window/**
+      - packages/eidolon-bluebinder/**
       - ci/boot/eidolon-lp.c
       - ci/packages/**
       - .github/workflows/eidolon-packages.yml
@@ -25,6 +27,10 @@ on:
         description: "Publish the packages as the eidolon-packages release (a run on main always does)"
         type: boolean
         default: false
+      packages:
+        description: "Build only these (names from packages/, space between); never published"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -45,8 +51,10 @@ jobs:
           persist-credentials: false
 
       - name: Build in Arch Linux ARM
-        run: sudo -E bash ci/packages/build_eidolon_packages.sh eidolon-turnip-kgsl eidolon-aquamarine eidolon-lp eidolon-android eidolon-android-window
+        # shellcheck disable=SC2086 # a list; the script checks each name
+        run: sudo -E bash ci/packages/build_eidolon_packages.sh ${ONLY:-eidolon-turnip-kgsl eidolon-aquamarine eidolon-lp eidolon-android eidolon-android-window eidolon-bluebinder}
         env:
+          ONLY: ${{ inputs.packages }}
           PKG_WORKSPACE: ${{ runner.temp }}/pkg-ws
           ARTIFACT_DIR: ${{ runner.temp }}/pkg-out
 
@@ -64,7 +72,8 @@ jobs:
     # packages/eidolon-turnip-kgsl/PKGBUILD). Replaced whole on each publish.
     name: Publish the eidolon-packages release
     needs: [build]
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.release)
+    # Not a run with "packages": the release is replaced whole.
+    if: ${{ !inputs.packages && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.release)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -86,6 +95,8 @@ jobs:
             echo "licensed as its MESA-LICENSE file says (mostly MIT). The package also holds"
             echo "small Eidolon programs from that folder; the Eidolon Project's own sources"
             echo "have no license yet."
+            echo "eidolon-bluebinder is bluebinder (https://github.com/mer-hybris/bluebinder, GPL-2.0-or-later)"
+            echo "with packages/eidolon-bluebinder/uart-and-power.patch of the same commit."
             echo "eidolon-lp, eidolon-android and eidolon-android-window are the Eidolon Project's own sources (no license yet)."
           } > rel/NOTICE
           cat rel/SHA256SUMS

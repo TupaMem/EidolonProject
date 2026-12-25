@@ -1,0 +1,2 @@
+# The chip's serial port belongs to the Bluetooth HAL: ModemManager must not probe it.
+SUBSYSTEM=="tty", KERNEL=="ttyHS[0-9]*", ENV{ID_MM_PORT_IGNORE}="1"

@@ -1,0 +1,49 @@
+# bluebinder: the vendor's Bluetooth HAL (binder) as an adapter of the kernel,
+# so that BlueZ drives the phone's own chip. Jolla's program at a pinned commit
+# with uart-and-power.patch: a kernel without hci_vhci, a HAL with a binder of
+# its own, the chip off while Bluetooth is off (docs/BLUETOOTH.md).
+# Not run on a phone yet.
+pkgname=eidolon-bluebinder
+pkgver=1.0.22
+pkgrel=1
+_commit=aa17f5bf5b2161304441761d85d334e9ec874412
+pkgdesc="The phone's Bluetooth chip for BlueZ, through Android's vendor HAL"
+arch=(aarch64)
+url="https://github.com/mer-hybris/bluebinder"
+license=(GPL-2.0-or-later)
+depends=(bash bluez eidolon-android gawk glib2 glibc kmod libgbinder systemd-libs util-linux)
+optdepends=('bluez-utils: bluetoothctl')
+makedepends=(gcc make pkgconf systemd)
+source=("bluebinder-$_commit.tar.gz::https://github.com/mer-hybris/bluebinder/archive/$_commit.tar.gz"
+        uart-and-power.patch eidolon-bluetooth.sh eidolon-bluetooth.service
+        gbinder-eidolon.conf 80-eidolon-bluetooth.rules 50-eidolon-bluetooth.conf)
+sha256sums=('baa441ebcfa9b5715394afa6a5bd34a0116ce7bfbf478a98f84c66ae7eabd933'
+            'a3001028f8a880aad60f7fd1af081bf111b8ff73e8c60f0a3f19ffb8ac7ec184'
+            '0734ab1b8f53b340428ca438d32e9d9515a7980ce1262d442c0c92e5573e609e'
+            'edf8380f1cc23e6f596925e767895afd8e3b7e97541ccf1326a0d402f17cd14c'
+            '41543b0b4c4a45ede06844bbc4bff73e1ab1aa1ee7acccfb178a88cb289f5009'
+            'a3044d72cc7503ef9a46213e8d1f7de0823df2adade2191d1a6ec210f0482ae1'
+            '674ee4454f2e64975b694471cbfc750db8d24c887fac3fcc4c8c5b6d4c642d06')
+options=(!debug)
+
+prepare() {
+    patch -d "bluebinder-$_commit" -p1 < uart-and-power.patch
+}
+
+build() {
+    make -C "bluebinder-$_commit" CFLAGS="$CPPFLAGS $CFLAGS $LDFLAGS" USE_SYSTEMD=1
+}
+
+package() {
+    install -Dm755 "bluebinder-$_commit/bluebinder" "$pkgdir/usr/lib/eidolon/bluebinder"
+    install -Dm755 eidolon-bluetooth.sh "$pkgdir/usr/bin/eidolon-bluetooth"
+    install -Dm644 eidolon-bluetooth.service "$pkgdir/usr/lib/systemd/system/eidolon-bluetooth.service"
+    install -Dm644 gbinder-eidolon.conf "$pkgdir/etc/gbinder.d/eidolon.conf"
+    install -Dm644 80-eidolon-bluetooth.rules "$pkgdir/usr/lib/udev/rules.d/80-eidolon-bluetooth.rules"
+    install -Dm644 50-eidolon-bluetooth.conf "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/50-eidolon-bluetooth.conf"
+    # Installing the package is the choice to have Bluetooth. Arch leaves its
+    # unit off; udev starts bluetooth.target when the adapter appears.
+    install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants" "$pkgdir/usr/lib/systemd/system/bluetooth.target.wants"
+    ln -s ../eidolon-bluetooth.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/eidolon-bluetooth.service"
+    ln -s ../bluetooth.service "$pkgdir/usr/lib/systemd/system/bluetooth.target.wants/bluetooth.service"
+}

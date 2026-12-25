@@ -9,8 +9,9 @@
 # the package or its sources; the phone downloads the CI build of it or
 # builds it during the install (eidolon-build). The android set also
 # downloads the small Android's binaries from the android-tools release
-# (eidolon-android-fetch).
+# (eidolon-android-fetch), and so does bluetooth, whose HAL runs there.
 base	1	Основа: sudo, nano, htop, curl, git, звук, модем, Bluetooth, драйвер GPU	sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils modemmanager libqmi libmbim bluez bluez-utils	Basics: sudo, nano, htop, curl, git, sound, modem, Bluetooth, GPU driver	pkgs
+bluetooth	0	Bluetooth (тест)	eidolon-bluebinder	Bluetooth (test)	pkgs
 dev	0	Разработка: base-devel	base-devel	Development: base-devel	pkgs
 android	0	Android-приложения окнами (тест)	eidolon-android eidolon-android-window	Android apps in windows (test)	pkgs
 screen	0	Терминал: cage и foot на весь экран	cage foot ttf-dejavu	Terminal: cage and foot on the whole screen	desktop

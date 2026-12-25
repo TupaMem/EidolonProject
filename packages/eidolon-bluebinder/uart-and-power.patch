@@ -1,0 +1,720 @@
+diff --git a/bluebinder.c b/bluebinder.c
+index e0cdcd9..2160c05 100644
+--- a/bluebinder.c
++++ b/bluebinder.c
+@@ -28,6 +28,10 @@
+  *
+  */
+ 
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE // posix_openpt, ptsname_r
++#endif
++
+ #include <ctype.h>
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -43,6 +47,7 @@
+ #include <bluetooth/hci_lib.h>
+ 
+ #include <linux/rfkill.h>
++#include <linux/tty.h>
+ #include <sys/ioctl.h>
+ 
+ #if USE_SYSTEMD
+@@ -71,6 +76,24 @@ typedef struct {
+ 
+ #define HCI_PRIMARY    0x00
+ 
++// The kernel's hci_uart line discipline (drivers/bluetooth/hci_uart.h).
++#ifndef N_HCI
++#define N_HCI 15
++#endif
++#define HCIUARTSETPROTO _IOW('U', 200, int)
++#define HCIUARTSETFLAGS _IOW('U', 203, int)
++#define HCI_UART_H4 0
++#define HCI_UART_RESET_ON_INIT 1 // a bit number
++
++// How long the HAL may take to load the chip's firmware when we start.
++#define HAL_START_TIMEOUT_MS 15000
++#define CHECK_BT_STATE_MS 100
++// With BLUEBINDER_POWER=follow: how long after the kernel closed the device the
++// chip goes off (at boot the kernel closes it before bluetoothd opens it), and
++// how fast it must start: the kernel waits 2 s for the answer to a command.
++#define CHIP_OFF_DELAY_S 5
++#define CHIP_START_MAX_MS 1500
++
+ #define BINDER_BLUETOOTH_SERVICE_DEVICE "/dev/hwbinder"
+ #define BINDER_BLUETOOTH_SERVICE_IFACE "android.hardware.bluetooth@1.0::IBluetoothHci"
+ #define BINDER_BLUETOOTH_SERVICE_IFACE_CALLBACKS "android.hardware.bluetooth@1.0::IBluetoothHciCallbacks"
+@@ -221,6 +244,7 @@ struct pending_packet {
+ struct proxy {
+     /* Receive commands, ACL and SCO data */
+     int host_fd;
++    int uart_fd; // our end of the line discipline, if there is no vhci
+     gchar host_buf[4096];
+     uint16_t host_len;
+ 
+@@ -245,6 +269,17 @@ struct proxy {
+     const struct bluetooth_hal_protocol *protocol;
+ 
+     bool bluetooth_hal_initialized;
++    bool bluetooth_hal_starting;
++    bool host_started;
++    bool follow_power; // the chip is on only while the kernel has the device up
++    int hci_event_fd;
++    int hci_event_id;
++    int hal_start_timeout_id;
++    gint64 hal_start_time;
++    int chip_off_id;
++    int check_bt_state_id;
++    int hci_dev_id;
++    int err;
+ 
+     int death_id;
+ 
+@@ -263,9 +298,28 @@ process_packets(
+ 
+ static
+ void
+-binder_remote_died(
+-    GBinderRemoteObject* obj,
+-    void* user_data);
++quit_failed(
++    struct proxy *proxy)
++{
++    proxy->err = 1;
++    if (proxy->loop) {
++        g_main_loop_quit(proxy->loop);
++    }
++}
++
++static
++gboolean
++quit_failed_idle(
++    gpointer user_data)
++{
++    quit_failed(user_data);
++    return G_SOURCE_REMOVE;
++}
++
++static
++gboolean
++start_host(
++    gpointer user_data);
+ 
+ static
+ gboolean
+@@ -428,6 +482,17 @@ dev_write_packet(
+     }
+ }
+ 
++static
++void
++cancel_chip_off(
++    struct proxy *proxy)
++{
++    if (proxy->chip_off_id) {
++        g_source_remove(proxy->chip_off_id);
++        proxy->chip_off_id = 0;
++    }
++}
++
+ static
+ void
+ clear_pending_acls(
+@@ -538,6 +603,7 @@ configure_bt(
+ 
+         fprintf(stderr, "Turning bluetooth on\n");
+         proxy->bluetooth_hal_initialized = FALSE;
++        proxy->bluetooth_hal_starting = TRUE;
+ 
+         initialize_request = gbinder_client_new_request(proxy->binder_client);
+ 
+@@ -559,6 +625,7 @@ configure_bt(
+ 
+         fprintf(stderr, "Turning bluetooth off\n");
+         proxy->bluetooth_hal_initialized = FALSE;
++        proxy->bluetooth_hal_starting = FALSE;
+ 
+         reply = gbinder_client_transact_sync_reply(proxy->binder_client,
+             proxy->protocol->tx_close, NULL, &status);
+@@ -571,7 +638,7 @@ configure_bt(
+     }
+ 
+     if (fail) {
+-        binder_remote_died(NULL, proxy);
++        quit_failed(proxy);
+     }
+ }
+ 
+@@ -618,9 +685,14 @@ host_read_callback(
+     }
+ 
+     proxy->host_len += len;
++    cancel_chip_off(proxy);
+ 
+     if (!proxy->bluetooth_hal_initialized) {
+         fprintf(stderr, "delaying writing host command to controller until bt is up\n");
++        // The kernel opened a device whose chip is off: its first command.
++        if (proxy->follow_power && !proxy->bluetooth_hal_starting) {
++            configure_bt(proxy, TRUE);
++        }
+         return G_SOURCE_CONTINUE;
+     }
+ 
+@@ -751,6 +823,74 @@ open_vhci(
+     return fd;
+ }
+ 
++/* The same without hci_vhci, which Android's common kernels leave out: the
++ * hci_uart line discipline, which they have, on a pseudo terminal of ours. The
++ * packets look as they do on /dev/vhci (H4), only as a stream. */
++static
++int
++open_uart(
++    struct proxy *proxy)
++{
++    int ldisc = N_HCI;
++    char name[64];
++    struct termios ti;
++    int fd = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
++
++    if (fd < 0 || grantpt(fd) || unlockpt(fd) || ptsname_r(fd, name, sizeof(name))) {
++        fprintf(stderr, "No pseudo terminal: %s\n", strerror(errno));
++        goto fail;
++    }
++
++    proxy->uart_fd = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
++    if (proxy->uart_fd < 0 || tcgetattr(proxy->uart_fd, &ti)) {
++        fprintf(stderr, "Failed to open %s: %s\n", name, strerror(errno));
++        goto fail;
++    }
++    cfmakeraw(&ti);
++
++    if (tcsetattr(proxy->uart_fd, TCSANOW, &ti) ||
++        ioctl(proxy->uart_fd, TIOCSETD, &ldisc) < 0) {
++        fprintf(stderr, "No hci_uart line discipline (modprobe hci_uart): %s\n", strerror(errno));
++        goto fail;
++    }
++    // Reset at open and not at close, as vhci has it. The second call registers
++    // the device before it returns.
++    if (ioctl(proxy->uart_fd, HCIUARTSETFLAGS, 1 << HCI_UART_RESET_ON_INIT) < 0 ||
++        ioctl(proxy->uart_fd, HCIUARTSETPROTO, HCI_UART_H4) < 0) {
++        fprintf(stderr, "hci_uart does not take the H4 protocol: %s\n", strerror(errno));
++        goto fail;
++    }
++
++    return fd;
++
++fail:
++    if (proxy->uart_fd >= 0) {
++        close(proxy->uart_fd);
++        proxy->uart_fd = -1;
++    }
++    if (fd >= 0) {
++        close(fd);
++    }
++    return -1;
++}
++
++/* BLUEBINDER_TRANSPORT: vhci, uart, or auto (vhci if the kernel has it) */
++static
++int
++open_host(
++    struct proxy *proxy)
++{
++    const char *transport = getenv("BLUEBINDER_TRANSPORT");
++    bool uart = !g_strcmp0(transport, "uart");
++
++    if (!uart && g_strcmp0(transport, "vhci")) {
++        uart = access("/dev/vhci", F_OK) != 0;
++    }
++    fprintf(stderr, "Transport to the kernel: %s\n", uart ? "hci_uart" : "vhci");
++
++    return uart ? open_uart(proxy) : open_vhci(HCI_PRIMARY);
++}
++
+ static
+ gboolean
+ signal_callback(
+@@ -770,48 +910,10 @@ binder_remote_died(
+     GBinderRemoteObject* obj,
+     void* user_data)
+ {
+-    struct proxy *proxy = user_data;
+-    char *fqname = NULL;
+-    int status;
+-
+-    fprintf(stderr, "Remote has died, trying to reconnect...\n");
+-    clear_pending_acls(proxy);
+-
+-    gbinder_client_unref(proxy->binder_client);
+-    proxy->binder_client = NULL;
+-
+-    gbinder_remote_object_remove_handler(proxy->remote, proxy->death_id);
+-    gbinder_remote_object_unref(proxy->remote);
+-
+-    fqname = g_strdup_printf("%s/%s", proxy->protocol->service_name, proxy->protocol->service_slot);
+-
+-    int retries = 0;
+-    while (retries < 10) {
+-        proxy->remote = gbinder_remote_object_ref
+-            (gbinder_servicemanager_get_service_sync(proxy->sm, fqname, &status));
+-
+-        if (proxy->remote) {
+-            proxy->death_id = gbinder_remote_object_add_death_handler
+-                    (proxy->remote, binder_remote_died, proxy);
+-            break;
+-        }
+-
+-        sleep(1);
+-        retries++;
+-    }
+-
+-    g_free(fqname);
+-
+-    if (!proxy->remote) goto failed;
+-
+-    proxy->binder_client = gbinder_client_new(proxy->remote, proxy->protocol->service_iface);
+-
+-    configure_bt(proxy, FALSE);
+-
+-    return;
+-
+-failed:
+-    g_main_loop_quit(proxy->loop);
++    // The kernel's device knows nothing of a chip that lost its state. End, so
++    // that the device goes too; the service manager starts us again.
++    fprintf(stderr, "The bluetooth HAL has died\n");
++    quit_failed(user_data);
+ }
+ 
+ static
+@@ -854,7 +956,7 @@ setup_vhci(
+     close(rfkill_fd);
+     rfkill_fd = -1;
+ 
+-    proxy->host_fd = open_vhci(HCI_PRIMARY);
++    proxy->host_fd = open_host(proxy);
+     if (proxy->host_fd < 0) {
+         fprintf(stderr, "Unable to open virtual device\n");
+         goto exit;
+@@ -910,17 +1012,94 @@ exit:
+     return ret;
+ }
+ 
++static
+ gboolean
+-turn_on_bt_after_startup(
++hal_start_timed_out(
+     gpointer user_data)
+ {
+     struct proxy *proxy = user_data;
+-    proxy->bluetooth_powered_known = TRUE;
+-    proxy->bluetooth_powered = TRUE;
+-    configure_bt(proxy, TRUE);
++
++    fprintf(stderr, "The HAL did not start the chip in %d s\n", HAL_START_TIMEOUT_MS / 1000);
++    proxy->hal_start_timeout_id = 0;
++    quit_failed(proxy);
++    return G_SOURCE_REMOVE;
++}
++
++static
++gboolean
++chip_off(
++    gpointer user_data)
++{
++    struct proxy *proxy = user_data;
++
++    proxy->chip_off_id = 0;
++    configure_bt(proxy, FALSE);
+     return G_SOURCE_REMOVE;
+ }
+ 
++/* The kernel's own events of its devices, on a raw socket bound to none. */
++static
++gboolean
++hci_event_callback(
++    gint fd,
++    GIOCondition condition,
++    gpointer user_data)
++{
++    struct proxy *proxy = user_data;
++    uint8_t buf[HCI_MAX_EVENT_SIZE + 1];
++    ssize_t len = read(fd, buf, sizeof(buf));
++    const evt_stack_internal *si = (void*)(buf + 1 + HCI_EVENT_HDR_SIZE);
++    const evt_si_device *dev = (void*)si->data;
++
++    if (len < 0 && (errno == EAGAIN || errno == EINTR)) {
++        return G_SOURCE_CONTINUE;
++    }
++    if (len <= 0) {
++        fprintf(stderr, "No more device events, the chip stays on\n");
++        proxy->follow_power = FALSE;
++        proxy->hci_event_id = 0;
++        return G_SOURCE_REMOVE;
++    }
++
++    if (len >= (ssize_t)(1 + HCI_EVENT_HDR_SIZE + EVT_STACK_INTERNAL_SIZE + EVT_SI_DEVICE_SIZE) &&
++        buf[0] == HCI_EVENT_PKT && buf[1] == EVT_STACK_INTERNAL &&
++        si->type == EVT_SI_DEVICE && dev->dev_id == proxy->hci_dev_id && dev->event == HCI_DEV_DOWN) {
++        // What it had not finished sending is void (hci_uart_flush drops the rest).
++        proxy->host_len = 0;
++        if (proxy->follow_power && (proxy->bluetooth_hal_initialized || proxy->bluetooth_hal_starting)) {
++            cancel_chip_off(proxy);
++            proxy->chip_off_id = g_timeout_add_seconds(CHIP_OFF_DELAY_S, chip_off, proxy);
++        }
++    }
++
++    return G_SOURCE_CONTINUE;
++}
++
++static
++bool
++watch_hci_events(
++    struct proxy *proxy)
++{
++    struct sockaddr_hci addr = { .hci_family = AF_BLUETOOTH, .hci_dev = HCI_DEV_NONE };
++    struct hci_filter flt;
++
++    proxy->hci_event_fd = socket(PF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, BTPROTO_HCI);
++    hci_filter_clear(&flt);
++    hci_filter_set_ptype(HCI_EVENT_PKT, &flt);
++    hci_filter_set_event(EVT_STACK_INTERNAL, &flt);
++    if (proxy->hci_event_fd < 0 ||
++        setsockopt(proxy->hci_event_fd, SOL_HCI, HCI_FILTER, &flt, sizeof(flt)) ||
++        bind(proxy->hci_event_fd, (struct sockaddr *)&addr, sizeof(addr))) {
++        fprintf(stderr, "Cannot watch the kernel's devices: %s\n", strerror(errno));
++        return FALSE;
++    }
++
++    proxy->hci_event_id = g_unix_fd_add_full(PRIORITY_RFKILL_CHANNEL, proxy->hci_event_fd,
++        G_IO_IN | G_IO_HUP | G_IO_ERR, hci_event_callback, proxy, NULL);
++
++    return TRUE;
++}
++
+ static gboolean
+ check_bt_state(
+     gpointer user_data)
+@@ -943,6 +1122,7 @@ check_bt_state(
+         g_main_loop_quit(proxy->loop);
+         return G_SOURCE_REMOVE;
+     }
++    proxy->hci_dev_id = hci_index;
+ 
+     sk = socket(PF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, BTPROTO_HCI);
+     if (sk < 0) {
+@@ -955,6 +1135,7 @@ check_bt_state(
+ 
+     if (ioctl(sk, HCIGETDEVINFO, (void *) &di) < 0) {
+         fprintf(stderr, "Couldn't get hci dev info!\n");
++        close(sk);
+         g_main_loop_quit(proxy->loop);
+         return G_SOURCE_REMOVE;
+     }
+@@ -970,6 +1151,7 @@ check_bt_state(
+ #if USE_SYSTEMD
+         sd_notify(0, "READY=1");
+ #endif
++        proxy->check_bt_state_id = 0;
+         return G_SOURCE_REMOVE;
+     }
+ 
+@@ -1039,10 +1221,16 @@ bluebinder_callbacks_transact(
+                 is_success = FALSE;
+             }
+ 
++            proxy->bluetooth_hal_starting = FALSE;
+             if (!is_success) {
+                 proxy->bluetooth_hal_initialized = FALSE;
+-                fprintf(stderr, "Bluetooth binder service failed\n");
++                fprintf(stderr, "Bluetooth binder service failed: status %d\n", result);
+                 /* we need to tell BT service that we properly handled Status::INITIALIZATION_ERROR */
++                g_idle_add(quit_failed_idle, proxy);
++            } else if (!proxy->host_started) {
++                proxy->bluetooth_hal_initialized = TRUE;
++                fprintf(stderr, "Bluetooth binder initialized successfully\n");
++                g_idle_add_full(PRIORITY_PROCESS_PACKETS_ONCE, start_host, proxy, NULL);
+             } else {
+                 proxy->bluetooth_hal_initialized = TRUE;
+                 fprintf(stderr, "Bluetooth binder initialized successfully\n");
+@@ -1185,6 +1373,7 @@ rfkill_callback(
+                     gboolean retry_init =
+                         bluetooth_on &&
+                         !configured_power_event &&
++                        !proxy->bluetooth_hal_starting &&
+                         !proxy->bluetooth_hal_initialized;
+ 
+                     if (power_changed || retry_init) {
+@@ -1199,8 +1388,9 @@ rfkill_callback(
+                      * binder should already be powered but HAL init has not
+                      * completed, retry once for this rfkill batch.
+                      */
+-                    if (bluetooth_on &&
++                    if (bluetooth_on && !proxy->follow_power &&
+                         !configured_power_event &&
++                        !proxy->bluetooth_hal_starting &&
+                         !proxy->bluetooth_hal_initialized &&
+                         (!proxy->bluetooth_powered_known ||
+                             proxy->bluetooth_powered)) {
+@@ -1226,30 +1416,125 @@ rfkill_callback(
+ }
+ 
+ void stop_watch(struct proxy *proxy) {
++    if (!proxy->channel) {
++        return;
++    }
+     g_io_channel_shutdown(proxy->channel, TRUE, NULL);
+     g_io_channel_unref(proxy->channel);
+     proxy->channel = NULL;
+ }
+ 
++static
++gboolean
++turn_on_bt_after_startup(
++    gpointer user_data)
++{
++    struct proxy *proxy = user_data;
++
++    proxy->hal_start_time = g_get_monotonic_time();
++    configure_bt(proxy, TRUE);
++    return G_SOURCE_REMOVE;
++}
++
++/* The chip runs: give it to the kernel. */
++static
++gboolean
++start_host(
++    gpointer user_data)
++{
++    struct proxy *proxy = user_data;
++    gboolean bluetooth_on = TRUE;
++    int ms = (g_get_monotonic_time() - proxy->hal_start_time) / 1000;
++
++    proxy->host_started = TRUE;
++    fprintf(stderr, "The chip started in %d ms\n", ms);
++    if (proxy->follow_power && ms > CHIP_START_MAX_MS) {
++        fprintf(stderr, "Too slow for the kernel, so it stays on while Bluetooth is off\n");
++        proxy->follow_power = FALSE;
++    }
++    if (proxy->hal_start_timeout_id) {
++        g_source_remove(proxy->hal_start_timeout_id);
++        proxy->hal_start_timeout_id = 0;
++    }
++
++    if (!setup_vhci(proxy)) {
++        quit_failed(proxy);
++        return G_SOURCE_REMOVE;
++    }
++
++    proxy->rfkill_fd = open("/dev/rfkill", O_RDONLY | O_CLOEXEC | O_NONBLOCK);
++    if (proxy->rfkill_fd < 0) {
++        fprintf(stderr, "Failed to open /dev/rfkill: %s\n", strerror(errno));
++        quit_failed(proxy);
++        return G_SOURCE_REMOVE;
++    }
++
++    for (;;) {
++        struct rfkill_event event;
++        int len = read(proxy->rfkill_fd, &event, sizeof(event));
++
++        if (len < 0) {
++            if (errno == EAGAIN) {
++                break;
++            }
++            fprintf(stderr, "Reading from rfkill failed\n");
++            quit_failed(proxy);
++            return G_SOURCE_REMOVE;
++        }
++
++        if (event.type == RFKILL_TYPE_BLUETOOTH &&
++            is_global_bt_rfkill_index(proxy, event.idx)) {
++            bluetooth_on = !(event.soft || event.hard);
++        }
++    }
++    proxy->bluetooth_powered_known = TRUE;
++    proxy->bluetooth_powered = bluetooth_on;
++
++    proxy->rfkill_channel = g_io_channel_unix_new(proxy->rfkill_fd);
++    g_io_channel_set_encoding(proxy->rfkill_channel, NULL, NULL);
++    g_io_channel_set_buffered(proxy->rfkill_channel, FALSE);
++    g_io_channel_set_flags(proxy->rfkill_channel, G_IO_FLAG_NONBLOCK, NULL);
++    proxy->rfkill_watch_id = g_io_add_watch_full(proxy->rfkill_channel,
++                                PRIORITY_RFKILL_CHANNEL,
++                                (GIOCondition)(G_IO_IN | G_IO_HUP | G_IO_ERR),
++                                (GIOFunc)rfkill_callback, (gpointer)proxy,
++                                NULL);
++
++    // Not from an idle source: that would keep a core busy until it is done.
++    proxy->check_bt_state_id = g_timeout_add_full(PRIORITY_CHECK_BT_STATE, CHECK_BT_STATE_MS,
++                                check_bt_state, proxy, NULL);
++
++    return G_SOURCE_REMOVE;
++}
++
+ int main(int argc, char *argv[])
+ {
+     char *fqname = NULL;
+     struct proxy proxy;
+     int status = 0;
+-    int err = 0;
+ 
+     guint sigtrm = 0;
+     guint sigint = 0;
+ 
+     GBinderRemoteReply* reply = NULL;
+ 
++    const char *binder = getenv("BLUEBINDER_BINDER"); // for a HAL with a binder of its own
++
++    if (!binder || !*binder) {
++        binder = GBINDER_DEFAULT_BINDER;
++    }
++
+     memset(&proxy, 0, sizeof(struct proxy));
+     proxy.own_hci_index = -1;
+     proxy.global_bt_rfkill_index = -1;
++    proxy.host_fd = -1;
++    proxy.uart_fd = -1;
++    proxy.hci_event_fd = -1;
++    proxy.hci_dev_id = -1;
+ 
+-    proxy.sm = gbinder_servicemanager_new(GBINDER_DEFAULT_BINDER);
++    proxy.sm = gbinder_servicemanager_new(binder);
+     if (!proxy.sm) {
+-        fprintf(stderr, "Failed to connect to %s servicemanager\n", GBINDER_DEFAULT_BINDER);
++        fprintf(stderr, "Failed to connect to %s servicemanager\n", binder);
+         return 1;
+     }
+ 
+@@ -1262,6 +1547,8 @@ int main(int argc, char *argv[])
+         printf("Connected to AIDL bluetooth service\n");
+         proxy.protocol = &protocol_aidl;
+         proxy.binder_client = gbinder_client_new(proxy.remote, protocol_aidl.service_iface);
++    } else if (strcmp(binder, GBINDER_DEFAULT_BINDER)) {
++        fprintf(stderr, "No %s on %s\n", protocol_aidl.service_name, binder);
+     } else {
+         gbinder_servicemanager_unref(proxy.sm);
+         proxy.sm = gbinder_servicemanager_new(BINDER_BLUETOOTH_SERVICE_DEVICE);
+@@ -1280,7 +1567,7 @@ int main(int argc, char *argv[])
+ 
+     if (!proxy.binder_client) {
+         fprintf(stderr, "Failed to connect to bluetooth binder service\n");
+-        g_main_loop_quit(proxy.loop);
++        proxy.err = 1;
+         goto unref;
+     }
+ 
+@@ -1300,59 +1587,17 @@ int main(int argc, char *argv[])
+     proxy.death_id = gbinder_remote_object_add_death_handler
+             (proxy.remote, binder_remote_died, &proxy);
+ 
+-    if (setup_vhci(&proxy)) {
+-        gboolean bluetooth_on = FALSE;
+-        gboolean bluetooth_state_known = FALSE;
+-
+-        proxy.rfkill_fd = open("/dev/rfkill", O_RDONLY);
+-        proxy.rfkill_channel = g_io_channel_unix_new(proxy.rfkill_fd);
+-        g_io_channel_set_encoding(proxy.rfkill_channel, NULL, NULL);
+-        g_io_channel_set_buffered(proxy.rfkill_channel, FALSE);
++    // BLUEBINDER_POWER=follow: the chip is off while Bluetooth is off.
++    proxy.follow_power = !g_strcmp0(getenv("BLUEBINDER_POWER"), "follow") && watch_hci_events(&proxy);
+ 
+-        fcntl(proxy.rfkill_fd, F_SETFL, O_NONBLOCK);
++    // The chip first and the kernel's device after it: the kernel gives the
++    // first command only 2 s, and the firmware may take longer.
++    proxy.loop = g_main_loop_new(NULL, FALSE);
++    proxy.hal_start_timeout_id = g_timeout_add(HAL_START_TIMEOUT_MS, hal_start_timed_out, &proxy);
++    g_idle_add_full(PRIORITY_CHECK_BT_STATE, turn_on_bt_after_startup, &proxy, NULL);
++    g_main_loop_run(proxy.loop);
+ 
+-        for (;;) {
+-            struct rfkill_event event;
+-            int len;
+-
+-            if ((len = read(proxy.rfkill_fd, &event, sizeof(event))) < 0) {
+-                if (errno == EAGAIN) {
+-                    break;
+-                } else {
+-                    fprintf(stderr, "Reading from rfkill failed\n");
+-                    return 1;
+-                }
+-            }
+-
+-            if (event.type == RFKILL_TYPE_BLUETOOTH &&
+-                is_global_bt_rfkill_index(&proxy, event.idx)) {
+-                bluetooth_on = !(event.soft || event.hard);
+-                bluetooth_state_known = TRUE;
+-            }
+-        }
+-
+-        if (bluetooth_state_known) {
+-            proxy.bluetooth_powered_known = TRUE;
+-            proxy.bluetooth_powered = bluetooth_on;
+-        }
+-
+-
+-        g_idle_add_full(PRIORITY_CHECK_BT_STATE, turn_on_bt_after_startup, &proxy, NULL);
+-        g_idle_add_full(PRIORITY_CHECK_BT_STATE, check_bt_state, &proxy, NULL);
+-
+-        proxy.rfkill_watch_id = g_io_add_watch_full(proxy.rfkill_channel,
+-                                    PRIORITY_RFKILL_CHANNEL,
+-                                    (GIOCondition)(G_IO_IN | G_IO_HUP | G_IO_ERR),
+-                                    (GIOFunc)rfkill_callback, (gpointer)&proxy,
+-                                    NULL);
+-        g_io_channel_set_flags(proxy.rfkill_channel, G_IO_FLAG_NONBLOCK, NULL);
+-
+-        proxy.loop = g_main_loop_new(NULL, FALSE);
+-        g_main_loop_run(proxy.loop);
+-        g_main_loop_unref(proxy.loop);
+-    }
+-
+-    if (proxy.bluetooth_hal_initialized) {
++    if (proxy.bluetooth_hal_initialized || proxy.bluetooth_hal_starting) {
+         fprintf(stderr, "Turning bluetooth off on stop.\n");
+         reply = gbinder_client_transact_sync_reply
+             (proxy.binder_client, proxy.protocol->tx_close, NULL, &status);
+@@ -1389,11 +1634,32 @@ unref:
+     if (proxy.rfkill_watch_id) {
+         g_source_remove(proxy.rfkill_watch_id);
+     }
++    if (proxy.hci_event_id) {
++        g_source_remove(proxy.hci_event_id);
++    }
++    cancel_chip_off(&proxy);
++    if (proxy.check_bt_state_id) {
++        g_source_remove(proxy.check_bt_state_id);
++    }
++    if (proxy.hal_start_timeout_id) {
++        g_source_remove(proxy.hal_start_timeout_id);
++    }
+ 
+     clear_pending_acls(&proxy);
+     stop_watch(&proxy);
+ 
+-    close(proxy.host_fd);
++    if (proxy.uart_fd >= 0) {
++        close(proxy.uart_fd);
++    }
++    if (proxy.host_fd >= 0) {
++        close(proxy.host_fd);
++    }
++    if (proxy.hci_event_fd >= 0) {
++        close(proxy.hci_event_fd);
++    }
++    if (proxy.loop) {
++        g_main_loop_unref(proxy.loop);
++    }
+ 
+ #if USE_SYSTEMD
+     sd_notify(0,
+@@ -1401,7 +1667,7 @@ unref:
+         "ERRNO=19");
+ #endif
+ 
+-    return err;
++    return proxy.err;
+ }
+ 
+ /*

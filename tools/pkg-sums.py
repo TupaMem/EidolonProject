@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checksums of the local sources in our PKGBUILDs, so that a package is built from the files it names.
 
-    python3 tools/pkg-sums.py            write them (packages whose sources are all in this repository)
+    python3 tools/pkg-sums.py            write them (a downloaded source keeps the checksum it has)
     python3 tools/pkg-sums.py --check    say which are out of date, and fail if any is
 """
 import hashlib
@@ -10,13 +10,15 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = ("eidolon-android", "eidolon-android-window", "eidolon-lp")
+NAMES = ("eidolon-android", "eidolon-android-window", "eidolon-bluebinder", "eidolon-lp")
 
 
 def want(pkg: Path) -> str:
     text = pkg.read_text()
     files = re.search(r"^source=\((.*?)\)", text, re.M | re.S).group(1).split()
-    sums = [hashlib.sha256((pkg.parent / f).read_bytes()).hexdigest() for f in files]
+    old = re.search(r"^sha256sums=\((.*?)\)", text, re.M | re.S).group(1).replace("'", "").split()
+    sums = [old[i] if "://" in f else hashlib.sha256((pkg.parent / f).read_bytes()).hexdigest()
+            for i, f in enumerate(files)]
     new = "sha256sums=(" + "\n            ".join(f"'{s}'" for s in sums) + ")"
     return re.sub(r"^sha256sums=\(.*?\)", new, text, count=1, flags=re.M | re.S)
 

@@ -24,6 +24,12 @@
 #                             them out (EIDOLON_ANDROID_HOLD=1, to find a fault)
 #   eidolon-android-mini framework  zygote and system_server (experimental)
 #   eidolon-android-mini exec CMD...  run a command inside the container
+#   eidolon-android-mini --hal start|stop|status|exec CMD...  the HAL host: a
+#                             second one of these containers, which has only the
+#                             vendor HALs that Arch itself uses (HALS= in the
+#                             profile; docs/BLUETOOTH.md). It stays when the
+#                             apps' one is frozen or unloaded, and is a group of
+#                             processes, a binder and a /data of its own
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
 # phone's partitions from fstab and loads an SELinux policy into the shared
@@ -48,13 +54,17 @@
 set -eu
 LC_ALL=C; export LC_ALL   # the same order of files everywhere
 
+INSTANCE=mini
+if [ "${1:-}" = --hal ]; then INSTANCE=hal; shift; fi
+
 BASE="${EIDOLON_ANDROID_BASE:-/run/eidolon/android}"
 R="$BASE/rootfs"
-W="$BASE/mini"
+W="$BASE/$INSTANCE"
 INITRC="${EIDOLON_ANDROID_RC:-/usr/lib/eidolon/android/init.eidolon.rc}"
 TOOLS="${INITRC%/*}"   # where the package and eidolon-android-fetch put their files
-LOG=/var/log/eidolon/android-mini.log
-CG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"   # Android's own
+LOG="/var/log/eidolon/android-$INSTANCE.log"
+if [ "$INSTANCE" = hal ]; then CG="${EIDOLON_ANDROID_HAL_CGROUP:-/sys/fs/cgroup/eidolon-android-hal}"
+else CG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"; fi   # Android's own
 LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
 PROFILES="${EIDOLON_ANDROID_PROFILES:-/usr/lib/eidolon/android/profiles}"
 RPROC="${EIDOLON_ANDROID_RPROC:-/sys/class/remoteproc}"
@@ -86,6 +96,14 @@ running() {  # PID and start time, so a reused PID is not taken for ours
     [ -n "$_t" ] && [ "$(born "$_p")" = "$_t" ]
 }
 pid() { read -r _p _t < "$W/pid"; echo "$_p"; }
+other_running() {  # the other of the two containers
+    for _f in "$BASE"/*/pid; do
+        [ "$_f" != "$W/pid" ] && [ -s "$_f" ] || continue
+        read -r _p _t < "$_f" || true
+        [ -n "$_t" ] && [ "$(born "$_p")" = "$_t" ] && return 0
+    done
+    return 1
+}
 initpid() {  # in a PID namespace init is the child of unshare, else it took its place
     if [ "$(cat "$W/pidns" 2>/dev/null)" = 0 ]; then pid; else pgrep -P "$(pid)" | head -n 1; fi
 }
@@ -100,7 +118,7 @@ prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
 
 profile() {  # the image's profile, then the machine's own settings over it
     NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""; FRAMEWORK_VENDOR_RC=""; FRAMEWORK_START=""
-    AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH="";
+    AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH=""; HALS=""; RC_BOOT=""
     PROFILE="${EIDOLON_ANDROID_PROFILE:-}"
     if [ -z "$PROFILE" ] && [ -f "$CONF" ]; then PROFILE="$(sed -n 's/^PROFILE="\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}$/\1/p' "$CONF")"; fi
     if [ -z "$PROFILE" ]; then
@@ -114,7 +132,30 @@ profile() {  # the image's profile, then the machine's own settings over it
     . "$PROFILES/$PROFILE.conf"
     if [ -f "$CONF" ]; then . "$CONF"; fi
     case "$SCREEN" in *[!0-9x@]*|"") die "profile $PROFILE: bad SCREEN '$SCREEN' (want WIDTHxHEIGHT@DPI)" ;; esac
-    say "profile $PROFILE"
+    if [ "$INSTANCE" = hal ]; then hal_level; say "profile $PROFILE, HALs: $HALS"; else say "profile $PROFILE"; fi
+}
+
+hal_level() {  # what the HAL host runs instead: a function hal_NAME of the profile for each of HALS
+    [ -n "$HALS" ] || die "profile $PROFILE has no HALS"
+    NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""; RC_BOOT=""
+    AUDIO_VOLUME=0; HOLD=0
+    for h in $HALS; do
+        case "$h" in *[!a-z0-9_]*) die "bad name in HALS: $h" ;; esac
+        command -v "hal_$h" > /dev/null || die "profile $PROFILE has no hal_$h"
+        "hal_$h"
+    done
+}
+
+phone_address() {  # NAME: an address of this phone's own for NAME, the same at every start
+    # Made from the serial number, with the bit that says "not from a maker".
+    # The real one is in the modem's memory, which may be off.
+    _id="$(sed -n 's/^androidboot\.serialno = "\(.*\)"$/\1/p' /proc/bootconfig 2>/dev/null || true)"
+    [ -n "$_id" ] || _id="$(sed -n 's/.*androidboot\.serialno=\([^ ]*\).*/\1/p' /proc/cmdline)"
+    [ -n "$_id" ] || _id="$(cat /etc/machine-id 2>/dev/null || true)"
+    [ -n "$_id" ] || return 0
+    _h="$(printf 'eidolon-%s:%s' "$1" "$_id" | sha256sum | cut -c1-12)"
+    printf '%02x:%s\n' $(((0x$(echo "$_h" | cut -c1-2) & 0xfe) | 2)) \
+        "$(echo "$_h" | cut -c3-12 | sed 's/../&:/g; s/:$//')"
 }
 
 open_nodes() {  # let Android's users open the profile's nodes, and note the old modes
@@ -164,7 +205,10 @@ apex_name() {  # MANIFEST FALLBACK: the module's name, apex_manifest.pb's first 
 }
 
 apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH<TAB>PARTITION
-    mkdir -p "$W/apex"
+    # Once for both containers; the lock is for two that start together.
+    X="$BASE/apex"
+    mkdir -p "$X"
+    exec 7> "$X.lock"; flock 7
     for f in "$R"/system/apex/*/apex_manifest.pb; do
         [ -f "$f" ] || continue
         d="${f%/*}"
@@ -173,11 +217,11 @@ apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH
     for f in "$R"/system/apex/*.apex "$R"/system/apex/*.capex "$R"/vendor/apex/*.apex "$R"/vendor/apex/*.capex; do
         [ -f "$f" ] || continue
         n="${f##*/}"; n="${n%.*}"
-        img="$W/apex/$n.img"
+        img="$X/$n.img"
         # The same name in another system is another module.
         sum="$(cksum < "$f")"
         if [ ! -s "$img" ] || [ "$(cat "$img.sum" 2>/dev/null)" != "$sum" ]; then
-            bsdtar -xOf "$f" apex_manifest.pb > "$W/apex/$n.pb" 2>/dev/null || true
+            bsdtar -xOf "$f" apex_manifest.pb > "$X/$n.pb" 2>/dev/null || true
             case "$f" in
                 *.capex) bsdtar -xOf "$f" original_apex | bsdtar -xOf - apex_payload.img > "$img.part" ;;
                 *) bsdtar -xOf "$f" apex_payload.img > "$img.part" ;;
@@ -186,8 +230,9 @@ apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH
             echo "$sum" > "$img.sum"
         fi
         case "$f" in "$R"/vendor/*) p=VENDOR ;; *) p=SYSTEM ;; esac
-        printf '%s\t%s\t%s\t%s\n' "$(apex_name "$W/apex/$n.pb" "$n")" "$img" "${f#"$R"}" "$p"
+        printf '%s\t%s\t%s\t%s\n' "$(apex_name "$X/$n.pb" "$n")" "$img" "${f#"$R"}" "$p"
     done
+    exec 7>&-
 }
 
 detach() {  # the loop devices of an earlier start
@@ -496,6 +541,7 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
             step stubs $(for kv in $STUBS; do echo "${kv%%=*}"; done)
         fi
         echo "on boot"
+        [ -z "$RC_BOOT" ] || printf '%s\n' "$RC_BOOT" | sed 's/^ */    /'
         [ "$HOLD" != 1 ] || { step boot; echo "on property:eidolon.services=1"; }
         for n in $START_BOOT; do launch "$n"; done
         # shellcheck disable=SC2086
@@ -592,6 +638,15 @@ start() {
     for b in binder hwbinder vndbinder; do
         [ -e "/dev/$b" ] || [ -L "/dev/$b" ] || ln -s "binderfs/$b" "/dev/$b"
     done
+    # The HAL host's binder is mounted here, where Arch's programs can open it
+    # too (only root: a user of Arch would have the same number as one of
+    # Android's, 1000 is its "system"), and bound into the container.
+    if [ "$INSTANCE" = hal ]; then
+        chmod 0700 "$W"
+        mkdir -p "$W/binderfs"
+        if [ -e "$W/binderfs/binder-control" ]; then umount -l "$W/binderfs" || die "cannot take down the old binder"; fi
+        mount -t binder binder "$W/binderfs" || die "no binder file system for the HAL host"
+    fi
     # Everything below happens in the new mount namespace only.
     # The Lineage root is read-only and lacks dirs that init needs
     # (/bootstrap-apex since Android 15, /tmp), so the container's / is a
@@ -606,7 +661,7 @@ start() {
     cat > "$W/ns.sh" <<'EOF'
 set -eu
 PATH=/bin:/sbin:/usr/bin:/usr/sbin; export PATH
-R="$4$1"; W="$4$2"; LIVE="$4"; BOOTCONFIG="$5"; TOOLS="$4$3"; PIDNS="$6"; PROPS_DEV="$7"; N="$W/root"
+R="$4$1"; W="$4$2"; LIVE="$4"; BOOTCONFIG="$5"; TOOLS="$4$3"; PIDNS="$6"; PROPS_DEV="$7"; CGNAME="$8"; N="$W/root"
 mkdir -p "$N"
 mount -t tmpfs -o mode=0755 root "$N"
 OWN="dev proc sys apex bootstrap-apex linkerconfig data mnt tmp"
@@ -642,7 +697,8 @@ mount -t tmpfs -o mode=0755 block "$N/dev/block"
 cp -a "$LIVE/dev/block/." "$N/dev/block/"
 mount -t ext4 -o nosuid,nodev,noatime "$LIVE$PROPS_DEV" "$N/dev/__properties__"
 # As in Android init.rc: binderfs makes its devices 0600 root.
-mount -t binder binder "$N/dev/binderfs"
+if [ -e "$W/binderfs/binder-control" ]; then mount --bind "$W/binderfs" "$N/dev/binderfs"
+else mount -t binder binder "$N/dev/binderfs"; fi
 chmod 0755 "$N/dev/binderfs"
 for b in binder hwbinder vndbinder; do chmod 0666 "$N/dev/binderfs/$b"; done
 mount -t proc proc "$N/proc"
@@ -658,15 +714,15 @@ mount --rbind "$LIVE/sys" "$N/sys"
 # "framework" refuses to run without both.
 rm -f "$W/isolated"
 cg="$LIVE/sys/fs/cgroup"
-if [ -e "$cg/cgroup.controllers" ] && mkdir -p "$cg/eidolon-android" && echo $$ > "$cg/eidolon-android/cgroup.procs" &&
-    mkdir -p "$cg/eidolon-android/apps" "$cg/eidolon-android/system" &&   # init expects them
-    mount --bind "$cg/eidolon-android" "$N/sys/fs/cgroup" &&
+if [ -e "$cg/cgroup.controllers" ] && mkdir -p "$cg/$CGNAME" && echo $$ > "$cg/$CGNAME/cgroup.procs" &&
+    mkdir -p "$cg/$CGNAME/apps" "$cg/$CGNAME/system" &&   # init expects them
+    mount --bind "$cg/$CGNAME" "$N/sys/fs/cgroup" &&
     [ -d "$N/sys/fs/bpf" ] && mount -t bpf bpf "$N/sys/fs/bpf"; then
     : > "$W/isolated"
     # A crash loop inside (crash_dump spawning crash_dump took all the memory
     # on 2026-12-22) stays inside: half the RAM (Android's kernels have no pids controller).
     read -r _ kb _ < "$LIVE/proc/meminfo"
-    echo $((kb * 512)) > "$cg/eidolon-android/memory.max" 2>/dev/null || true
+    echo $((kb * 512)) > "$cg/$CGNAME/memory.max" 2>/dev/null || true
 fi
 # init must start with SELinux off (an empty dir here): with selinuxfs
 # in view its property checks fail, as no policy is loaded. The
@@ -714,11 +770,11 @@ EOF
     # shellcheck disable=SC2086
     if [ -d "/proc/1/root$BASE/rootfs" ]; then
         setsid setpriv --bounding-set=-sys_boot,-sys_time chroot /proc/1/root /usr/bin/unshare -m $ns --propagation private \
-            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" "" "$BOOTCONFIG" "$PIDNS" "$PROPS_DEV" >> "$LOG" 2>&1 < /dev/null &
+            /bin/sh "$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" "" "$BOOTCONFIG" "$PIDNS" "$PROPS_DEV" "${CG##*/}" >> "$LOG" 2>&1 < /dev/null &
     elif [ -d "/proc/1/root/newroot$BASE/rootfs" ]; then
         PATH=/bin:/sbin:/usr/bin:/usr/sbin setsid setpriv --bounding-set=-sys_boot,-sys_time chroot /proc/1/root \
             /bin/busybox unshare -m $ns --propagation private \
-            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" /newroot "$BOOTCONFIG" "$PIDNS" "$PROPS_DEV" >> "$LOG" 2>&1 < /dev/null &
+            /bin/busybox sh "/newroot$W/ns.sh" "$BASE/rootfs" "$W" "${INITRC%/*}" /newroot "$BOOTCONFIG" "$PIDNS" "$PROPS_DEV" "${CG##*/}" >> "$LOG" 2>&1 < /dev/null &
     else
         die "cannot find $BASE/rootfs under /proc/1/root or /proc/1/root/newroot"
     fi
@@ -756,7 +812,7 @@ kill_rest() {  # what still has the container's / as its root
 
 stop() {
     rm -f "$W/watchdog"
-    [ -e "$UNLOADED" ] || rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
+    [ "$INSTANCE" = hal ] || [ -e "$UNLOADED" ] || rm -f "$APPS"/eidolon-android-*.desktop "$ICONS"/*.png
     { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true   # a frozen init cannot stop
     if running; then
         p="$(pid)"
@@ -778,10 +834,15 @@ stop() {
     [ ! -d "$CG" ] || find "$CG" -depth -type d -exec rmdir {} + 2>/dev/null || true
     detach
     close_nodes
-    for b in binder hwbinder vndbinder; do
-        [ "$(readlink "/dev/$b" 2>/dev/null)" = "binderfs/$b" ] && rm -f "/dev/$b"
-    done
-    rmdir /dev/binderfs 2>/dev/null || true
+    if [ -e "$W/binderfs/binder-control" ]; then umount -l "$W/binderfs" || true; fi
+    # /dev is one for both containers. Without this folder the other's binder
+    # would be gone too: rmdir takes down what another namespace mounted on it.
+    if ! other_running; then
+        for b in binder hwbinder vndbinder; do
+            [ "$(readlink "/dev/$b" 2>/dev/null)" = "binderfs/$b" ] && rm -f "/dev/$b"
+        done
+        rmdir /dev/binderfs 2>/dev/null || true
+    fi
     say "stopped"
 }
 
@@ -1095,6 +1156,9 @@ open_app() {  # PACKAGE: its window and its first screen
     inside /system/bin/cmd activity start-activity $launch --display "$id" -n "$act"
 }
 
+if [ "$INSTANCE" = hal ]; then
+    case "${1:-}" in start|stop|status|exec) ;; *) die "usage: eidolon-android-mini --hal start|stop|status|exec CMD..." ;; esac
+fi
 case "${1:-}" in
     start) start ;;
     freeze) freeze ;;

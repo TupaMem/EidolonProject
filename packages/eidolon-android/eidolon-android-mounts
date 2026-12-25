@@ -12,6 +12,9 @@
 #                               together under $BASE/rootfs
 #   eidolon-android-mounts stop    undo all of it
 #
+# Two containers use this root: the apps' one and the HAL host
+# (EIDOLON_ANDROID_USER=hal). The first start mounts it, the last stop undoes it.
+#
 # A folder with system.img and vendor.img (EIDOLON_ANDROID_IMAGES, or
 # /var/lib/eidolon/android/images when it has them) is used instead of super:
 # our own Android, from scripts/host/eidolon-android-images.sh. system_ext.img,
@@ -48,6 +51,12 @@ PARTS="vendor odm vendor_dlkm system_dlkm eidolon_extra"
 OPTIONAL="eidolon_extra"
 # profile: GPT partitions (not in super) and where they go in the root.
 RAW_PARTS="dsp:vendor/dsp"
+# profile: the same for the Bluetooth chip's firmware (FAT, whose short names
+# Android wants in lower case), and how its files are called.
+BT_PART="bluetooth:vendor/bt_firmware"
+BT_FILES="*btfw*.tlv"
+FIRMWARE="${EIDOLON_ANDROID_FIRMWARE:-/usr/lib/firmware}"
+USERS="$BASE/users"; USER_NAME="${EIDOLON_ANDROID_USER:-apps}"
 # Where each one goes inside the GSI root (system-as-root layout).
 target() {
     case "$1" in
@@ -139,6 +148,28 @@ raw_parts() {  # the phone's own firmware partitions, into the root
     done
 }
 
+bt_firmware() {  # the first there is: bluetooth.img, the phone's partition, the files a live root carries
+    p="${BT_PART%%:*}"; t="$BASE/rootfs/${BT_PART#*:}"
+    [ -d "$t" ] || return 0
+    if [ -n "$IMAGES" ] && [ -e "$IMAGES/$p.img" ]; then
+        "$MOUNT" -o ro,nodev,nosuid,shortname=lower "$IMAGES/$p.img" "$t" || echo "eidolon-android-mounts: cannot mount $p.img" >&2
+        return 0
+    fi
+    d=""
+    [ -z "$SLOT" ] || d="$(part_dev "$p$SLOT")"
+    if [ -n "$d" ]; then
+        map_raw "$p" "$d"
+        "$MOUNT" -o ro,nodev,nosuid,shortname=lower "$MAPPED" "$t" || echo "eidolon-android-mounts: cannot mount $p" >&2
+        return 0
+    fi
+    # shellcheck disable=SC2086 # a pattern
+    set -- "$FIRMWARE"/$BT_FILES
+    [ -e "$1" ] || return 0
+    mkdir -p "$BASE/$p/image"
+    "$MOUNT" --bind -o ro "$BASE/$p" "$t" && "$MOUNT" --bind -o ro "$FIRMWARE" "$t/image" ||
+        echo "eidolon-android-mounts: cannot place the $p firmware" >&2
+}
+
 overlays() {
     for rel in $(overlay_files); do
         [ -f "$BASE/rootfs/$rel" ] || die "the GSI has no /$rel to replace"
@@ -158,6 +189,7 @@ start_images() {
     # A PC has no slot and no dsp partition.
     SLOT="$( (slot) 2>/dev/null || true)"
     [ -z "$SLOT" ] || raw_parts
+    bt_firmware
     overlays
     echo "eidolon-android-mounts: images of $IMAGES ready under $BASE/rootfs"
 }
@@ -189,6 +221,7 @@ start() {
             || die "cannot add the extra APEXes"
     fi
     raw_parts
+    bt_firmware
     overlays
     [ -d "$BASE/rootfs/data" ] || die "the GSI has no /data"
     "$MOUNT" --bind "$DATA" "$BASE/rootfs/data" || die "cannot mount /data"
@@ -204,7 +237,8 @@ stop() {
             "$UMOUNT" "$m" || rc=1
         fi
     done
-    for m in "$BASE/rootfs/data" "$BASE/rootfs/vendor/dsp" "$BASE/dsp" "$BASE/rootfs/system/apex" \
+    for m in "$BASE/rootfs/data" "$BASE/rootfs/vendor/bt_firmware/image" "$BASE/rootfs/vendor/bt_firmware" \
+             "$BASE/rootfs/vendor/dsp" "$BASE/dsp" "$BASE/rootfs/system/apex" \
              "$BASE/rootfs/system_dlkm" "$BASE/rootfs/vendor_dlkm" "$BASE/rootfs/odm" "$BASE/rootfs/vendor" \
              "$BASE/rootfs/system_ext" "$BASE/rootfs/product" \
              "$BASE/eidolon_extra" "$BASE/system_dlkm" "$BASE/vendor_dlkm" "$BASE/odm" "$BASE/vendor" \
@@ -213,7 +247,7 @@ stop() {
             "$UMOUNT" "$m" || rc=1
         fi
     done
-    for p in dsp eidolon_extra system_dlkm vendor_dlkm odm vendor system; do
+    for p in bluetooth dsp eidolon_extra system_dlkm vendor_dlkm odm vendor system; do
         if [ -e "$DEV/mapper/eidolon-$p" ]; then
             "$DMSETUP" remove "eidolon-$p" || rc=1
         fi
@@ -221,8 +255,34 @@ stop() {
     return $rc
 }
 
+others() {  # another container still uses the root
+    for u in "$USERS"/*; do
+        [ -e "$u" ] && [ "${u##*/}" != "$USER_NAME" ] && return 0
+    done
+    return 1
+}
+
+first_start() {
+    if others && grep -q " $BASE/rootfs " "$PROC/self/mounts" 2>/dev/null; then
+        echo "eidolon-android-mounts: $BASE/rootfs is there already, shared"
+    else
+        start
+    fi
+    mkdir -p "$USERS"
+    : > "$USERS/$USER_NAME"
+}
+
+last_stop() {
+    rm -f "$USERS/$USER_NAME"
+    ! others || return 0
+    stop
+}
+
+mkdir -p "$BASE"
+exec 7> "$BASE/mounts.lock"
+flock 7
 case "${1:-}" in
-    start) start ;;
-    stop) stop ;;
+    start) first_start ;;
+    stop) last_stop ;;
     *) die "usage: eidolon-android-mounts start|stop" ;;
 esac

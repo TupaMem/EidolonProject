@@ -75,7 +75,7 @@ LOCAL_REPO="${EIDOLON_LOCAL_REPO:-/var/lib/eidolon/repo}"
 PACMAN_CONF="${EIDOLON_PACMAN_CONF:-/etc/pacman.conf}"
 # profile: sets that still set something up once their packages are in:
 # SET:TOOL, space separated; the installer runs "TOOL setup SET"
-SET_SETUP="${EIDOLON_SET_SETUP:-desktop:eidolon-desktop hyprland:eidolon-desktop screen:eidolon-desktop android:eidolon-android-fetch}"
+SET_SETUP="${EIDOLON_SET_SETUP:-desktop:eidolon-desktop hyprland:eidolon-desktop screen:eidolon-desktop android:eidolon-android-fetch bluetooth:eidolon-android-fetch}"
 
 RUN=/run/eidolon
 ST="$RUN/install.state"

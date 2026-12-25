@@ -5,7 +5,7 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=13
+pkgrel=14
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(aarch64 x86_64)
 url="https://github.com/TupaMem/EidolonProject"
@@ -17,15 +17,15 @@ optdepends=('eidolon-modules: load the vendor modules at boot (installed system)
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
         init.eidolon.rc profile-qcom.conf profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
         eidolon-android-selabel.c trim.list
-        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service)
+        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service eidolon-android-hal.service)
 # tools/pkg-sums.py writes these after a change.
-sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
+sha256sums=('50979a3435a76b5f674bacda2da7f31970ecfd0dab959616ab7cd66678f0cad7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
-            '9edad76fd2fb6499a191d0ac47339f6bc0cdeede9eb2d9199ae0a10edadabb69'
+            '412855bb14bf0b34a75e414fdb87e1ae6bde3642fb8faccf818f74167582b396'
             '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
             '959de9b66361e33aa30315e2015661e84f1f3907a899422814d5769e024120a3'
             '93f5dbe7e91f802c63b8b14f3972f317c465949187f997957121070dcf29a761'
-            '385d832d7f9164d5b64429331ae8da1147891eb581557a915a98ceab633042f6'
+            '3c830c6b38d71c4719466a0758983a73605682d44682a6f1df991f66d47a4bb8'
             'c5376e1fee587b877ca567d5bb32fecda6b6206496618c62b210afe092c28f5c'
             '066ed5312e4320c843958bf71df240bd6ebc34f06e0e94e72539714dbc91e58e'
             '4f3d4c9abffd7125fffeecc32e51a874e38fabdd076b17aa2c30f482be1b1577'
@@ -36,7 +36,8 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '2f419423770817efc23da6cefd48a0dc6b19ccf98128967d3614ad4ccc362b79'
             '2e3ff433adc8f7a763eb4b0980f3c61deedb7dcea9ca6fa77b2369d2f80073ff'
             '6405794510546c1618fc68c457cc79a503ebdfcf3ac27369c9ac26112fc75010'
-            '5a16e2410842713cbbac19c36e200f88cb3d3d40674f25ac2f329e107cc646f2')
+            '5a16e2410842713cbbac19c36e200f88cb3d3d40674f25ac2f329e107cc646f2'
+            '5a9151f9d9f01ec2784ad20468c8533a691b0dac9b835a65c979210439a4186b')
 options=(!strip !debug)
 
 build() {
@@ -62,6 +63,7 @@ package() {
     install -d "$pkgdir/usr/lib/systemd/system/sockets.target.wants"
     ln -s ../eidolon-android-ctl.socket "$pkgdir/usr/lib/systemd/system/sockets.target.wants/"
     install -Dm644 eidolon-android-mini.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service"
+    install -Dm644 eidolon-android-hal.service "$pkgdir/usr/lib/systemd/system/eidolon-android-hal.service"
     install -Dm644 trim.list "$pkgdir/usr/lib/eidolon/android/trim.list"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"

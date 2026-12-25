@@ -78,6 +78,9 @@ if ! command -v nmcli >/dev/null; then row networkmanager none "not installed ye
 elif nmcli -t -f RUNNING general 2>/dev/null | grep -q running; then
     row networkmanager ok "running; $(nmcli -t -f DEVICE,STATE device 2>/dev/null | grep "^$WIFI_IF:" | cut -d: -f2-)"
 else row networkmanager fail "installed, not running"; fi
+if ! command -v eidolon-bluetooth >/dev/null; then row bluetooth none "eidolon-bluebinder not installed (docs/BLUETOOTH.md)"
+elif bt="$(eidolon-bluetooth status 2>&1)"; then row bluetooth ok "$(printf '%s\n' "$bt" | tail -n 1 | tr -s ' ')"
+else row bluetooth none "$(printf '%s\n' "$bt" | tr -s ' ' | paste -sd ';')"; fi
 
 hot=""; hv=0
 for z in /sys/class/thermal/thermal_zone*; do
