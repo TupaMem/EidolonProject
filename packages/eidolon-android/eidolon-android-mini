@@ -229,7 +229,7 @@ apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH
         d="${f%/*}"
         printf '%s\t%s\t%s\t%s\n' "$(apex_name "$f" "${d##*/}")" - "${d#"$R"}" SYSTEM
     done
-    for f in "$R"/system/apex/*.apex "$R"/system/apex/*.capex "$R"/vendor/apex/*.apex "$R"/vendor/apex/*.capex; do
+    for f in "$R"/system/apex/*.apex "$R"/system/apex/*.capex "$R"/vendor/apex/*.apex "$R"/vendor/apex/*.capex "$R"/product/apex/*.apex; do
         [ -f "$f" ] || continue
         n="${f##*/}"; n="${n%.*}"
         img="$W/apex/$n.img"
@@ -244,7 +244,7 @@ apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH
             mv "$img.part" "$img"
             echo "$sum" > "$img.sum"
         fi
-        case "$f" in "$R"/vendor/*) p=VENDOR ;; *) p=SYSTEM ;; esac
+        case "$f" in "$R"/vendor/*) p=VENDOR ;; "$R"/product/*) p=PRODUCT ;; *) p=SYSTEM ;; esac
         printf '%s\t%s\t%s\t%s\n' "$(apex_name "$W/apex/$n.pb" "$n")" "$img" "${f#"$R"}" "$p"
     done
 }

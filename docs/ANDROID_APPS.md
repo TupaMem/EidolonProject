@@ -93,6 +93,27 @@ takes them instead of `super`. The check script does both. On the phone on
 2026-12-22 every step passed this way. Not done yet: the installer putting
 these images on the phone.
 
+### Google's services
+
+LineageOS comes without them. `EIDOLON_GAPPS=1` makes the images script add
+Play services and the Play Store from a pinned MindTheGapps release
+(`scripts/host/gapps.list` says what is kept). Images that exist already are
+reused: remove the folder first (`~/.cache/eidolon/android-images`).
+
+```sh
+EIDOLON_GAPPS=1 bash scripts/host/eidolon-android-images.sh LINEAGE_ZIP OUT
+```
+
+Google does not know this Android, so the Play Store says the device is not
+certified until its ID is registered at <https://www.google.com/android/uncertified/>.
+The ID, with the container running (its `/data` is in RAM, so a new start
+gives a new ID to register):
+
+```sh
+sqlite3 /proc/$(pgrep -o system_server)/root/data/data/com.google.android.gsf/databases/gservices.db \
+    "select value from main where name = 'android_id'"
+```
+
 ## The same result every time
 
 **Building.** `android-tools.lock` pins the NDK, the SDK's aidl, the AOSP tag

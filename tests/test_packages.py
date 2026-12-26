@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from xml.etree import ElementTree
 from pathlib import Path
 
@@ -946,6 +947,19 @@ screen off; screen on
             r = self.lib("apexes\n", env)
             self.assertEqual([l.split("\t")[0] for l in r.stdout.splitlines()],
                              ["com.android.art", "com.android.vndk.v33"], r.stderr)
+
+    def test_a_product_apex_is_found_too(self):   # Google's Play services are one
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            d = t / "android/rootfs/product/apex"
+            d.mkdir(parents=True)
+            with zipfile.ZipFile(d / "gms.apex", "w") as z:
+                z.writestr("apex_manifest.pb", b"\n\x0ecom.google.gms\x10\x01")
+                z.writestr("apex_payload.img", b"image")
+            r = self.lib("apexes\n", env)
+            name, _, path, part = r.stdout.strip().split("\t")
+            self.assertEqual((name, path, part), ("com.google.gms", "/product/apex/gms.apex", "PRODUCT"), r.stderr)
 
     def test_the_machines_own_settings_win(self):
         with tempfile.TemporaryDirectory() as temp:

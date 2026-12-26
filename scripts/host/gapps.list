@@ -1,0 +1,18 @@
+# Google's services for the container, repackaged from MindTheGapps: the release
+# eidolon-android-images.sh takes with EIDOLON_GAPPS=1, and what it keeps of it
+# (paths under the zip's system/). Left out: the Google app and assistant, speech,
+# TalkBack, setup wizard, Wellbeing, Family Link, Restore, Android Auto, the
+# Calendar, Contacts and Exchange sync adapters. Google's apps are not ours to
+# publish: they are downloaded on your PC, never put in this repo or a release.
+url https://github.com/MindTheGapps/17.0.0-arm64/releases/download/MindTheGapps-17.0.0-arm64-20261127_104311/MindTheGapps-17.0.0-arm64-20261127_104311.zip
+sha256 3e4cbb79d9b5caf74ebbbfaacf2097a59c48ad9432eaeff4c879842fda3bbd75
+# Play services (GmsCore is inside), Play Store, their account framework.
+product/apex/com.google.android.gmssystem.prodvic.apex
+product/priv-app/Phonesky/*
+system_ext/priv-app/GoogleServicesFramework/*
+# Permissions and settings for them; what names an absent app does nothing.
+product/etc/*
+system_ext/etc/*
+product/overlay/GmsOverlay.apk
+product/overlay/GmsSettingsOverlay.apk
+product/overlay/GmsSettingsProviderOverlay.apk

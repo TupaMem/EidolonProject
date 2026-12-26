@@ -4,6 +4,9 @@
 #
 #   bash scripts/host/eidolon-android-images.sh LINEAGE_ZIP OUT
 #
+# EIDOLON_GAPPS=1 adds Google's Play services and Store (scripts/host/gapps.list);
+# EIDOLON_GAPPS=FILE takes that release's zip from FILE instead of downloading it.
+#
 # OUT gets system, system_ext, product, vendor and odm as .img files (erofs),
 # for EIDOLON_ANDROID_IMAGES. Needs fakeroot, erofs-utils and e2fsprogs.
 set -euo pipefail
@@ -11,6 +14,18 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ZIP="$1"; OUT="$2"; W="$OUT.part"
 for t in fakeroot mkfs.erofs fsck.erofs debugfs; do command -v "$t" >/dev/null || { echo "[!] needs $t" >&2; exit 1; }; done
+LIST="$HERE/scripts/host/gapps.list"; GAPPS=""
+if [ "${EIDOLON_GAPPS:-0}" != 0 ]; then
+    command -v unzip >/dev/null || { echo "[!] needs unzip" >&2; exit 1; }
+    url="$(sed -n 's/^url //p' "$LIST")"; GAPPS="$EIDOLON_GAPPS"
+    if [ "$GAPPS" = 1 ]; then
+        GAPPS="${XDG_CACHE_HOME:-$HOME/.cache}/eidolon/gapps/${url##*/}"
+        [ -f "$GAPPS" ] || { mkdir -p "${GAPPS%/*}"; curl -fL -o "$GAPPS.part" "$url" && mv -- "$GAPPS.part" "$GAPPS"; }
+    fi
+    echo "$(sed -n 's/^sha256 //p' "$LIST")  $GAPPS" | sha256sum -c --quiet >&2 ||
+        { echo "[!] $GAPPS is not the release gapps.list names" >&2; exit 1; }
+    GAPPS="$(realpath -- "$GAPPS")"
+fi
 rm -rf -- "$W"; mkdir -p "$W/raw"
 PYTHONDONTWRITEBYTECODE=1 python3 - "$HERE/scripts/lineage" "$ZIP" "$W/raw" <<"PY"
 import pathlib, sys, zipfile
@@ -48,11 +63,18 @@ fakeroot sh -euc '
             [ "$p" != system ] || t="system/$t"
             rm -rf -- $t
         done < "$2"
+        if [ -n "$3" ]; then
+            while read -r t; do
+                case "$t" in "$p"/*) unzip -qo "$3" "system/$t" -d gapps ;; esac
+            done < "$4"
+            if [ -d "gapps/system/$p" ]; then chmod -R a+rX gapps; cp -r "gapps/system/$p/." "$p/"; fi
+        fi
         mkfs.erofs --quiet -zlz4hc "$p.img" "$p"
         rm -rf "$p" "raw/$p.img"
     done
+    rm -rf gapps
     mv raw/vendor.img . && rmdir raw
     sha256sum ./*.img > SHA256SUMS
-' sh "$W" "$HERE/packages/eidolon-android/trim.list"
+' sh "$W" "$HERE/packages/eidolon-android/trim.list" "$GAPPS" "$LIST"
 rm -rf -- "$OUT"; mv -- "$W" "$OUT"
 du -sh "$OUT"
