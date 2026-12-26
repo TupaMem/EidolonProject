@@ -394,9 +394,20 @@ android_shown() {
     done
     return 1
 }
+# Data for a sleeping Android (a push, or a server that wants an answer), seen
+# by the counting rule eidolon-android-mini sets for its network.
+PACKETS=""
+pushed() {
+    local n r=1
+    n="$(iptables-legacy -w 2 -t mangle -L FORWARD -vnx 2>/dev/null | awk '/eidolon0/ && /length 80:/ { print $1; exit }')"
+    [ -z "$n" ] || [ -z "$PACKETS" ] || [ "$n" = "$PACKETS" ] || r=0
+    PACKETS=$n
+    return $r
+}
 # The small Android sleeps when nobody can see it: the screen is dark or none of
 # its windows is on screen, for ANDROID_AFTER seconds (0: never). Sound, the
-# microphone and Bluetooth run on. $1: the screen is dark.
+# microphone and Bluetooth run on. Data from the network wakes it for a few
+# seconds. $1: the screen is dark.
 android_sleep() {
     if [ "$1" = 0 ] && android_shown; then
         AIDLE=""
@@ -404,6 +415,11 @@ android_sleep() {
         return 0
     fi
     [ "$ANDROID_AFTER" -gt 0 ] || return 0
+    if pushed && android_frozen; then
+        timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake for the network"
+        AIDLE=$((NOW - ANDROID_AFTER + 8))
+        return 0
+    fi
     [ -n "$AIDLE" ] || AIDLE=$NOW
     [ $((NOW - AIDLE)) -ge "$ANDROID_AFTER" ] && ! android_frozen || return 0
     # Its first sleep takes half a minute: not in the way of the limits.
@@ -538,6 +554,8 @@ daemon() {
             android_unload
             # A window that opens sends no event: look often while the screen is on.
             [ "$is_dark" = 1 ] || [ "$pause" -le 2 ] || pause=2
+            # Data for it arrives without an event too.
+            ! android_frozen || [ "$pause" -le 2 ] || pause=2
             # Asleep behind another workspace: awake within a second of its return.
             if [ "$is_dark" = 0 ] && android_frozen && android_window; then pause=1; fi
         fi

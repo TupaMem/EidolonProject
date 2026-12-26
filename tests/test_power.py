@@ -123,7 +123,9 @@ class PowerTests(unittest.TestCase):
         (t / "run-user/1000/hypr").mkdir(parents=True)
         (t / "android/mini").mkdir(parents=True)
         self.p.put("ws", 1)
-        for f in (mini, t / "bin/pgrep", t / "bin/hyprctl"):
+        (t / "bin/iptables-legacy").write_text(f'#!/bin/sh\necho "$(cat {t}/packets) 0 tcp -- * eidolon0 length 80:65535"\n')
+        self.p.put("packets", 0)
+        for f in (mini, t / "bin/pgrep", t / "bin/hyprctl", t / "bin/iptables-legacy"):
             f.chmod(0o755)
         self.p.put("cg/cgroup.freeze", 0)
         self.p.put("window", "")
@@ -142,6 +144,9 @@ class PowerTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertFalse((t / "android/mini/frozen").exists())
         self.p.put("ws", 2)   # its window is left on another workspace
+        frozen("1")
+        self.p.put("packets", 1)   # data for it: awake, then asleep again
+        frozen("0")
         frozen("1")
         self.p.put("ws", 1)
         frozen("0")

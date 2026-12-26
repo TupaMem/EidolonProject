@@ -222,6 +222,12 @@ microphone and Bluetooth keep working; apps post no notification and play
 nothing meanwhile. What those three run inside Android starts with
 `eidolon-android-mini keep`, which does not count as work that holds Android awake.
 
+Data from the network wakes it for 8 seconds: a rule counts the packets for
+Android (`iptables-legacy -t mangle -L FORWARD -v`) and the daemon looks every
+1-2 s. So an app's own push connection stays open and its notification arrives.
+Not while the whole phone is suspended, and not for apps whose level was
+unloaded.
+
 Freezing all of it (before 2026-12-26) let Android's watchdog kill
 `system_server` after 8 minutes; the daemon puts the watchdog off before the
 first freeze. Not yet tried over hours.

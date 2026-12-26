@@ -1077,8 +1077,7 @@ wake() {  # Android's screen on, past the empty lock screen
 thaw() {
     running || die "not running"
     frozen || return 0
-    unfreeze
-    wake
+    unfreeze   # it was never told to sleep: no key to wake it, and a push costs no new process
 }
 
 session() {  # CMD: in the Wayland session on the phone, as its user
@@ -1190,13 +1189,14 @@ net() {
         iptables-legacy -w -t "$t" -C "$c" "$@" 2>/dev/null || iptables-legacy -w -t "$t" -A "$c" "$@"
     }
     ipt nat POSTROUTING -s 10.86.0.0/24 ! -o eidolon0 -j MASQUERADE &&
+        ipt mangle FORWARD -o eidolon0 -p tcp -m conntrack --ctstate ESTABLISHED -m length --length 80:65535 &&
         ipt filter INPUT -i eidolon0 -p udp --dport 67 -j ACCEPT && ipt filter INPUT -i eidolon0 -j DROP || return 1
     pgrep -f 'dnsmasq .*--interface=eidolon0' > /dev/null && return 0
     # Android's build of it reads commands on stdin and spins once that ends: a pipe
     # with no other end to close.
     [ -p "$W/dhcp.in" ] || mkfifo "$W/dhcp.in"
     ( inside /system/bin/dnsmasq --keep-in-foreground --no-resolv --no-poll --port=0 --user=root --interface=eidolon0 --bind-interfaces \
-        --dhcp-authoritative --dhcp-range=10.86.0.2,10.86.0.9,1h --dhcp-option=6,1.1.1.1,8.8.8.8 --dhcp-leasefile=/data/local/tmp/leases --pid-file=/data/local/tmp/dnsmasq.pid
+        --dhcp-authoritative --dhcp-range=10.86.0.2,10.86.0.9,infinite --dhcp-option=6,1.1.1.1,8.8.8.8 --dhcp-leasefile=/data/local/tmp/leases --pid-file=/data/local/tmp/dnsmasq.pid
     ) <> "$W/dhcp.in" > "$W/dhcp.log" 2>&1 8>&- 9>&- &
 }
 
@@ -1234,6 +1234,7 @@ notifications() {  # until the apps level stops (eidolon-android-notify.service)
             IFS=, read -r uid _ pkg id tag user _ <<EOF
 ${line#*): \[}
 EOF
+            [ "$tag" != NULL ] || tag=null   # as the record's key spells no tag
             sleep 0.5   # logged before the record is there
             show_note "$user|$pkg|$id|$tag|$uid"
         done
