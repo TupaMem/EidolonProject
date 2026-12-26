@@ -729,6 +729,15 @@ awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
         package = (self.PKG / "PKGBUILD").read_text()
         self.assertIn("ln -s ../eidolon-android-mini.service", package)
         self.assertNotIn("ln -s ../eidolon-android-apps.service", package)
+        # the menu has the image's apps although the apps level has not run
+        seeds = sorted((ROOT / "packages/eidolon-android").glob("eidolon-android-*.desktop"))
+        self.assertTrue(seeds)
+        for seed in seeds:
+            app = seed.stem.removeprefix("eidolon-android-")
+            self.assertIn(f"Exec=eidolon-android-app {app}\n", seed.read_text())
+            self.assertIn(f"Icon=/usr/share/eidolon/android-apps/{app}.png\n", seed.read_text())
+            self.assertTrue(seed.with_name(f"{app}.png").is_file())
+            self.assertIn(f"{seed.name} {app}.png", package)
 
     def test_trim_list_stays_inside_android(self):
         lines = [x for x in (self.PKG / "trim.list").read_text().splitlines() if x and not x.startswith("#")]

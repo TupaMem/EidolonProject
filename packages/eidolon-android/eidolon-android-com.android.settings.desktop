@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Android
+Exec=eidolon-android-app com.android.settings
+Icon=/usr/share/eidolon/android-apps/com.android.settings.png

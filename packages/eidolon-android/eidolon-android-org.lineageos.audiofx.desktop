@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AudioFX
+Comment=Android
+Exec=eidolon-android-app org.lineageos.audiofx
+Icon=/usr/share/eidolon/android-apps/org.lineageos.audiofx.png

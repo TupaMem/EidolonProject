@@ -19,7 +19,7 @@ source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidol
         init.eidolon.rc profile-qcom.conf pre-init-qcom.sh profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
         eidolon-android-selabel.c trim.list
         eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service eidolon-android-apps.service
-        eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf eidolon-mic.service)
+        eidolon-android-com.android.documentsui.desktop com.android.documentsui.png eidolon-android-com.android.settings.desktop com.android.settings.png eidolon-android-org.lineageos.audiofx.desktop org.lineageos.audiofx.png eidolon-android-org.lineageos.recorder.desktop org.lineageos.recorder.png eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf eidolon-mic.service)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
@@ -39,14 +39,21 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '2f419423770817efc23da6cefd48a0dc6b19ccf98128967d3614ad4ccc362b79'
             '2e3ff433adc8f7a763eb4b0980f3c61deedb7dcea9ca6fa77b2369d2f80073ff'
             'e1512b9aa7e65020d030110c66b6e09c28f1f42e4a1eb4ef756ec522a6d48fbb'
-            'eab4c89a9ce2aef546c97d5d2c428d130ce78ec717ad5b4891165b5dbdd9a297'
+            '1cd4feb34c7d95cf5abe3d5af182b3b1e049d65e4aebabd8d1f829a5b4351a46'
             '89bbf5381b09da83206dd2c1800fa80aab99d41e82dc7f94f72c078b148f75d4'
+            '807ddf869e48fb6f7679466ce4cd09694e33e0d62be36f090af16c5f0e113d59'
+            '222adfb1534e4eb05a68ea2d07315cbeec1aaee07c2ab74c17356e118c5f4f15'
+            '5132cf86e6c344221cca542301329dddb936b92fd7eb3e7705ffc7da0022de15'
+            '5434a744106de12b072540f0cffbb88b0eb1733262971e7eafaa0a2b2527db6c'
+            '56584730e16eb737bee5a6dbe2fe31365b5c3aa65ea9df9844785d9b0e4407c4'
+            'f53dfca7798c20edb0c68c9171ff6515e4ff0f8ff51649e824ca5df36c5b6885'
+            'f43f3f01a10f8d92b98ba305dedc17600cdbfd8b52578e449e5789a2827f6c26'
+            '8403602ba26a3de2941f51b9b3d88bf9eac0711c021a57fbeab004569ff3188b'
             '15907a1dc75a23b1e42248372840f563fc6aadef705f418e72e301dd912c89d4'
             'c12f7b51e72991c6a7a862bc3c3271807c3ce724d25f6ad29675af1bd9770023'
             '8b7c29bac6e261ca0a0ebc6fe3b67dee9525fea296432bb8b2278250383393b9'
             '9f5ef8f44118fe708fc146f710ae695ab961b7387fb08fa6957b2d0dd544a65c'
             '19422823d09d58d356c4147fe902578e06c8479ac01703dfc6d1ae39b5a42431')
-options=(!strip !debug)
 
 build() {
     # For Android's bionic, not this system: no libc, raw system call.
@@ -84,6 +91,9 @@ package() {
     install -Dm644 eidolon-sound.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/eidolon-sound.conf"
     install -Dm644 eidolon-sound.pipewire.conf "$pkgdir/usr/share/pipewire/pipewire.conf.d/50-eidolon-sound.conf"
     install -Dm644 eidolon-sound.wireplumber.conf "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/50-eidolon-sound.conf"
+    # Menu entries of the trimmed image's apps, there without Android having run: the HAL
+    # level copies them (not owned by the package in /usr/share/applications: Android rewrites them).
+    install -Dm644 -t "$pkgdir/usr/share/eidolon/android-apps" *.desktop com.*.png org.*.png
     install -Dm644 trim.list "$pkgdir/usr/lib/eidolon/android/trim.list"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"

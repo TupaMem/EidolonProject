@@ -556,6 +556,11 @@ install_bg() {
             return 1
         fi
         logv "stage setup: $(( $(date +%s) - t_stage ))s"
+        # Under a systemd that already runs, a new unit waits for a boot, and this root
+        # is gone after one: start the container now.
+        if [ -d /run/systemd/system ] && systemctl cat eidolon-android-mini >/dev/null 2>&1; then
+            systemctl daemon-reload && systemctl start --no-block eidolon-android-mini || logv "the Android container did not start"
+        fi
         logv "install: done in $(( $(date +%s) - t_start ))s"
         # No systemd to come (busybox stays PID 1): the chosen desktop takes
         # the screen now. The screen ends, screen-run starts again and finds

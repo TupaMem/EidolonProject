@@ -20,6 +20,8 @@ ExecStartPre=-/usr/lib/eidolon/eidolon-android-mini stop
 ExecStartPre=-/usr/lib/eidolon/eidolon-android-mounts stop
 ExecStartPre=/usr/lib/eidolon/eidolon-android-mounts start
 ExecStart=/usr/lib/eidolon/eidolon-android-mini start
+# The menu entries of the image's apps, unless Android has written its own.
+ExecStartPost=-/bin/sh -c 'cp -n /usr/share/eidolon/android-apps/*.desktop /usr/share/applications/'
 ExecStop=/usr/lib/eidolon/eidolon-android-mini stop
 ExecStopPost=-/usr/lib/eidolon/eidolon-android-mini stop
 ExecStopPost=-/usr/lib/eidolon/eidolon-android-mounts stop

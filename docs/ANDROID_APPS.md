@@ -46,6 +46,10 @@ the drivers, the sound server and what Arch plays go on. `/data` and the
 APEXes stay, so installed apps survive and the next start is no first boot.
 `systemctl enable eidolon-android-apps` has the apps there from boot.
 
+The menu has the image's own apps before the apps level has ever run: the package
+ships their entries and the HAL level copies them. Android writes its own list over
+them each time it starts.
+
 If Android's init ends, systemd starts the container again (three times in 15
 minutes), and with it sound and Bluetooth. **The second start of the apps level
 in one container has not run on a phone yet** (2026-12-25). If it does not come up:

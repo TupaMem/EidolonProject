@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Recorder
+Comment=Android
+Exec=eidolon-android-app org.lineageos.recorder
+Icon=/usr/share/eidolon/android-apps/org.lineageos.recorder.png

@@ -341,7 +341,7 @@ class InstallerBuildsTests(unittest.TestCase):
             r = installer("profiles", env)
             self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, modem, Bluetooth, GPU driver\tpkgs", r.stdout)
             self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", r.stdout)
-            self.assertIn("android\t0\tAndroid: sound and apps in windows (test)\tpkgs", r.stdout)
+            self.assertIn("android\t1\tAndroid: sound and apps in windows (test)\tpkgs", r.stdout)
             r = installer("to_build $(packages_for base) sway eidolon-android eidolon-android-window", env)
             self.assertEqual(r.stdout.split(), ["eidolon-turnip-kgsl", "eidolon-android-window"])
             # No sources and no package: sets naming our packages are not offered.

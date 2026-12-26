@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Android
+Exec=eidolon-android-app com.android.documentsui
+Icon=/usr/share/eidolon/android-apps/com.android.documentsui.png
