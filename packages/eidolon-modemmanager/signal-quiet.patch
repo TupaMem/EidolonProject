@@ -1,0 +1,62 @@
+A signal threshold of 100 dB or more stops the modem's signal reports
+(QMI NAS Register Indications), which wake a suspended phone.
+eidolon-power sets it while the screen is off.
+
+diff --git a/src/mm-broadband-modem-qmi.c b/src/mm-broadband-modem-qmi.c
+index 7ce39d5..31c6b1a 100644
+--- a/src/mm-broadband-modem-qmi.c
++++ b/src/mm-broadband-modem-qmi.c
+@@ -13389,6 +13389,36 @@ config_signal_info_v2 (GTask *task)
+                                           task);
+ }
+ 
++/* A change of 100 dB never happens: that threshold asks for no signal reports at
++ * all, for a phone whose screen is off and which every report wakes. */
++#define RSSI_THRESHOLD_NO_REPORTS 100
++
++static void
++signal_reports_ready (QmiClientNas *client,
++                      GAsyncResult *res,
++                      GTask        *task)
++{
++    SignalSetupThresholdsContext                      *ctx;
++    g_autoptr(QmiMessageNasRegisterIndicationsOutput)  output = NULL;
++    GError                                            *error = NULL;
++
++    ctx = g_task_get_task_data (task);
++    output = qmi_client_nas_register_indications_finish (client, res, &error);
++    if (!output || !qmi_message_nas_register_indications_output_get_result (output, &error)) {
++        g_task_return_error (task, error);
++        g_object_unref (task);
++        return;
++    }
++
++    if (ctx->rssi_threshold >= RSSI_THRESHOLD_NO_REPORTS) {
++        g_task_return_boolean (task, TRUE);
++        g_object_unref (task);
++        return;
++    }
++
++    config_signal_info_v2 (task);
++}
++
+ static void
+ signal_setup_thresholds (MMIfaceModemSignal  *self,
+                          guint                rssi_threshold,
+@@ -13419,7 +13449,15 @@ signal_setup_thresholds (MMIfaceModemSignal  *self,
+     ctx->rssi_threshold = rssi_threshold;
+     g_task_set_task_data (task, ctx, (GDestroyNotify)signal_setup_thresholds_context_free);
+ 
+-    config_signal_info_v2 (task);
++    {
++        g_autoptr(QmiMessageNasRegisterIndicationsInput) input = NULL;
++
++        input = qmi_message_nas_register_indications_input_new ();
++        qmi_message_nas_register_indications_input_set_signal_info (
++            input, rssi_threshold < RSSI_THRESHOLD_NO_REPORTS, NULL);
++        qmi_client_nas_register_indications (ctx->client, input, 5, NULL,
++                                             (GAsyncReadyCallback)signal_reports_ready, task);
++    }
+ }
+ 
+ /*****************************************************************************/

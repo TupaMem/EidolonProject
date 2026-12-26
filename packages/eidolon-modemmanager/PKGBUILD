@@ -5,7 +5,7 @@
 # Not run on a phone yet.
 pkgname=eidolon-modemmanager
 pkgver=1.24.2
-pkgrel=1
+pkgrel=2
 pkgdesc="ModemManager daemon that can use the data path of Qualcomm's downstream kernel"
 arch=(aarch64)
 url="https://modemmanager.org"
@@ -13,14 +13,16 @@ license=(GPL-2.0-or-later)
 depends=(eidolon-rmnet glib2 libgudev libmbim libqmi libqrtr-glib modemmanager polkit systemd-libs)
 makedepends=(dbus gcc gettext glib2-devel libxslt meson ninja pkgconf python systemd)
 source=("ModemManager-$pkgver.tar.gz::https://github.com/linux-mobile-broadband/ModemManager/archive/refs/tags/$pkgver.tar.gz"
-        downstream-ipa.patch 10-eidolon.conf)
+        downstream-ipa.patch signal-quiet.patch 10-eidolon.conf)
 sha256sums=('fbc75adcc0d7b0565f256e7ff4e8872b0a37c4413ff576665f7470932d9c1b68'
             'c6c946deacd070dd6b1934616183522722fb36c66c66bf77d48d207a299fb661'
+            'f88fed1bcb9550c7a396d8b10df03be7df77e12148d5bad2df0e37349f8ee0c6'
             '2607dadda3d737df619cd65677c8edf1ccb3a6c12bd7ad3cd21cf30d438a17dc')
 options=(!debug)
 
 prepare() {
     patch -d "ModemManager-$pkgver" -p1 < downstream-ipa.patch
+    patch -d "ModemManager-$pkgver" -p1 < signal-quiet.patch
 }
 
 build() {

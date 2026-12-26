@@ -255,11 +255,12 @@ back). Its drivers and sound server stay, and so do Arch's sound and Bluetooth
 ([ANDROID_APPS.md](ANDROID_APPS.md#two-levels)). The menu entries stay too;
 opening one starts the apps level again.
 
-## The modem
+## The modem, while dark
 
-Its signal strength reports (QMI NAS 0x51) wake the suspended phone. A 30 dB
-threshold in ModemManager (`--signal-setup-thresholds`) did not stop them
-(2026-12-27); turning the indication off needs a change in ModemManager.
+Signal strength reports (QMI NAS 0x51) wake the suspended phone, and a large
+threshold does not stop them (30 dB tried, 2026-12-27). Our ModemManager takes
+100 dB as "no reports" (`signal-quiet.patch`); the daemon sets it while the
+screen is off. Not yet tried on the phone.
 
 ## Sound comes first
 
