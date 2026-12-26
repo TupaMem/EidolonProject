@@ -187,6 +187,9 @@ recover_dsps() {  # a DSP that crashes restarts alone, instead of taking the ker
         [ "$(cat "$f")" = enabled ] || echo enabled > "$f" || true
     done
 }
+reopen_nodes() {  # udev puts its own mode back on an "add" event (the desktop sends one)
+    [ ! -f "$W/modes" ] || while read -r _ n; do [ ! -e "$n" ] || chmod 0666 "$n"; done < "$W/modes"
+}
 close_nodes() {
     [ -f "$W/modes" ] || return 0
     while read -r m n; do [ -e "$n" ] && chmod "$m" "$n"; done < "$W/modes"
@@ -983,6 +986,7 @@ framework() {  # Android's framework on top of graphics and keys; follow it in l
 graphics() {  # SurfaceFlinger with eidolon-composer, frames to eidolon-android-window
     running || die "not running (eidolon-android-mini start first)"
     [ "$(prop eidolon.boot.ready)" = 1 ] || die "the container is not ready yet (eidolon-android-mini status)"
+    reopen_nodes   # SurfaceFlinger aborts without the DMA heaps (2026-12-26)
     inside /system/bin/setprop eidolon.graphics 1
     why="$(await graphics)" || die "graphics not ready: $why"
     f="$(prop eidolon.warning)"

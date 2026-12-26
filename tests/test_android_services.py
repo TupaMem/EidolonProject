@@ -87,6 +87,14 @@ class LevelTests(unittest.TestCase):
         self.lib("profile; ! restart_adsp\n", conf='HALS="thermal"\n', EIDOLON_ANDROID_RPROC=str(self.t / "rproc"))
         self.assertFalse((adsp / "state").exists())
 
+    def test_the_nodes_open_again_after_udev(self):
+        node = self.t / "heap"
+        node.touch()
+        (self.w / "modes").write_text(f"660 {node}\n")
+        node.chmod(0o660)
+        r = self.lib("reopen_nodes\n")
+        self.assertEqual((r.returncode, node.stat().st_mode & 0o777), (0, 0o666), r.stderr)
+
     def test_the_bluetooth_address_stays(self):
         one, two, other = (self.lib(f"phone_address {n}\n").stdout.strip() for n in ("bluetooth", "bluetooth", "x"))
         self.assertRegex(one, "^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
