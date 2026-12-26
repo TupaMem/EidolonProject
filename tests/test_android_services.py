@@ -297,8 +297,9 @@ class BtDaemonTests(unittest.TestCase):
         self.t = Path(tmp.name)
         shutil.copy(ROOT / "profiles/soc/sm8750.toml", self.t / "soc.toml")
         conf = (self.t / "soc.toml").read_text()
-        (self.t / "soc.toml").write_text(conf.replace('["/dev/btpower", "/dev/ttyHS0"]', '["/dev/null"]')
+        (self.t / "soc.toml").write_text(conf.replace('["/dev/btpower", "/dev/ttyHS0"]', f'["{self.t}/node"]')
                                          .replace("start_timeout = 60", "start_timeout = 3"))
+        (self.t / "node").touch()
         (self.t / "modprobe").write_text(f"#!/bin/sh\necho modprobe $1 >> {self.t}/log\n")
         (self.t / "mini").write_text(f"""#!/bin/sh
 case "$*" in *setprop*) echo "$*" >> {self.t}/log; exit ;; esac
@@ -334,6 +335,20 @@ bt.main()
         self.ready.bind(str(self.t / "notify"))
         self.ready.settimeout(10)
         return subprocess.Popen([sys.executable, "-B", "-c", code], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def test_an_unbound_uart_bus_is_bound(self):
+        (self.t / "node").unlink()
+        (self.t / "drivers/geni_se_qup").mkdir(parents=True)
+        code = f"""
+import importlib.util
+s = importlib.util.spec_from_file_location("bt", {str(BT / 'eidolon-bt.py')!r})
+bt = importlib.util.module_from_spec(s); s.loader.exec_module(bt)
+bt.DRIVERS = {str(self.t / 'drivers')!r}
+bt.open_uart({{"bind": ["geni_se_qup", "uart"], "nodes": [{str(self.t / 'node')!r}]}})
+"""
+        r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual((self.t / "drivers/geni_se_qup/bind").read_text(), "uart")
+        self.assertIn("driver is not loaded", r.stderr)   # nothing made the node here
 
     def log(self):
         return (self.t / "log").read_text().splitlines()

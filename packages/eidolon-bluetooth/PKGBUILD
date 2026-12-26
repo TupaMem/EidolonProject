@@ -3,7 +3,7 @@
 # eidolon-apps.jar (android-tools 8). As a service not run on a phone yet.
 pkgname=eidolon-bluetooth
 pkgver=0.1
-pkgrel=1
+pkgrel=2
 pkgdesc="The phone's Bluetooth chip for BlueZ, through Android's vendor HAL"
 arch=(any)
 url="https://github.com/TupaMem/EidolonProject"
@@ -13,7 +13,7 @@ depends=(bluez eidolon-android kmod procps-ng python systemd)
 optdepends=('bluez-utils: bluetoothctl, to pair by hand'
             'pipewire-audio: music over Bluetooth')
 source=(eidolon-bt.py eidolon-bluetooth.service 80-eidolon-bluetooth.rules 50-eidolon-bluetooth.conf)
-sha256sums=('28ee30e000bbc21a4756a1a2e560d756b7ff407df8227d449ba39875758530e9'
+sha256sums=('163c71c74f5c174d7417f34a38b6dd4853dbf67f5cdbe47ce7060f7e271f7ffd'
             'fcc4a7741023fccaed0cb97841d86968e9287e0d0e3182fe8c7363b2f81d65f8'
             'a3044d72cc7503ef9a46213e8d1f7de0823df2adade2191d1a6ec210f0482ae1'
             '578159537625e89ac3381c002563a6509e6fc673f8557db09af819ac6f92e17a')

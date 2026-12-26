@@ -17,11 +17,14 @@ import subprocess
 import sys
 import termios
 import threading
+import time
 import tomllib
 import tty
 
 PROFILE = "/usr/lib/eidolon/profile"
 MINI = "/usr/lib/eidolon/eidolon-android-mini"
+DRIVERS = "/sys/bus/platform/drivers"
+AID_BLUETOOTH = 1002          # Android's group, which the HAL runs in
 N_HCI = 15                    # the kernel's line discipline for Bluetooth on a serial port
 HCIUARTSETPROTO = 0x400455C8
 H4 = 0
@@ -60,6 +63,33 @@ def notify(text):
     if path:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
             s.sendto(text.encode(), "\0" + path[1:] if path[0] == "@" else path)
+
+
+def open_uart(chip):
+    # A serial bus that stayed unbound at boot (2026-12-26) is bound here, and
+    # its late port gets the group that the container gave only to nodes it found.
+    nodes = chip.get("nodes", ())
+    if "bind" in chip and not all(map(os.path.exists, nodes)):
+        driver, device = chip["bind"]
+        log(f"binding {driver} to {device}")
+        try:
+            with open(f"{DRIVERS}/{driver}/bind", "w") as f:
+                f.write(device)
+        except OSError as e:
+            log(f"not bound: {e}")
+        for _ in range(50):
+            if all(map(os.path.exists, nodes)):
+                break
+            time.sleep(0.1)
+    for node in nodes:
+        if not os.path.exists(node):
+            sys.exit(f"no {node}: the chip's driver is not loaded")
+        if os.stat(node).st_gid != AID_BLUETOOTH:
+            try:
+                os.chown(node, 0, AID_BLUETOOTH)
+                os.chmod(node, 0o660)
+            except OSError as e:
+                log(f"{node} stays as it is: {e}")
 
 
 def attach():
@@ -131,9 +161,7 @@ def main():
         sys.exit(f"off: no [bluetooth] with backend = \"hal\" in {PROFILE}/soc.toml (a root from before 2026-12-25?)")
     for name in chip.get("modules", ()):
         subprocess.run(["modprobe", name], check=False)   # it says itself what is wrong
-    for node in chip.get("nodes", ()):
-        if not os.path.exists(node):
-            sys.exit(f"no {node}: the chip's driver is not loaded")
+    open_uart(chip)
 
     bridge = Bridge()
     signal.signal(signal.SIGTERM, lambda *_: bridge.end("stopped"))

@@ -28,6 +28,7 @@ interface = "wlan0"
 backend = "hal"          # or "off"
 service = "vendor.bluetooth-aidl-qti"     # the HAL, as Android's init calls it
 nodes = ["/dev/btpower", "/dev/ttyHS0"]   # what it opens: the driver is loaded
+bind = ["geni_se_qup", "8c0000.qcom,qupv3_2_geni_se"]   # ttyHS0's bus, if it stayed unbound
 modules = ["hci_uart", "rfcomm", "hidp"]  # the kernel's side, of the stock system_dlkm
 start_timeout = 60       # s for the chip to load its firmware
 
