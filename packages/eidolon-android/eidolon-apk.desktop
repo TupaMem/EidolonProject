@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Android app
+Exec=eidolon-android-app %f
+Icon=android
+MimeType=application/vnd.android.package-archive;
+NoDisplay=true

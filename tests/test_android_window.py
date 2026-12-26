@@ -149,6 +149,19 @@ class CtlTests(unittest.TestCase):
             self.assertEqual((Path(tmp) / "log").read_text().splitlines(),
                              ["mini status apps", "systemctl start eidolon-android-apps", "mini open a.b"])
 
+    def test_install_takes_exactly_the_bytes_it_was_told(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mini = Path(tmp) / "mini"
+            mini.write_text(f'#!/bin/sh\n[ "$1" != install ] || cat "$2" >> {tmp}/got\n')
+            mini.chmod(0o755)
+            env = {"EIDOLON_ANDROID_MINI": str(mini), "EIDOLON_ANDROID_TMP": tmp, "PATH": "/usr/bin:/bin"}
+            ctl = ["sh", str(ROOT / "packages/eidolon-android/eidolon-android-ctl")]
+            for data, answer in ((b"install 4\nPK\x00\n", b"ok"), (b"install 9\nshort", b"error"),
+                                 (b"install /etc/shadow\n", b"error"), (b"install 9999999999\n", b"error")):
+                self.assertEqual(subprocess.run(ctl, input=data, capture_output=True, env=env).stdout.strip(), answer, data)
+            self.assertEqual((Path(tmp) / "got").read_bytes(), b"PK\x00\n")
+            self.assertEqual(list(Path(tmp).glob("eidolon-apk.*")), [])
+
     def test_status_fails_when_not_running(self):
         s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
         r = subprocess.run(["sh", "-c", s[:s.rindex('case "${1:-}" in')] + "running() { false; }; status"],

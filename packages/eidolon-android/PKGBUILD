@@ -5,7 +5,7 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=24
+pkgrel=25
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(aarch64 x86_64)
 url="https://github.com/TupaMem/EidolonProject"
@@ -18,8 +18,7 @@ optdepends=('pipewire-audio: Arch sound through Android (eidolon-sound.service)'
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
         init.eidolon.rc profile-qcom.conf pre-init-qcom.sh profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
         eidolon-android-selabel.c trim.list
-        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service eidolon-android-apps.service
-        eidolon-android-com.android.documentsui.desktop com.android.documentsui.png eidolon-android-com.android.settings.desktop com.android.settings.png eidolon-android-org.lineageos.audiofx.desktop org.lineageos.audiofx.png eidolon-android-org.lineageos.recorder.desktop org.lineageos.recorder.png eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf eidolon-mic.service)
+        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-apk.desktop eidolon-android-mini.service eidolon-android-apps.service eidolon-android-com.android.documentsui.desktop com.android.documentsui.png eidolon-android-com.android.settings.desktop com.android.settings.png eidolon-android-org.lineageos.audiofx.desktop org.lineageos.audiofx.png eidolon-android-org.lineageos.recorder.desktop org.lineageos.recorder.png eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf eidolon-mic.service)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
@@ -35,10 +34,11 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f'
             '3ee6d878a207964aff10c88f27650b5e615008dc8d9c376aa0b7d03f01c16947'
             '9f81cb3049d9c374c3900ea25f3a02d2b52c8cec4ab2a70f3036e451c637832f'
-            '803e567fe92fd382c92acc13459f220b3d7292174582d845733ee46fe3efc18f'
+            'c3c4dbc04066573e22c02c3bba7a6e5683375ddefbf5dc61fb1dee958d9d7357'
             '2f419423770817efc23da6cefd48a0dc6b19ccf98128967d3614ad4ccc362b79'
             '2e3ff433adc8f7a763eb4b0980f3c61deedb7dcea9ca6fa77b2369d2f80073ff'
-            'e1512b9aa7e65020d030110c66b6e09c28f1f42e4a1eb4ef756ec522a6d48fbb'
+            'f9bfe7ed2bf53b70847c90ce356fe697b94f2387770e6b17fe5b31d83b655de8'
+            'c2eab4499239cf7a7b91ea89df67f235d8eb3b4e6abf63c435bae95c99bf35ef'
             '1cd4feb34c7d95cf5abe3d5af182b3b1e049d65e4aebabd8d1f829a5b4351a46'
             '89bbf5381b09da83206dd2c1800fa80aab99d41e82dc7f94f72c078b148f75d4'
             '807ddf869e48fb6f7679466ce4cd09694e33e0d62be36f090af16c5f0e113d59'
@@ -91,9 +91,11 @@ package() {
     install -Dm644 eidolon-sound.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/eidolon-sound.conf"
     install -Dm644 eidolon-sound.pipewire.conf "$pkgdir/usr/share/pipewire/pipewire.conf.d/50-eidolon-sound.conf"
     install -Dm644 eidolon-sound.wireplumber.conf "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/50-eidolon-sound.conf"
+    # What opens an .apk file.
+    install -Dm644 eidolon-apk.desktop "$pkgdir/usr/share/applications/eidolon-apk.desktop"
     # Menu entries of the trimmed image's apps, there without Android having run: the HAL
     # level copies them (not owned by the package in /usr/share/applications: Android rewrites them).
-    install -Dm644 -t "$pkgdir/usr/share/eidolon/android-apps" *.desktop com.*.png org.*.png
+    install -Dm644 -t "$pkgdir/usr/share/eidolon/android-apps" eidolon-android-*.desktop com.*.png org.*.png
     install -Dm644 trim.list "$pkgdir/usr/lib/eidolon/android/trim.list"
     install -Dm644 config "$pkgdir/var/lib/lxc/android/config"
     install -Dm644 eidolon-android.service "$pkgdir/usr/lib/systemd/system/eidolon-android.service"

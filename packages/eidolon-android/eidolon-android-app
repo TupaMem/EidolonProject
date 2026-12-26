@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""eidolon-android-app PACKAGE: what an Android app's .desktop entry runs."""
+"""eidolon-android-app PACKAGE|FILE.apk: open an app, or install one.
+
+An app's .desktop entry runs the first, opening an .apk file the second.
+"""
+import os
 import socket
 import subprocess
 import sys
@@ -8,16 +12,30 @@ def notify(text):
     subprocess.run(["notify-send", "Android", text], check=False)
 
 
+arg = sys.argv[1]
+apk = arg.lower().endswith(".apk")
+name = os.path.basename(arg)
 if subprocess.run(["systemctl", "is-active", "-q", "eidolon-android-apps"], check=False).returncode:
     notify("Starting Android, up to 4 minutes")
+elif apk:
+    notify(f"Installing {name}")
 try:
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(900)
     s.connect("/run/eidolon-android-ctl.sock")
-    s.sendall(f"open {sys.argv[1]}\n".encode())
+    if apk:
+        # The bytes, not the path: root reads no file the user names.
+        with open(arg, "rb") as f:
+            s.sendall(f"install {os.fstat(f.fileno()).st_size}\n".encode())
+            s.sendfile(f)
+    else:
+        s.sendall(f"open {arg}\n".encode())
     ok = s.recv(16).startswith(b"ok")
 except (OSError, IndexError):
     ok = False
 if not ok:
-    notify("Android did not start (journalctl -u eidolon-android-apps)")
+    notify(f"{name} was not installed (journalctl -u 'eidolon-android-ctl@*')" if apk
+           else "Android did not start (journalctl -u eidolon-android-apps)")
     sys.exit(1)
+if apk:
+    notify(f"{name} installed, it is in the menu until reboot")

@@ -50,6 +50,10 @@ The menu has the image's own apps before the apps level has ever run: the packag
 ships their entries and the HAL level copies them. Android writes its own list over
 them each time it starts.
 
+To install an app open its `.apk` file (or `eidolon-android-app FILE.apk`): Android
+starts if it is not up, installs it and adds it to the menu. It is in RAM, gone with a
+reboot. Split packages (`.apks`, `.xapk`) are not handled.
+
 If Android's init ends, systemd starts the container again (three times in 15
 minutes), and with it sound and Bluetooth. **The second start of the apps level
 in one container has not run on a phone yet** (2026-12-25). If it does not come up:
