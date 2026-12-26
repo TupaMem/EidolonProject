@@ -205,8 +205,8 @@ class PowerTests(unittest.TestCase):
 
     def test_partial_sleep_freezes_apps_and_keeps_usb(self) -> None:
         user = "sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"
-        apps = [f"{user}/background.slice/x.service", f"{user}/app.slice/app-x.scope", "android/apps"]
-        stay = [f"{user}/background.slice", f"{user}/app.slice/hyprphone-screen.service", "android"]
+        apps = [f"{user}/background.slice/x.service", f"{user}/app.slice/app-x.scope"]
+        stay = [f"{user}/background.slice", f"{user}/app.slice/hyprphone-screen.service", "android", "android/apps"]
         for g in apps + stay:
             self.p.put(f"{g}/cgroup.freeze", 0)
         self.p.put("sys/class/udc/a600000.dwc3/state", "configured")
@@ -218,28 +218,28 @@ class PowerTests(unittest.TestCase):
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         self.p.put("proc/uptime", "1100.00 5000.00")
         time.sleep(0.8)
-        self.assertEqual(frozen(), ["0"] * 3)   # sound is playing
+        self.assertEqual(frozen(), ["0"] * 2)   # sound is playing
         self.p.put("proc/asound/card0/pcm0p/sub0/status", "closed")
         self.p.put("proc/uptime", "1130.00 5000.00")
         time.sleep(0.5)
-        self.assertEqual(frozen(), ["0"] * 3)   # between two songs
+        self.assertEqual(frozen(), ["0"] * 2)   # between two songs
         self.p.put("proc/uptime", "1200.00 5000.00")
-        self.until(lambda: frozen() == ["1"] * 3, "apps not frozen")
+        self.until(lambda: frozen() == ["1"] * 2, "apps not frozen")
         self.p.put("proc/asound/card0/pcm0p/sub0/status", "state: RUNNING")
-        self.until(lambda: frozen() == ["0"] * 3, "apps frozen though sound plays")
+        self.until(lambda: frozen() == ["0"] * 2, "apps frozen though sound plays")
         self.p.put("proc/asound/card0/pcm0p/sub0/status", "closed")
         self.p.put("proc/uptime", "1290.00 5000.00")
-        self.until(lambda: frozen() == ["1"] * 3, "apps not frozen after the sound")
-        self.assertEqual([self.p.get(f"{g}/cgroup.freeze") for g in stay], ["0", "0", "0"])
+        self.until(lambda: frozen() == ["1"] * 2, "apps not frozen after the sound")
+        self.assertEqual([self.p.get(f"{g}/cgroup.freeze") for g in stay], ["0"] * 4)
         self.p.put("sys/class/backlight/panel0/brightness", 500)
-        self.until(lambda: frozen() == ["0"] * 3, "apps not thawed by the light")
+        self.until(lambda: frozen() == ["0"] * 2, "apps not thawed by the light")
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         self.p.put("proc/uptime", "1310.00 5000.00")
         time.sleep(0.3)
         self.p.put("proc/uptime", "1400.00 5000.00")
-        self.until(lambda: frozen() == ["1"] * 3, "apps not frozen again")
+        self.until(lambda: frozen() == ["1"] * 2, "apps not frozen again")
         self.end(d)
-        self.assertEqual(frozen(), ["0"] * 3)
+        self.assertEqual(frozen(), ["0"] * 2)
 
     def test_cool_phone_has_no_limit(self) -> None:
         d = self.daemon()

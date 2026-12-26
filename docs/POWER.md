@@ -245,9 +245,9 @@ opening one starts the apps level again.
 ## Partial sleep
 
 `[power] partial_sleep` seconds after the screen goes dark the daemon freezes the
-apps: `background.slice`, the scopes of `eidolon-app` and the Android apps'
-processes. Everything else runs: compositor, shell, power key, network, modem,
-SSH, Android's `system_server` and HALs (so its watchdog sees no long sleep).
+apps: `background.slice` and the scopes of `eidolon-app`. Everything else runs:
+compositor, shell, power key, network, modem, SSH and all of Android, whose apps
+would otherwise miss their notifications.
 The first light thaws them. While a PC is connected over USB the phone does not
 suspend, so USB keeps working. A sleep inhibitor, a call and sound hold the apps
 awake as they do the phone; when one of them starts later, it thaws them. Apps that the shell starts inside the compositor's unit are not frozen.

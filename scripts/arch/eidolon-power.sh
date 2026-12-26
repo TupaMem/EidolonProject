@@ -253,15 +253,15 @@ in_use() {  # a dark screen, but somebody needs the apps: why, in $WHY
 
 # Partial sleep: apps stop, everything that serves them or wakes the phone runs on
 # (compositor, shell, power key, network, modem, SSH, Android's system_server and HALs).
-# Frozen: programs started in their own scope (eidolon-app), the units of background.slice and
-# the Android apps' processes. Not the slice itself: systemd --user hangs for good starting
+# Frozen: programs started in their own scope (eidolon-app) and the units of background.slice.
+# Not Android's apps: frozen, their push connections die and no notification comes. Not the slice itself: systemd --user hangs for good starting
 # a unit into a frozen one, and the desktop could not start again. What in_use finds keeps them running.
 # shortcut: apps the shell starts inside the compositor's unit keep running.
 FROZEN=()
 partial_in() {
     local g WHY u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
     if in_use; then partial_out; return; fi
-    for g in $u/background.slice/*.service $u/background.slice/*.scope $u/app.slice/*.scope "$ACG/apps"; do
+    for g in $u/background.slice/*.service $u/background.slice/*.scope $u/app.slice/*.scope; do
         rd "$g/cgroup.freeze" && [ "$V" = 0 ] && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
     done
 }
