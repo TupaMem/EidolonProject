@@ -53,7 +53,7 @@ Read from the code of this repository, LineageOS's kernel (the commit in
 | `system_suspend`, wakelocks | sleep unless something holds the phone awake | `eidolon-power daemon` with systemd's sleep inhibitors | new, **off** in the profile |
 | `lmkd` | end apps when memory runs out | `systemd-oomd` | works on a kernel with cgroup PSI |
 | Cached apps freezer, Doze | stop background apps | `eidolon-app` and systemd's freezer, by hand; the small Android as a whole by `eidolon-power daemon` | Arch apps not automatic yet |
-| zram | memory compressed instead of apps killed | kernel module there, not set up | open |
+| zram | memory compressed instead of apps killed | `eidolon-power` sets it up when it starts: half the RAM, zstd | done |
 | SurfaceFlinger's idle refresh rate | fewer frames when nothing moves | `eidolon-refreshd` | written, never run on the phone |
 | Charger HAL, `horae` while charging | charge slower when hot | the kernel's and the charger's own rules only | we do not touch charging |
 

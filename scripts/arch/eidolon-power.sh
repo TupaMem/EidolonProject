@@ -253,14 +253,15 @@ in_use() {  # a dark screen, but somebody needs the apps: why, in $WHY
 
 # Partial sleep: apps stop, everything that serves them or wakes the phone runs on
 # (compositor, shell, power key, network, modem, SSH, Android's system_server and HALs).
-# Frozen: programs started in their own scope (eidolon-app), background.slice and
-# the Android apps' processes. What in_use finds keeps them running.
+# Frozen: programs started in their own scope (eidolon-app), the units of background.slice and
+# the Android apps' processes. Not the slice itself: systemd --user hangs for good starting
+# a unit into a frozen one, and the desktop could not start again. What in_use finds keeps them running.
 # shortcut: apps the shell starts inside the compositor's unit keep running.
 FROZEN=()
 partial_in() {
     local g WHY u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
     if in_use; then partial_out; return; fi
-    for g in $u/background.slice $u/app.slice/*.scope "$ACG/apps"; do
+    for g in $u/background.slice/*.service $u/background.slice/*.scope $u/app.slice/*.scope "$ACG/apps"; do
         rd "$g/cgroup.freeze" && [ "$V" = 0 ] && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
     done
 }
@@ -417,7 +418,20 @@ android_unload() {
     UPID=$!
 }
 
+# Compressed swap in RAM: the live root is RAM too, and with Android's framework on top the
+# kernel killed the shell, and the session with it (2026-12-26).
+zram() {
+    local z="$SYS/block/zram0" kb
+    [ -e "$z" ] || modprobe zram 2>/dev/null
+    [ -e "$z/disksize" ] && [ "$(cat "$z/disksize")" = 0 ] || return 0
+    kb="$(awk '/^MemTotal:/ { print int($2 / 2) }' /proc/meminfo)"
+    echo zstd > "$z/comp_algorithm" 2>/dev/null
+    echo "${kb}K" > "$z/disksize" && mkswap /dev/zram0 > /dev/null && swapon -p 100 /dev/zram0 ||
+        say "no zram swap"
+}
+
 daemon() {
+    zram
     settings
     [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
     mkdir -p "$RUN" || die "cannot make $RUN"
