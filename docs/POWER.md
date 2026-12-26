@@ -243,11 +243,7 @@ wakes the phone for any TCP packet sent to it, so a push arrives and the phone
 sleeps again 20 s later. Every chatty connection wakes it too: tried on sm8750
 on 2026-12-27, with a push server that pinged every 15 or 45 s it slept a sixth
 to a quarter of the time. The chip cannot be told a port: it woke for packets
-from ports outside its pattern.
-
-A sleep shorter than the wait before it doubles that wait, with or without
-`suspend_push` (20 s up to 320 s; a longer sleep or the screen puts it back to
-20 s). What wakes the phone stays armed, so nothing is missed. Not over mobile data.
+from ports outside its pattern. Not over mobile data.
 
 Freezing all of it (before 2026-12-26) let Android's watchdog kill
 `system_server` after 8 minutes; the daemon puts the watchdog off before the
@@ -259,6 +255,12 @@ back). Its drivers and sound server stay, and so do Arch's sound and Bluetooth
 ([ANDROID_APPS.md](ANDROID_APPS.md#two-levels)). The menu entries stay too;
 opening one starts the apps level again.
 
+## The modem, while dark
+
+Signal strength reports woke the suspended phone (QMI NAS 0x51, 12 of 43 sleeps
+on 2026-12-27). While the screen is off ModemManager's threshold is 30 dB, so
+only a big change is told. Calls and messages are not affected.
+
 ## Sound comes first
 
 While something plays or records (sound card or PipeWire, and a minute after),
@@ -268,8 +270,8 @@ frozen nor unloaded, whoever plays it.
 ## Partial sleep
 
 `[power] partial_sleep` seconds after the screen goes dark the daemon freezes the
-apps: `background.slice` and the scopes of `eidolon-app`, and Firefox wherever it
-runs (by signal; not while it downloads). Everything else runs:
+apps: `background.slice` and the scopes of `eidolon-app`, except one that is
+downloading (it holds a `.part` or `.crdownload` file open). Everything else runs:
 compositor, shell, power key, network, modem, SSH and all of Android, whose apps
 would otherwise miss their notifications.
 The first light thaws them. While a PC is connected over USB the phone does not

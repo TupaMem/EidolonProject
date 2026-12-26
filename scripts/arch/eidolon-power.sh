@@ -204,6 +204,13 @@ wifi_save() {  # on|off
     timeout 10 iw dev "$WIFI" set power_save "$1" 2>/dev/null || true
 }
 
+# Its signal reports wake a suspended phone; calls and messages are not reports.
+modem_quiet() {  # on|off
+    local db=0
+    [ "$1" != on ] || db=30
+    command -v mmcli > /dev/null || return 0
+    timeout 5 mmcli -m any --signal-setup-thresholds="rssi-threshold=$db" > /dev/null 2>&1 || true
+}
 wifi_stay() {  # Wi-Fi keeps its connection asleep. Without a wake trigger the kernel leaves the
     # network on the way to sleep, and the driver's wake locks for that call the sleep off.
     # The driver only looks at whether there is a trigger. Set before each sleep: a restart of the driver forgets it.
@@ -269,34 +276,23 @@ in_use() {  # a dark screen, but somebody needs the apps: why, in $WHY
 # a unit into a frozen one, and the desktop could not start again. What in_use finds keeps them running.
 # shortcut: apps the shell starts inside the compositor's unit keep running.
 FROZEN=()
-# Firefox started by the shell is in no app scope: stopped by signal instead,
-# unless it is downloading (it holds the .part file open then).
-STOPPED=()
-browser_stop() {
-    local f p pids=()
-    for f in $(grep -la '^/usr/lib/firefox/' "$PROC"/[0-9]*/cmdline 2>/dev/null); do p="${f%/cmdline}"; pids+=("${p##*/}"); done
-    [ "${#pids[@]}" -gt 0 ] || return 0
-    for p in "${pids[@]}"; do
-        if ls -l "$PROC/$p/fd" 2>/dev/null | grep -q '\.part$'; then browser_go; return 0; fi
-    done
-    kill -STOP "${pids[@]}" 2>/dev/null
-    STOPPED=("${pids[@]}")
-}
-browser_go() {
-    [ "${#STOPPED[@]}" = 0 ] || kill -CONT "${STOPPED[@]}" 2>/dev/null
-    STOPPED=()
+# A download holds its unfinished file open: that program goes on.
+downloading() {  # CGROUP
+    local p
+    while read -r p; do
+        ls -l "$PROC/$p/fd" 2>/dev/null | grep -qE '\.(part|crdownload)$' && return 0
+    done 2>/dev/null < "$1/cgroup.procs"
+    return 1
 }
 partial_in() {
     local g WHY u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
     if in_use; then partial_out; return; fi
-    browser_stop
     for g in $u/background.slice/*.service $u/background.slice/*.scope $u/app.slice/*.scope; do
-        rd "$g/cgroup.freeze" && [ "$V" = 0 ] && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
+        rd "$g/cgroup.freeze" && [ "$V" = 0 ] && ! downloading "$g" && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
     done
 }
 partial_out() {
     local f
-    browser_go
     for f in "${FROZEN[@]}"; do [ ! -e "$f" ] || put "$f" 0; done
     FROZEN=()
 }
@@ -314,15 +310,12 @@ change() {  # FILE OLD NEW: write NEW now, OLD on the way back
     put "$1" "$3" && UNDO+=("put $(printf '%q %q' "$1" "$2")")
 }
 
-AWAKE=20   # seconds awake after a sleep, for whoever woke it to connect
 wifi_sleep() {
     local f v n mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
     # suspend_push: TCP for this phone wakes it too, a push or a server that wants an
     # answer. Off by default: every chatty connection wakes it then.
     # The pattern is an Ethernet frame for our MAC with IPv4 and TCP; broadcasts do not match.
     local push=()
-    local start
-    uptime_s; start=$NOW
     if [ "$SUSPEND_PUSH" = on ] && rd "$SYS/class/net/$WIFI/address" && [ -n "$V" ]; then push=(patterns "$V:-:-:-:-:-:-:08:00:-:-:-:-:-:-:-:-:-:06"); fi
     rd "$SYS/class/net/$WIFI/phy80211/name"
     if ! timeout 10 iw phy "$V" wowlan enable magic-packet "${push[@]}" 2>/dev/null &&
@@ -359,11 +352,6 @@ wifi_sleep() {
     done
     undo_sleep
     say "awake"
-    uptime_s
-    # A sleep shorter than the wait before it did not pay: wait twice as long
-    # before the next one. What wakes the phone stays armed, so nothing is missed.
-    if [ $((NOW - start)) -ge "$AWAKE" ]; then AWAKE=20
-    elif [ "$AWAKE" -lt 320 ]; then AWAKE=$((AWAKE * 2)); say "woken too soon: $AWAKE s awake before the next sleep"; fi
 }
 
 awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing speaks against it
@@ -524,7 +512,7 @@ daemon() {
     mkdir -p "$RUN" || die "cannot make $RUN"
     LEVEL=-1 RT_UNDO=()
     AIDLE="" APID="" UIDLE="" UPID="" UCHECK=0
-    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 awake_until=0 cpu batt last_why="" pause i
+    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
     trap 'exit 0' TERM INT HUP
     release() {
         local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
@@ -533,7 +521,7 @@ daemon() {
         partial_out
         UNDO=("${RT_UNDO[@]}"); undo_sleep
         apply 0
-        [ "$saving" = 0 ] || wifi_save off
+        [ "$saving" = 0 ] || { wifi_save off; modem_quiet off; }
         [ -z "$APID" ] || kill "$APID" 2>/dev/null
         ! android_frozen || timeout 30 "$ANDROID" thaw > /dev/null 2>&1 || true
         [ "$ATOLD" = 0 ] || timeout 30 "$ANDROID" screen on > /dev/null 2>&1 || true
@@ -576,7 +564,7 @@ daemon() {
         fi
         if dark; then
             [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; skip=0; last_why=""; }
-        else is_dark=0 AWAKE=20 awake_until=0; fi
+        else is_dark=0; fi
         if [ "$is_dark" = 0 ]; then partial_out
         elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - dark_at)) -ge "$PARTIAL_AFTER" ]; then partial_in
         else sound || true; fi   # only to remember it: the first look may fall into a gap
@@ -586,16 +574,16 @@ daemon() {
         pause=10
         if [ "$is_dark" = 1 ] && [ $((NOW - dark_at)) -ge "$DARK_AFTER" ] && { ! external || usb_pc; }; then
             [ "$want" -ge "$DARK_LEVEL" ] || want=$DARK_LEVEL
-            [ "$saving" = 1 ] || { saving=1; wifi_save on; }
+            [ "$saving" = 1 ] || { saving=1; wifi_save on; modem_quiet on; }
             pause=30
         else
-            [ "$saving" = 0 ] || { saving=0; wifi_save off; }
+            [ "$saving" = 0 ] || { saving=0; wifi_save off; modem_quiet off; }
         fi
         if [ "$want" != "$LEVEL" ]; then
             say "level $want (CPU/GPU ${cpu} C, battery ${batt} C, screen $([ "$is_dark" = 1 ] && echo off || echo on))"
             apply "$want"
         fi
-        if [ "$is_dark" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ] && [ "$NOW" -ge "$awake_until" ] &&
+        if [ "$is_dark" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ] &&
             { [ "$saving" = 1 ] || wifi_wake; }; then
             if [ "$skip" -gt 0 ]; then skip=$((skip - 1))   # awake for one round after each sleep
             elif awake_reason; then
@@ -603,8 +591,8 @@ daemon() {
                 last_why="$WHY"
             elif wifi_wake; then
                 sleep_now
-                # Not at once again: whoever woke it connects first.
-                uptime_s; dark_at=$((NOW - SUSPEND_AFTER + 20)); awake_until=$((NOW + AWAKE))
+                # 20 s to connect for whoever woke it; a stray packet costs no more.
+                uptime_s; dark_at=$((NOW - SUSPEND_AFTER + 20))
             else skip=1; sleep_now; fi
         fi
         # Close to a limit, or limited by heat: look often.

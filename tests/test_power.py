@@ -459,61 +459,29 @@ class PowerTests(unittest.TestCase):
     def test_wifi_sleep_wakes_for_tcp_only_when_asked(self) -> None:
         self.test_wifi_sleep_drops_usb_and_puts_it_back(push="on")
 
-    def test_a_dark_screen_stops_firefox_unless_it_downloads(self) -> None:
+    def test_a_download_goes_on_and_the_modem_is_quiet_in_the_dark(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + "\n[power]\npartial_sleep = 30\n")
-        self.p.put("sys/class/backlight/panel0/brightness", 0)
-        ff = subprocess.Popen(["sleep", "60"])
-        self.addCleanup(lambda: (ff.kill(), ff.wait()))
-        self.p.put(f"proc/{ff.pid}/cmdline", "/usr/lib/firefox/firefox")
-        fd = self.p.t / f"proc/{ff.pid}/fd"
-        fd.mkdir()
+        user = "sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"
+        get, idle = f"{user}/app.slice/eidolon-get.scope", f"{user}/app.slice/eidolon-idle.scope"
+        for g, pid in ((get, 11), (idle, 12)):
+            self.p.put(f"{g}/cgroup.freeze", 0)
+            self.p.put(f"{g}/cgroup.procs", pid)
+        fd = self.p.t / "proc/11/fd"
+        fd.mkdir(parents=True)
         (fd / "7").symlink_to("/home/u/file.iso.part")
-
-        def state() -> str:
-            return Path(f"/proc/{ff.pid}/stat").read_text().split()[2]
-        d = self.daemon()
+        seen = self.p.t / "mmcli"
+        self.p.put("bin/mmcli", '#!/bin/sh\necho "$3" >> "%s"' % seen)
+        (self.p.t / "bin/mmcli").chmod(0o755)
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        d = self.daemon(PATH=f"{self.p.t / 'bin'}:{os.environ['PATH']}")
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
         self.p.put("proc/uptime", "1100.00 1")
-        time.sleep(1)
-        self.assertEqual(state(), "S", "stopped while downloading")
-        (fd / "7").unlink()
-        self.until(lambda: state() == "T", "not stopped")
+        self.until(lambda: self.p.get(f"{idle}/cgroup.freeze") == "1", "not frozen")
+        self.assertEqual(self.p.get(f"{get}/cgroup.freeze"), "0", "frozen while downloading")
+        self.until(lambda: seen.exists() and "rssi-threshold=30" in seen.read_text(), "modem not quiet")
         self.p.put("sys/class/backlight/panel0/brightness", 100)
-        self.until(lambda: state() == "S", "not continued")
+        self.until(lambda: seen.read_text().split()[-1].endswith("=0"), "modem still quiet")
         self.end(d)
-
-    def test_wifi_sleep_waits_longer_when_sleeps_do_not_last(self) -> None:
-        self.suspend_profile()   # magic packet only: other things wake it too
-        self.p.put("sys/class/backlight/panel0/brightness", 0)
-        self.p.put("sys/class/net/wlan0/operstate", "up")
-        self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
-        self.p.put("sys/class/net/wlan0/address", "02:00:00:00:00:01")
-        self.p.put("sys/power/state", "")
-        seen = self.p.t / "seen"
-        self.p.put("bin/iw", '#!/bin/sh\necho "$@" >> "%s"' % seen)
-        (self.p.t / "bin/iw").chmod(0o755)
-        self.daemon(PATH=f"{self.p.t / 'bin'}:{os.environ['PATH']}")
-        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
-
-        def logged(word: str) -> int:
-            return (self.p.t / "log").read_text().splitlines().count(f"eidolon-power: {word}")
-
-        def sleep_at(uptime: int) -> None:   # the clock stands still in it
-            slept = logged("awake")
-            self.p.put("proc/uptime", f"{uptime}.00 1")
-            self.until(lambda: logged("awake") > slept, f"no sleep at {uptime}")
-            time.sleep(0.3)   # the loop goes on after it
-
-        def awake_at(uptime: int) -> None:
-            slept = logged("suspend")
-            self.p.put("proc/uptime", f"{uptime}.00 1")
-            time.sleep(1.5)
-            self.assertEqual(logged("suspend"), slept, f"slept again at {uptime}")
-        sleep_at(1100)
-        awake_at(1130)    # 40 s now, not 20
-        sleep_at(1145)
-        awake_at(1200)    # and 80 s after the second
-        sleep_at(1230)
 
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "off"\n')
