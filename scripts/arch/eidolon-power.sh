@@ -294,13 +294,19 @@ change() {  # FILE OLD NEW: write NEW now, OLD on the way back
     put "$1" "$3" && UNDO+=("put $(printf '%q %q' "$1" "$2")")
 }
 
+# Woken for TCP again and again (five sleeps in a row under a minute): then only
+# the magic packet for a quarter of an hour, or some chatty server keeps the
+# phone up all night. The chip cannot tell ports apart, so it cannot be choosier.
+BRIEF=0 PUSH_FROM=0
 wifi_sleep() {
     local f v n mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
     # suspend_push: TCP for this phone wakes it too, a push or a server that wants an
     # answer. Off by default: every chatty connection wakes it then.
     # The pattern is an Ethernet frame for our MAC with IPv4 and TCP; broadcasts do not match.
     local push=()
-    if [ "$SUSPEND_PUSH" = on ] && rd "$SYS/class/net/$WIFI/address" && [ -n "$V" ]; then push=(patterns "$V:-:-:-:-:-:-:08:00:-:-:-:-:-:-:-:-:-:06"); fi
+    local start
+    uptime_s; start=$NOW
+    if [ "$SUSPEND_PUSH" = on ] && [ "$NOW" -ge "$PUSH_FROM" ] && rd "$SYS/class/net/$WIFI/address" && [ -n "$V" ]; then push=(patterns "$V:-:-:-:-:-:-:08:00:-:-:-:-:-:-:-:-:-:06"); fi
     rd "$SYS/class/net/$WIFI/phy80211/name"
     if ! timeout 10 iw phy "$V" wowlan enable magic-packet "${push[@]}" 2>/dev/null &&
         ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
@@ -336,6 +342,13 @@ wifi_sleep() {
     done
     undo_sleep
     say "awake"
+    [ "${#push[@]}" -gt 0 ] || return 0
+    uptime_s
+    if [ $((NOW - start)) -ge 60 ]; then BRIEF=0; else BRIEF=$((BRIEF + 1)); fi
+    if [ "$BRIEF" -ge 5 ]; then
+        BRIEF=0 PUSH_FROM=$((NOW + 900))
+        say "woken over and over: for TCP again in 15 minutes"
+    fi
 }
 
 awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing speaks against it

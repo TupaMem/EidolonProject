@@ -453,6 +453,28 @@ class PowerTests(unittest.TestCase):
     def test_wifi_sleep_wakes_for_tcp_only_when_asked(self) -> None:
         self.test_wifi_sleep_drops_usb_and_puts_it_back(push="on")
 
+    def test_wifi_sleep_stops_waking_for_tcp_when_it_never_lasts(self) -> None:
+        self.suspend_profile('suspend_push = "on"\n')
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("sys/class/net/wlan0/operstate", "up")
+        self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
+        self.p.put("sys/class/net/wlan0/address", "02:00:00:00:00:01")
+        self.p.put("sys/power/state", "")
+        seen = self.p.t / "seen"
+        self.p.put("bin/iw", '#!/bin/sh\necho "$@" >> "%s"' % seen)
+        (self.p.t / "bin/iw").chmod(0o755)
+        self.daemon(PATH=f"{self.p.t / 'bin'}:{os.environ['PATH']}")
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+
+        def sleeps() -> list[str]:
+            return [line for line in seen.read_text().splitlines() if "wowlan enable" in line] if seen.exists() else []
+        for n in range(6):   # the clock moves between the sleeps only, so each is over at once
+            self.p.put("sys/power/state", "")
+            self.p.put("proc/uptime", f"{1100 + 100 * n}.00 1")
+            self.until(lambda: self.p.get("sys/power/state") == "mem", f"sleep {n + 1} never came")
+            time.sleep(0.5)   # the daemon puts things back and sees it is awake
+        self.assertEqual(["patterns" in line for line in sleeps()[:6]], [True] * 5 + [False], sleeps())
+
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "off"\n')
         self.p.put("sys/class/backlight/panel0/brightness", 0)
