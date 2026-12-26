@@ -395,6 +395,18 @@ nap() {  # SECONDS
 
 android_window() { pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null; }
 android_frozen() { [ -e "${APPS_UP%/*}/frozen" ]; }
+# Android's own power saving (Doze) starts only once it knows the screen is off.
+# Asked once at each change: an Android that was still booting then stays lit.
+ATOLD=0 SPID=""
+android_screen() {  # $1: the screen is dark
+    [ "$1" != "$ATOLD" ] && ! android_frozen || return 0
+    [ -z "$SPID" ] || ! kill -0 "$SPID" 2>/dev/null || return 0   # one at a time, in order
+    ATOLD=$1
+    local to=on
+    [ "$1" = 0 ] || to=off
+    { timeout 30 "$ANDROID" screen "$to" > /dev/null 2>&1; } &
+    SPID=$!
+}
 # Is an Android window on a workspace somebody looks at?
 android_shown() {
     android_window || return 1
@@ -496,6 +508,7 @@ daemon() {
         [ "$saving" = 0 ] || wifi_save off
         [ -z "$APID" ] || kill "$APID" 2>/dev/null
         ! android_frozen || timeout 30 "$ANDROID" thaw > /dev/null 2>&1 || true
+        [ "$ATOLD" = 0 ] || timeout 30 "$ANDROID" screen on > /dev/null 2>&1 || true
         say "stopped, no limits"
     }
     trap release EXIT
@@ -570,6 +583,7 @@ daemon() {
         if [ "$cpu_level" -gt 0 ] || { [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge $((CPU_HOT - 10)) ]; }; then pause=2; fi
         if [ "$is_dark" = 1 ] && [ "$saving" = 0 ]; then [ "$pause" -le 5 ] || pause=5; fi
         if [ -x "$ANDROID" ] && [ -e "$ACG/cgroup.freeze" ]; then
+            android_screen "$is_dark"
             android_sleep "$is_dark"
             android_unload
             if [ "$ANDROID_AFTER" -gt 0 ]; then

@@ -213,7 +213,12 @@ the battery's charge counter and the chip's own sleep states (`qcom_stats`:
 
 ## The small Android
 
-**Off by default** (`android_after = 0`): measured on 2026-12-27 with the screen
+The daemon tells Android when the screen goes dark and lights up
+(`eidolon-android-mini screen off|on`), so Android's own Doze can start: apps'
+alarms and jobs are batched as on any Android phone. An app that has to receive
+at once needs the battery exemption, as there too.
+
+**Freezing is off by default** (`android_after = 0`): measured on 2026-12-27 with the screen
 dark, an idle Android took 0.4% of one core awake and none frozen, too little to
 pay for dead push connections and the daemon's own polling.
 

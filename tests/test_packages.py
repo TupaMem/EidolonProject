@@ -715,6 +715,18 @@ awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
             self.assertEqual(r.stderr.count("watchdog_timeout_millis"), 1, "put off once")
             self.assertIn("in use", r.stderr)
 
+    def test_screen_on_wakes_the_app_displays_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            code = """
+running() { true; }
+prop() { echo 1; }
+inside() { case "$*" in *"dumpsys display"*) echo 'DisplayInfo{"eidolon 2", displayId 10, x}' ;; *) echo "$*" >&2 ;; esac; }
+screen off; screen on
+"""
+            r = self.lib(code, {"EIDOLON_ANDROID_CGROUP": d})
+            keys = [line.split("cmd input ")[1] for line in r.stderr.splitlines() if "cmd input " in line]
+            self.assertEqual(keys, ["keyevent KEYCODE_SLEEP", "keyevent KEYCODE_WAKEUP", "-d 10 keyevent KEYCODE_WAKEUP"], r.stderr)
+
     def test_drivers_start_by_themselves_and_apps_do_not(self):
         def steps(unit):
             return [line.split()[-1] for line in unit.splitlines() if line.startswith("ExecStart=")]

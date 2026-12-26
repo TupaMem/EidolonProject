@@ -114,7 +114,7 @@ class PowerTests(unittest.TestCase):
     def test_android_sleeps_without_window_or_light(self) -> None:
         t = self.p.t
         mini = t / "mini"
-        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\ncase $1 in freeze) : > {t}/android/mini/frozen;; *) rm -f {t}/android/mini/frozen;; esac\n")
+        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\ncase $1 in freeze) : > {t}/android/mini/frozen;; thaw) rm -f {t}/android/mini/frozen;; esac\n")
         (t / "bin").mkdir()
         (t / "bin/pgrep").write_text(f'#!/bin/sh\ntest -e {t}/window\n')
         # Workspace 1 is on screen; the Android window is on the one in $t/ws.
@@ -155,18 +155,24 @@ class PowerTests(unittest.TestCase):
         self.end(d)
         self.assertFalse((t / "android/mini/frozen").exists(), "left asleep by a stopped daemon")
 
-    def test_android_is_is_not_put_to_sleep_by_default(self) -> None:
+    def test_android_is_not_put_to_sleep_by_default_but_told_about_the_screen(self) -> None:
         t = self.p.t
         mini = t / "mini"
-        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
+        mini.write_text(f"#!/bin/sh\necho $* >> {t}/calls\n")
         mini.chmod(0o755)
         self.p.put("cg/cgroup.freeze", 0)
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg")
-        self.until(lambda: self.p.get("run/level") is not None, "not started")
-        time.sleep(1.5)
+
+        def calls() -> list[str]:
+            return (t / "calls").read_text().splitlines() if (t / "calls").exists() else []
+        self.until(lambda: calls() == ["screen off"], "not told that the screen is dark")
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        self.until(lambda: calls() == ["screen off", "screen on"], "not told about the light")
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.until(lambda: calls()[-1:] == ["screen off"] and len(calls()) == 3, "not told again")
         self.end(d)
-        self.assertFalse((t / "calls").exists())
+        self.assertEqual(calls()[3:], ["screen on"], "left dark by a stopped daemon")
 
     def test_apps_are_unloaded_without_a_window(self) -> None:
         t = self.p.t

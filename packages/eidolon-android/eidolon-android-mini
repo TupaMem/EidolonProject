@@ -32,6 +32,7 @@
 #   eidolon-android-mini services  the profile's services (sound), when start left
 #                             them out (EIDOLON_ANDROID_HOLD=1, to find a fault)
 #   eidolon-android-mini framework  zygote and system_server (experimental)
+#   eidolon-android-mini screen on|off  tell Android about the phone's screen (its Doze)
 #   eidolon-android-mini exec CMD...  run a command inside the container
 #   eidolon-android-mini keep CMD...  the same for what runs while Android sleeps (sound, Bluetooth)
 #
@@ -1068,10 +1069,28 @@ freeze() {  # put the framework to sleep: it keeps its RAM, takes no CPU
     for d in $groups; do { echo 1 > "$d/cgroup.freeze"; } 2>/dev/null || true; done   # one may have ended
 }
 
+wake_display() {  # ID
+    inside /system/bin/cmd input -d "$1" keyevent KEYCODE_WAKEUP || true
+}
 wake() {  # Android's screen on, past the empty lock screen
     [ "$(prop sys.boot_completed)" = 1 ] || return 0
     inside /system/bin/cmd input keyevent KEYCODE_WAKEUP || true
+    # The apps' displays are a power group of their own, which that key does not
+    # wake: their windows stayed empty (2026-12-27).
+    id="$(display_id '[1-7]')"
+    [ -z "$id" ] || wake_display "$id"
     inside /system/bin/cmd window dismiss-keyguard || true
+}
+
+screen() {  # on|off: the phone's screen, as Android should know it
+    running || die "not running"
+    ! frozen || die "frozen"
+    [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up"
+    case "${1:-}" in
+        on) wake ;;
+        off) inside /system/bin/cmd input keyevent KEYCODE_SLEEP ;;
+        *) die "usage: eidolon-android-mini screen on|off" ;;
+    esac
 }
 
 thaw() {
@@ -1096,7 +1115,7 @@ install_apk() {  # FILE.apk; /data is in RAM: gone with stop
     ( desktop ) || echo "eidolon-android-mini: installed, but no menu entry" >&2
 }
 
-provision() {  # no setup wizard here; the freeze, not a timeout, turns the screen off
+provision() {  # no setup wizard here; eidolon-power, not a timeout, turns the screen off
     for s in "global device_provisioned 1" "secure user_setup_complete 1" \
         "system screen_off_timeout 2147483647"; do
         # shellcheck disable=SC2086
@@ -1354,6 +1373,7 @@ open_app() {  # PACKAGE: its window and its first screen
     while [ -z "$id" ] && [ "$i" -lt 50 ]; do id="$(display_id "$n")"; i=$((i + 1)); [ -n "$id" ] || sleep 0.2; done
     [ -n "$id" ] || { sed -i "/^$n /d" "$W/slots"; plug; die "Android took no display for $1"; }
     inside /system/bin/cmd display enable-display "$id"
+    wake_display "$id"   # one plugged while the phone was dark comes up off
     input_server "$n" "$id"
     # shellcheck disable=SC2086
     inside /system/bin/cmd activity start-activity $launch --display "$id" -n "$act"
@@ -1375,6 +1395,7 @@ case "${1:-}" in
     start) start ;;
     freeze) freeze ;;
     thaw) thaw ;;
+    screen) screen "${2:-}" ;;
     install) install_apk "${2:-}" ;;
     open) open_app "${2:-}" ;;
     services) services ;;
@@ -1400,5 +1421,5 @@ case "${1:-}" in
     keep) shift; running || die "not running"
           echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|desktop|size N W H|close N|exec CMD...|keep CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|screen on|off|install FILE.apk|open PACKAGE|desktop|size N W H|close N|exec CMD...|keep CMD..." ;;
 esac
