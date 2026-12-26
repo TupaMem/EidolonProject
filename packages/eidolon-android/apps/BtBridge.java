@@ -54,6 +54,7 @@ public final class BtBridge {
                     int status = data.readInt();
                     System.err.println("initialized " + status);
                     if (status != 0) end(1, "the chip did not start");
+                    reply.writeNoException();   // without it the HAL takes this client for dead
                     return true;
                 }
                 byte[] packet = data.createByteArray();
@@ -66,6 +67,7 @@ public final class BtBridge {
                 } catch (IOException e) {
                     end(1, "nobody reads");
                 }
+                reply.writeNoException();
                 return true;
             }
         };
