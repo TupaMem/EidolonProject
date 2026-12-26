@@ -204,13 +204,6 @@ wifi_save() {  # on|off
     timeout 10 iw dev "$WIFI" set power_save "$1" 2>/dev/null || true
 }
 
-# Its signal reports wake a suspended phone; calls and messages are not reports.
-modem_quiet() {  # on|off
-    local db=0
-    [ "$1" != on ] || db=30
-    command -v mmcli > /dev/null || return 0
-    timeout 5 mmcli -m any --signal-setup-thresholds="rssi-threshold=$db" > /dev/null 2>&1 || true
-}
 wifi_stay() {  # Wi-Fi keeps its connection asleep. Without a wake trigger the kernel leaves the
     # network on the way to sleep, and the driver's wake locks for that call the sleep off.
     # The driver only looks at whether there is a trigger. Set before each sleep: a restart of the driver forgets it.
@@ -521,7 +514,7 @@ daemon() {
         partial_out
         UNDO=("${RT_UNDO[@]}"); undo_sleep
         apply 0
-        [ "$saving" = 0 ] || { wifi_save off; modem_quiet off; }
+        [ "$saving" = 0 ] || wifi_save off
         [ -z "$APID" ] || kill "$APID" 2>/dev/null
         ! android_frozen || timeout 30 "$ANDROID" thaw > /dev/null 2>&1 || true
         [ "$ATOLD" = 0 ] || timeout 30 "$ANDROID" screen on > /dev/null 2>&1 || true
@@ -574,10 +567,10 @@ daemon() {
         pause=10
         if [ "$is_dark" = 1 ] && [ $((NOW - dark_at)) -ge "$DARK_AFTER" ] && { ! external || usb_pc; }; then
             [ "$want" -ge "$DARK_LEVEL" ] || want=$DARK_LEVEL
-            [ "$saving" = 1 ] || { saving=1; wifi_save on; modem_quiet on; }
+            [ "$saving" = 1 ] || { saving=1; wifi_save on; }
             pause=30
         else
-            [ "$saving" = 0 ] || { saving=0; wifi_save off; modem_quiet off; }
+            [ "$saving" = 0 ] || { saving=0; wifi_save off; }
         fi
         if [ "$want" != "$LEVEL" ]; then
             say "level $want (CPU/GPU ${cpu} C, battery ${batt} C, screen $([ "$is_dark" = 1 ] && echo off || echo on))"

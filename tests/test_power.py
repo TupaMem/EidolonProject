@@ -459,7 +459,7 @@ class PowerTests(unittest.TestCase):
     def test_wifi_sleep_wakes_for_tcp_only_when_asked(self) -> None:
         self.test_wifi_sleep_drops_usb_and_puts_it_back(push="on")
 
-    def test_a_download_goes_on_and_the_modem_is_quiet_in_the_dark(self) -> None:
+    def test_a_dark_screen_does_not_freeze_a_download(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + "\n[power]\npartial_sleep = 30\n")
         user = "sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"
         get, idle = f"{user}/app.slice/eidolon-get.scope", f"{user}/app.slice/eidolon-idle.scope"
@@ -469,18 +469,12 @@ class PowerTests(unittest.TestCase):
         fd = self.p.t / "proc/11/fd"
         fd.mkdir(parents=True)
         (fd / "7").symlink_to("/home/u/file.iso.part")
-        seen = self.p.t / "mmcli"
-        self.p.put("bin/mmcli", '#!/bin/sh\necho "$3" >> "%s"' % seen)
-        (self.p.t / "bin/mmcli").chmod(0o755)
         self.p.put("sys/class/backlight/panel0/brightness", 0)
-        d = self.daemon(PATH=f"{self.p.t / 'bin'}:{os.environ['PATH']}")
+        d = self.daemon()
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
         self.p.put("proc/uptime", "1100.00 1")
         self.until(lambda: self.p.get(f"{idle}/cgroup.freeze") == "1", "not frozen")
         self.assertEqual(self.p.get(f"{get}/cgroup.freeze"), "0", "frozen while downloading")
-        self.until(lambda: seen.exists() and "rssi-threshold=30" in seen.read_text(), "modem not quiet")
-        self.p.put("sys/class/backlight/panel0/brightness", 100)
-        self.until(lambda: seen.read_text().split()[-1].endswith("=0"), "modem still quiet")
         self.end(d)
 
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
