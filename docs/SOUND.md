@@ -43,6 +43,13 @@ audioserver -> vendor audio HAL -> ADSP -> speakers, USB headphones
 
 Not here yet: the microphone (the same way back, with calls).
 
+## Microphone
+
+The other way round: `eidolon-mic.service` runs `eidolon-aaudio-sink --record`,
+which writes s16le mono 48 kHz into /run/eidolon-sound/in, PipeWire's source
+"Phone mic". Android's microphone is open only while something reads the
+source (`journalctl -t sh | grep microphone`).
+
 ## Install
 
 Package `eidolon-android` 0.1-21 or newer with `android-tools` 8, Android's images

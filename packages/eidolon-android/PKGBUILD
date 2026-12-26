@@ -5,7 +5,7 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=23
+pkgrel=24
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(aarch64 x86_64)
 url="https://github.com/TupaMem/EidolonProject"
@@ -19,7 +19,7 @@ source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidol
         init.eidolon.rc profile-qcom.conf pre-init-qcom.sh profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
         eidolon-android-selabel.c trim.list
         eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android-mini.service eidolon-android-apps.service
-        eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf)
+        eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf eidolon-mic.service)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
@@ -30,7 +30,7 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             'e93a667dd791cc332c6823eab4d6353c82c65314046565c9586ece1ac5d97950'
             '2bf775c0e8fa0f798da356c829e0f7b9bd81dc65d3d32cba7a6af1e14b5422ee'
             'c5376e1fee587b877ca567d5bb32fecda6b6206496618c62b210afe092c28f5c'
-            '72984766830f1ce8eddcf59294550b6c10dbbe5c8d3019e49e5e680fc9532626'
+            'd8a99a044436f0ad11cbccc1d77bc0d1eee13902ff8d913f61c9876a209e17f5'
             '4f3d4c9abffd7125fffeecc32e51a874e38fabdd076b17aa2c30f482be1b1577'
             '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f'
             '3ee6d878a207964aff10c88f27650b5e615008dc8d9c376aa0b7d03f01c16947'
@@ -41,10 +41,11 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             'e1512b9aa7e65020d030110c66b6e09c28f1f42e4a1eb4ef756ec522a6d48fbb'
             'eab4c89a9ce2aef546c97d5d2c428d130ce78ec717ad5b4891165b5dbdd9a297'
             '89bbf5381b09da83206dd2c1800fa80aab99d41e82dc7f94f72c078b148f75d4'
-            'a8c66aecc9df1b46e088fe072628f1b35a562ec04378d3a96c635a64e949dd80'
-            'bb18f3ed622ad27ad2dc857014c1d6b53329a344d3aa6aa0470fcff6c4630acc'
-            '86a68749ffdc2d5c2faddbf7633f2bbcb95c7d0e2a177afd818b061ecf3bc248'
-            '9f5ef8f44118fe708fc146f710ae695ab961b7387fb08fa6957b2d0dd544a65c')
+            '15907a1dc75a23b1e42248372840f563fc6aadef705f418e72e301dd912c89d4'
+            'c12f7b51e72991c6a7a862bc3c3271807c3ce724d25f6ad29675af1bd9770023'
+            '8b7c29bac6e261ca0a0ebc6fe3b67dee9525fea296432bb8b2278250383393b9'
+            '9f5ef8f44118fe708fc146f710ae695ab961b7387fb08fa6957b2d0dd544a65c'
+            '19422823d09d58d356c4147fe902578e06c8479ac01703dfc6d1ae39b5a42431')
 options=(!strip !debug)
 
 build() {
@@ -78,6 +79,8 @@ package() {
     install -Dm644 eidolon-sound.service "$pkgdir/usr/lib/systemd/system/eidolon-sound.service"
     install -d "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants"
     ln -s ../eidolon-sound.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants/"
+    install -Dm644 eidolon-mic.service "$pkgdir/usr/lib/systemd/system/eidolon-mic.service"
+    ln -s ../eidolon-mic.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants/"
     install -Dm644 eidolon-sound.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/eidolon-sound.conf"
     install -Dm644 eidolon-sound.pipewire.conf "$pkgdir/usr/share/pipewire/pipewire.conf.d/50-eidolon-sound.conf"
     install -Dm644 eidolon-sound.wireplumber.conf "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/50-eidolon-sound.conf"

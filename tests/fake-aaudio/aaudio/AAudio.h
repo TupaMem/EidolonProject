@@ -12,7 +12,7 @@ typedef int32_t aaudio_result_t;
 typedef struct { double start; int64_t taken, gone, underruns; } AAudioStream;
 typedef int AAudioStreamBuilder;
 enum { AAUDIO_OK = 0, AAUDIO_ERROR_DISCONNECTED = -899, AAUDIO_ERROR_UNAVAILABLE = -889, AAUDIO_ERROR_TIMEOUT = -885 };
-enum { AAUDIO_DIRECTION_OUTPUT, AAUDIO_FORMAT_PCM_I16, AAUDIO_SHARING_MODE_SHARED, AAUDIO_PERFORMANCE_MODE_NONE,
+enum { AAUDIO_DIRECTION_OUTPUT, AAUDIO_DIRECTION_INPUT, AAUDIO_FORMAT_PCM_I16, AAUDIO_SHARING_MODE_SHARED, AAUDIO_PERFORMANCE_MODE_NONE,
        AAUDIO_USAGE_MEDIA, AAUDIO_CONTENT_TYPE_MUSIC };
 #define AAudioStreamBuilder_setDirection(b, v) ((void)(b), (void)(v))
 #define AAudioStreamBuilder_setFormat AAudioStreamBuilder_setDirection
@@ -68,5 +68,13 @@ static aaudio_result_t AAudioStream_write(AAudioStream *s, const void *buf, int3
     fwrite(buf, 4, (size_t)frames, fake_out);
     s->taken += frames;
     all += frames;
+    return frames;
+}
+static aaudio_result_t AAudioStream_read(AAudioStream *s, void *buf, int32_t frames, int64_t timeout)
+{
+    int16_t *out = buf;   /* a microphone that hears 1000 all the time */
+    (void)s; (void)timeout;
+    for (int i = 0; i < frames; i++) out[i] = 1000;
+    usleep((useconds_t)frames * 1000000 / 48000);
     return frames;
 }

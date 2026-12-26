@@ -11,7 +11,7 @@ StartLimitIntervalSec=0
 # Opened for both ways: a PipeWire that goes is no end of file.
 ExecStart=/bin/sh -c 'exec 0<>/run/eidolon-sound/out; exec /usr/lib/eidolon/eidolon-android-mini exec /data/local/tmp/eidolon-aaudio-sink'
 # It runs in Android's cgroup, where systemd does not look for it.
-ExecStopPost=-/usr/bin/pkill -f '^/data/local/tmp/eidolon-aaudio-sink'
+ExecStopPost=-/usr/bin/pkill -f '^/data/local/tmp/eidolon-aaudio-sink$'
 Restart=always
 RestartSec=2
 

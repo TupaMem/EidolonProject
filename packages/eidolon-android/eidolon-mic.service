@@ -1,0 +1,19 @@
+[Unit]
+Description=Android's microphone for Arch
+Documentation=https://github.com/TupaMem/EidolonProject
+# PipeWire's source "Phone mic" reads the FIFO (docs/SOUND.md).
+BindsTo=eidolon-android-mini.service
+After=eidolon-android-mini.service systemd-tmpfiles-setup.service
+ConditionPathExists=/usr/lib/eidolon/android/eidolon-aaudio-sink
+StartLimitIntervalSec=0
+
+[Service]
+# Opened for both ways: a PipeWire that goes is no end of file.
+ExecStart=/bin/sh -c 'exec 1<>/run/eidolon-sound/in; exec /usr/lib/eidolon/eidolon-android-mini exec /data/local/tmp/eidolon-aaudio-sink --record'
+# It runs in Android's cgroup, where systemd does not look for it.
+ExecStopPost=-/usr/bin/pkill -f '^/data/local/tmp/eidolon-aaudio-sink --record'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=eidolon-android-mini.service

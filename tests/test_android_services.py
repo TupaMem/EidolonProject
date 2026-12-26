@@ -229,6 +229,23 @@ class SinkTests(unittest.TestCase):
         self.assertGreater(len(played), 48000)
 
 
+    def test_the_microphone_is_open_only_while_it_is_read(self):
+        r, w = os.pipe()
+        p = subprocess.Popen([f"{self.tmp.name}/sink", "--record"], stdout=w, stderr=subprocess.PIPE, text=True,
+                             env=dict(os.environ, OUT=os.devnull, OPEN_MS="0"))
+        os.close(w)
+        time.sleep(0.5)   # nobody reads: full of silence, not open
+        heard, end = b"", time.monotonic() + 0.5
+        while time.monotonic() < end:
+            heard += os.read(r, 4096)
+        time.sleep(0.8)
+        p.terminate()
+        err = p.communicate(timeout=10)[1]
+        os.close(r)
+        self.assertIn(struct.pack("h", 1000), heard)
+        self.assertEqual((err.count("microphone on"), err.count("microphone off")), (1, 1), err)
+
+
 class SoundServiceTests(unittest.TestCase):
     def test_both_ends_name_one_fifo_and_format(self):
         pw = (PKG / "eidolon-sound.pipewire.conf").read_text()
@@ -242,13 +259,20 @@ class SoundServiceTests(unittest.TestCase):
             self.assertIn(code, c)
         self.assertIn("nofail", pw)   # no PipeWire at all would be worse than no phone speaker
 
+    def test_the_microphone_has_its_own_fifo(self):
+        fifo = "/run/eidolon-sound/in"
+        self.assertIn(f'pipe.filename = "{fifo}"', (PKG / "eidolon-sound.pipewire.conf").read_text())
+        self.assertIn(f"exec 1<>{fifo};", (PKG / "eidolon-mic.service").read_text())
+        self.assertRegex((PKG / "eidolon-sound.tmpfiles").read_text(), f"(?m)^p {fifo} 0660 root audio")
+        self.assertIn("ln -s ../eidolon-mic.service", (PKG / "PKGBUILD").read_text())
+
     def test_sound_lives_with_the_drivers(self):
         unit = (PKG / "eidolon-sound.service").read_text()
         self.assertIn("BindsTo=eidolon-android-mini.service\nAfter=eidolon-android-mini.service", unit)
         self.assertIn("eidolon-android-mini.service.wants", (PKG / "PKGBUILD").read_text())
         # What the unit stops is what it started.
         path = re.search(r"mini exec (\S+)'", unit).group(1)
-        self.assertIn(f"pkill -f '^{path}'", unit)
+        self.assertIn(f"pkill -f '^{path}$'", unit)
 
 
 BT = ROOT / "packages/eidolon-bluetooth"

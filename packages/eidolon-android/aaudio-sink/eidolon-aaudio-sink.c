@@ -6,6 +6,8 @@
  *
  *   eidolon-aaudio-sink [PATH]      play PATH (default: stdin) until EOF
  *   eidolon-aaudio-sink --sine [S]  a 440 Hz test tone for S seconds (3)
+ *   eidolon-aaudio-sink --record    the microphone, s16le mono 48 kHz, into the
+ *                                   FIFO on stdout (PipeWire source "Phone mic")
  *
  * The stream is open only while there is sound: open, it keeps the DSP and the
  * amplifiers on and counts as playing for eidolon-power. When Android's sound
@@ -22,6 +24,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -190,8 +193,69 @@ static int play_fifo(int fd)
     return 0;
 }
 
+static AAudioStream *mic_open(void)
+{
+    AAudioStreamBuilder *b;
+    AAudioStream *s = NULL;
+    aaudio_result_t r = AAudio_createStreamBuilder(&b);
+    if (r == AAUDIO_OK) {
+        AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_INPUT);
+        AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+        AAudioStreamBuilder_setChannelCount(b, 1);
+        AAudioStreamBuilder_setSampleRate(b, RATE);
+        r = AAudioStreamBuilder_openStream(b, &s);
+        AAudioStreamBuilder_delete(b);
+        if (r == AAUDIO_OK && (r = AAudioStream_requestStart(s)) != AAUDIO_OK) AAudioStream_close(s);
+    }
+    if (r == AAUDIO_OK) {
+        fprintf(stderr, "eidolon-aaudio-sink: microphone on\n");
+        return s;
+    }
+    say("record", r);
+    return NULL;
+}
+
+/* The microphone is open only while the FIFO is being read: kept full of
+ * silence, it has room again only when somebody records. */
+static int record_fifo(int fd)
+{
+    static const int16_t quiet[FRAMES];
+    int16_t buf[FRAMES];
+    AAudioStream *mic = NULL;
+    signal(SIGPIPE, SIG_IGN);
+    fcntl(fd, F_SETPIPE_SZ, 8192);   /* 85 ms */
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0) return 1;
+    for (;;) {
+        struct pollfd p = { .fd = fd, .events = POLLOUT };
+        if (!mic) while (write(fd, quiet, sizeof(quiet)) > 0) ;
+        int n = poll(&p, 1, mic ? IDLE_MS : -1);
+        if (n < 0 && errno != EINTR) return 1;
+        if (n > 0 && (p.revents & (POLLERR | POLLNVAL))) return 1;
+        if (n == 0) {   /* nobody reads any more */
+            AAudioStream_close(mic);
+            mic = NULL;
+            fprintf(stderr, "eidolon-aaudio-sink: microphone off\n");
+        }
+        if (n <= 0) continue;
+        if (!mic && !(mic = mic_open())) {
+            sleep(2);
+            continue;
+        }
+        aaudio_result_t got = AAudioStream_read(mic, buf, FRAMES, 1000000000LL);
+        if (got <= 0) {
+            say("read", got ? got : AAUDIO_ERROR_TIMEOUT);
+            AAudioStream_close(mic);
+            mic = NULL;
+            sleep(1);
+            continue;
+        }
+        if (write(fd, buf, (size_t)got * sizeof(int16_t)) < 0 && errno != EAGAIN) return 1;
+    }
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--record") == 0) return record_fifo(1);
     if (argc > 1 && strcmp(argv[1], "--sine") == 0) {
         int secs = argc > 2 ? atoi(argv[2]) : 3;
         int16_t buf[FRAMES * CHANNELS];
