@@ -15,6 +15,7 @@ mobile	1	Мобильный интернет (тест)	eidolon-rmnet eidolon-mo
 firefox	1	Браузер Firefox	firefox	Firefox browser	pkgs
 bluetooth	1	Bluetooth (тест)	eidolon-bluetooth	Bluetooth (test)	pkgs
 dev	0	Разработка: base-devel	base-devel	Development: base-devel	pkgs
+remote	0	Экран на ПК: управление и видео (Hyprland)	wayvnc wf-recorder	Screen on your PC: control and video (Hyprland)	pkgs
 android	1	Android: звук и приложения окнами (тест)	eidolon-android eidolon-android-window	Android: sound and apps in windows (test)	pkgs
 screen	0	Терминал: cage и foot на весь экран	cage foot ttf-dejavu	Terminal: cage and foot on the whole screen	desktop
 desktop	0	Sway: плиточный, лёгкий	sway swaybg foot ttf-dejavu seatd uwsm	Sway: tiling, light	desktop
