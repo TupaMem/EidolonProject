@@ -59,8 +59,9 @@ class LevelTests(unittest.TestCase):
                      ("start audioserver", "60 services media.audio_flinger")):
             self.assertLess(boot.index(a), boot.index(b))
         self.assertNotIn("bluetooth", boot[boot.index("60 services"):])   # sound does not wait for it
+        self.assertIn("start vendor.sensors\n", steps)   # the DSP's daemon, from boot on
         framework = (self.w / "rc/framework.rc").read_text()
-        self.assertIn("start vendor.sensors", framework)
+        self.assertIn("start vendor.sensors-hal-multihal", framework)
         self.assertNotRegex(framework, "start vendor[.](bluetooth|thermal)")
 
     def test_a_hal_can_be_turned_off(self):
@@ -72,6 +73,19 @@ class LevelTests(unittest.TestCase):
         self.assertNotIn("bluetooth", (self.w / "rc/eidolon-steps.rc").read_text())
         for bad in ("nothing", "a;b"):
             self.assertNotEqual(self.lib("profile\n", conf=f'HALS="{bad}"\n').returncode, 0, bad)
+
+    def test_the_adsp_restarts_once_a_boot(self):
+        adsp = self.t / "rproc/remoteproc1"
+        adsp.mkdir(parents=True)
+        (adsp / "name").write_text("3000000.remoteproc-adsp\n")
+        say = 'profile > /dev/null; restart_adsp; cat "$RPROC"/remoteproc1/state; rm "$RPROC"/remoteproc1/state; ! restart_adsp\n'
+        r = self.lib(say, EIDOLON_ANDROID_RPROC=str(self.t / "rproc"), EIDOLON_ANDROID_REGISTRY_WAIT="0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("start\n", r.stdout)
+        self.assertFalse((adsp / "state").exists())   # not a second time
+        (self.t / "adsp-restarted").unlink()
+        self.lib("profile; ! restart_adsp\n", conf='HALS="thermal"\n', EIDOLON_ANDROID_RPROC=str(self.t / "rproc"))
+        self.assertFalse((adsp / "state").exists())
 
     def test_the_bluetooth_address_stays(self):
         one, two, other = (self.lib(f"phone_address {n}\n").stdout.strip() for n in ("bluetooth", "bluetooth", "x"))
@@ -108,11 +122,11 @@ class LevelTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         stopped = re.findall(r"ctl.stop (\S+)", r.stdout)
         self.assertEqual(stopped[0], "zygote")
-        for s in ("vendor.sensors", "surfaceflinger", "eidolon_composer", "keystore2", "eidolon_framework_stub",
+        for s in ("vendor.sensors-hal-multihal", "surfaceflinger", "eidolon_composer", "keystore2", "eidolon_framework_stub",
                   "vendor.qti.hardware.display.allocator"):
             self.assertIn(s, stopped)
         self.assertNotIn("artd", stopped)   # never ran
-        for s in ("audioserver", "vendor.audio-hal-aidl", "vendor.bluetooth-aidl-qti", "vendor.thermal-hal", "servicemanager"):
+        for s in ("vendor.sensors", "audioserver", "vendor.audio-hal-aidl", "vendor.bluetooth-aidl-qti", "vendor.thermal-hal", "servicemanager"):
             self.assertNotIn(s, stopped)
         self.assertLess(r.stdout.index("ctl.stop eidolon_framework_stub"), r.stdout.index("ctl.start eidolon_binder_stub"))
         self.assertIn(" sh stubs services boot\n", r.stdout)

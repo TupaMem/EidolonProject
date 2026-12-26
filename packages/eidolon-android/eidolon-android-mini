@@ -109,7 +109,7 @@ prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
 
 profile() {  # the image's profile, then the machine's own settings over it
     NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""; FRAMEWORK_VENDOR_RC=""; FRAMEWORK_START=""
-    AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH=""; HALS=""; WAIT_FILES=""; RC_BOOT=""
+    AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH=""; HALS=""; WAIT_FILES=""; RC_BOOT=""; ADSP_RESTART=""
     PROFILE="${EIDOLON_ANDROID_PROFILE:-}"
     if [ -z "$PROFILE" ] && [ -f "$CONF" ]; then PROFILE="$(sed -n 's/^PROFILE="\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}$/\1/p' "$CONF")"; fi
     if [ -z "$PROFILE" ]; then
@@ -154,6 +154,23 @@ phone_address() {  # NAME: an address of this phone's own for NAME, the same at 
         "$(echo "$_h" | cut -c3-12 | sed 's/../&:/g; s/:$//')"
 }
 
+restart_adsp() {  # once a boot; true if it did (ADSP_RESTART of the profile)
+    # The sensor PD reads its registry only as it starts, from a sensor daemon
+    # already waiting for it: the one the phone booted with has none (2 sensors
+    # instead of 47, 2026-12-26). The sound card goes with the DSP, so the
+    # container has to start over after this.
+    mark="${BASE%/*}/adsp-restarted"
+    [ -n "$ADSP_RESTART" ] && [ ! -e "$mark" ] || return 1
+    for r in "$RPROC"/remoteproc*; do
+        case "$(cat "$r/name" 2>/dev/null)" in *remoteproc-adsp) ;; *) continue ;; esac
+        say "restarting the ADSP for its sensors"
+        : > "$mark"
+        { echo stop > "$r/state" && sleep 3 && echo start > "$r/state"; } || say "the ADSP did not restart" >&2
+        sleep "${EIDOLON_ANDROID_REGISTRY_WAIT:-20}"   # the PD takes its registry
+        return 0
+    done
+    return 1
+}
 open_nodes() {  # let Android's users open the profile's nodes, and note the old modes
     : > "$W/modes"
     for n in $NODES; do
@@ -795,6 +812,7 @@ EOF
     say "ready: $(prop eidolon.steps)"
     f="$(prop eidolon.warning)"
     [ -z "$f" ] || say "warning: $f" >&2
+    if restart_adsp; then stop; exec "$0" start; fi
 }
 
 in_container() {  # ID: the processes with this / as their root
