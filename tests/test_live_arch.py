@@ -680,6 +680,18 @@ class ResourceControlTests(unittest.TestCase):
         self.assertIn("CONFIG_CFS_BANDWIDTH=y", docs)
 
 
+class AndroidImagesTests(unittest.TestCase):
+    def test_the_images_go_only_when_the_phone_has_others(self):
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, "SHA256SUMS").write_text("abc  ./system.img\n")
+            # A stand-in for ssh: "cat FILE" shows $HAS, the copy drains stdin and says so.
+            code = (f'source "{ROOT}/scripts/lib/android-images.sh"\n'
+                    'phone() { if [ "$1" = cat ]; then echo "$HAS"; else cat >/dev/null; echo copied; fi; }\n'
+                    f'put_android_images "{t}" phone\n')
+            for has, out in (("abc  ./system.img", ""), ("old", "copied\n")):
+                r = subprocess.run(["bash", "-c", code], env=dict(os.environ, HAS=has), capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout), (0, out), r.stderr)
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -23,6 +23,7 @@ set -Eeuo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/old-names.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SSH=(bash "$HERE/scripts/live/eidolon-ssh.sh")
+source "$HERE/scripts/lib/android-images.sh"
 REPO="${EIDOLON_GH_REPO:-TupaMem/EidolonProject}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 LOG="$PWD/eidolon-android-${STAMP%??}.txt"
@@ -149,13 +150,8 @@ else
     watch
 fi
 
-if [ -f "${images:-}/SHA256SUMS" ] &&
-    ! "${SSH[@]}" cat /var/lib/eidolon/android/images/SHA256SUMS < /dev/null 2>/dev/null | cmp -s - "$images/SHA256SUMS"; then
-    say "Android images to the phone (about 2 GB)"
-    # Renamed into place: an image that is still mounted keeps its old file.
-    tar -C "$images" -cf - . | "${SSH[@]}" 'set -e; d=/var/lib/eidolon/android/images
-        rm -rf "$d.new"; mkdir -p "$d.new"; tar -C "$d.new" -xf -; (cd "$d.new" && sha256sum --quiet -c SHA256SUMS)
-        rm -rf "$d"; mv "$d.new" "$d"' || die "could not put the images on the phone"
+if [ -f "${images:-}/SHA256SUMS" ]; then
+    put_android_images "$images" "${SSH[@]}" || die "could not put the images on the phone"
 fi
 
 say "starting Android on the phone step by step (about 3 minutes); look at its screen: a window with the boot animation should open"

@@ -800,6 +800,30 @@ keep_addr
 ssh $SSH_OPTS -o ConnectTimeout=5 "root@$PHONE_ADDR" 'dmesg | grep -o "eidolon-coproc: .*" | tail -n 12' 2>/dev/null || true
 say "another window: bash scripts/live/eidolon-ssh.sh (plain ssh warns that the host key changed)"
 share_internet
+# Android for the container, so the install needs no step by hand: the images
+# this PC has, else built from the LineageOS zip. EIDOLON_ANDROID=0 skips it.
+android_images() {
+    local d zip
+    for d in "${EIDOLON_ANDROID_IMAGES_DIR:-$WORK/android-images}" "$HOME/.cache/eidolon/android-images"; do
+        [ ! -f "$d/SHA256SUMS" ] || break
+    done
+    if [ ! -f "$d/SHA256SUMS" ]; then
+        d="${EIDOLON_ANDROID_IMAGES_DIR:-$WORK/android-images}"
+        zip="${EIDOLON_LINEAGE_ZIP:-$(ls -t "$WORK"/lineage-zip/lineage-*-dodge-signed.zip 2>/dev/null | head -n 1)}"
+        [ -f "$zip" ] || { say "no LineageOS zip for the Android images"; return 1; }
+        say "Android images from $(basename "$zip") (a few minutes)"
+        bash "$REPO/scripts/host/eidolon-android-images.sh" "$zip" "$d" || return 1
+    fi
+    # shellcheck disable=SC2086
+    put_android_images "$d" ssh $SSH_OPTS "root@$PHONE_ADDR" || return 1
+    # A phone that is installed already (a second run): its container starts now.
+    # shellcheck disable=SC2086
+    ssh $SSH_OPTS "root@$PHONE_ADDR" '! systemctl cat eidolon-android-mini >/dev/null 2>&1 || systemctl start --no-block eidolon-android-mini' || true
+}
+if [ "${EIDOLON_ANDROID:-1}" != 0 ]; then
+    source "$REPO/scripts/lib/android-images.sh"
+    android_images || say "no Android images on the phone: apps, sound and Bluetooth stay off (docs/ANDROID_APPS.md)"
+fi
 start_log_puller
 # shellcheck disable=SC2086
 ssh $SSH_OPTS "root@$PHONE_ADDR"
