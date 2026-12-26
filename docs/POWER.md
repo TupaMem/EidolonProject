@@ -243,8 +243,9 @@ wakes the phone for any TCP packet sent to it, so a push arrives and the phone
 sleeps again 20 s later. Every chatty connection wakes it too: tried on sm8750
 on 2026-12-27, with a push server that pinged every 15 or 45 s it slept a sixth
 to a quarter of the time. The chip cannot be told a port: it woke for packets
-from ports outside its pattern. So after five sleeps in a row under a minute
-the daemon takes only the magic packet for 15 minutes. Not over mobile data.
+from ports outside its pattern. So a sleep shorter than the wait before it
+doubles that wait (20 s up to 320 s; a longer sleep or the screen puts it back
+to 20 s). TCP keeps waking the phone throughout, so nothing is missed. Not over mobile data.
 
 Freezing all of it (before 2026-12-26) let Android's watchdog kill
 `system_server` after 8 minutes; the daemon puts the watchdog off before the

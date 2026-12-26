@@ -294,10 +294,7 @@ change() {  # FILE OLD NEW: write NEW now, OLD on the way back
     put "$1" "$3" && UNDO+=("put $(printf '%q %q' "$1" "$2")")
 }
 
-# Woken for TCP again and again (five sleeps in a row under a minute): then only
-# the magic packet for a quarter of an hour, or some chatty server keeps the
-# phone up all night. The chip cannot tell ports apart, so it cannot be choosier.
-BRIEF=0 PUSH_FROM=0
+AWAKE=20   # seconds awake after a sleep, for whoever woke it to connect
 wifi_sleep() {
     local f v n mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
     # suspend_push: TCP for this phone wakes it too, a push or a server that wants an
@@ -306,7 +303,7 @@ wifi_sleep() {
     local push=()
     local start
     uptime_s; start=$NOW
-    if [ "$SUSPEND_PUSH" = on ] && [ "$NOW" -ge "$PUSH_FROM" ] && rd "$SYS/class/net/$WIFI/address" && [ -n "$V" ]; then push=(patterns "$V:-:-:-:-:-:-:08:00:-:-:-:-:-:-:-:-:-:06"); fi
+    if [ "$SUSPEND_PUSH" = on ] && rd "$SYS/class/net/$WIFI/address" && [ -n "$V" ]; then push=(patterns "$V:-:-:-:-:-:-:08:00:-:-:-:-:-:-:-:-:-:06"); fi
     rd "$SYS/class/net/$WIFI/phy80211/name"
     if ! timeout 10 iw phy "$V" wowlan enable magic-packet "${push[@]}" 2>/dev/null &&
         ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
@@ -344,11 +341,10 @@ wifi_sleep() {
     say "awake"
     [ "${#push[@]}" -gt 0 ] || return 0
     uptime_s
-    if [ $((NOW - start)) -ge 60 ]; then BRIEF=0; else BRIEF=$((BRIEF + 1)); fi
-    if [ "$BRIEF" -ge 5 ]; then
-        BRIEF=0 PUSH_FROM=$((NOW + 900))
-        say "woken over and over: for TCP again in 15 minutes"
-    fi
+    # A sleep shorter than the wait before it did not pay: wait twice as long
+    # before the next one. TCP keeps waking the phone, so nothing is missed.
+    if [ $((NOW - start)) -ge "$AWAKE" ]; then AWAKE=20
+    elif [ "$AWAKE" -lt 320 ]; then AWAKE=$((AWAKE * 2)); say "woken too soon: $AWAKE s awake before the next sleep"; fi
 }
 
 awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing speaks against it
@@ -509,7 +505,7 @@ daemon() {
     mkdir -p "$RUN" || die "cannot make $RUN"
     LEVEL=-1 RT_UNDO=()
     AIDLE="" APID="" UIDLE="" UPID="" UCHECK=0
-    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
+    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 awake_until=0 cpu batt last_why="" pause i
     trap 'exit 0' TERM INT HUP
     release() {
         local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
@@ -561,7 +557,7 @@ daemon() {
         fi
         if dark; then
             [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; skip=0; last_why=""; }
-        else is_dark=0; fi
+        else is_dark=0 AWAKE=20 awake_until=0; fi
         if [ "$is_dark" = 0 ]; then partial_out
         elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - dark_at)) -ge "$PARTIAL_AFTER" ]; then partial_in
         else sound || true; fi   # only to remember it: the first look may fall into a gap
@@ -580,7 +576,7 @@ daemon() {
             say "level $want (CPU/GPU ${cpu} C, battery ${batt} C, screen $([ "$is_dark" = 1 ] && echo off || echo on))"
             apply "$want"
         fi
-        if [ "$is_dark" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ] &&
+        if [ "$is_dark" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ] && [ "$NOW" -ge "$awake_until" ] &&
             { [ "$saving" = 1 ] || wifi_wake; }; then
             if [ "$skip" -gt 0 ]; then skip=$((skip - 1))   # awake for one round after each sleep
             elif awake_reason; then
@@ -588,8 +584,8 @@ daemon() {
                 last_why="$WHY"
             elif wifi_wake; then
                 sleep_now
-                # 20 s to connect for whoever woke it; a stray packet costs no more.
-                uptime_s; dark_at=$((NOW - SUSPEND_AFTER + 20))
+                # Not at once again: whoever woke it connects first.
+                uptime_s; dark_at=$((NOW - SUSPEND_AFTER + 20)); awake_until=$((NOW + AWAKE))
             else skip=1; sleep_now; fi
         fi
         # Close to a limit, or limited by heat: look often.

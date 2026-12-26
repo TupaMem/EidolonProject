@@ -453,7 +453,7 @@ class PowerTests(unittest.TestCase):
     def test_wifi_sleep_wakes_for_tcp_only_when_asked(self) -> None:
         self.test_wifi_sleep_drops_usb_and_puts_it_back(push="on")
 
-    def test_wifi_sleep_stops_waking_for_tcp_when_it_never_lasts(self) -> None:
+    def test_wifi_sleep_waits_longer_when_sleeps_do_not_last(self) -> None:
         self.suspend_profile('suspend_push = "on"\n')
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         self.p.put("sys/class/net/wlan0/operstate", "up")
@@ -466,14 +466,27 @@ class PowerTests(unittest.TestCase):
         self.daemon(PATH=f"{self.p.t / 'bin'}:{os.environ['PATH']}")
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
 
-        def sleeps() -> list[str]:
-            return [line for line in seen.read_text().splitlines() if "wowlan enable" in line] if seen.exists() else []
-        for n in range(6):   # the clock moves between the sleeps only, so each is over at once
-            self.p.put("sys/power/state", "")
-            self.p.put("proc/uptime", f"{1100 + 100 * n}.00 1")
-            self.until(lambda: self.p.get("sys/power/state") == "mem", f"sleep {n + 1} never came")
-            time.sleep(0.5)   # the daemon puts things back and sees it is awake
-        self.assertEqual(["patterns" in line for line in sleeps()[:6]], [True] * 5 + [False], sleeps())
+        def logged(word: str) -> int:
+            return (self.p.t / "log").read_text().splitlines().count(f"eidolon-power: {word}")
+
+        def sleep_at(uptime: int) -> None:   # the clock stands still in it
+            slept = logged("awake")
+            self.p.put("proc/uptime", f"{uptime}.00 1")
+            self.until(lambda: logged("awake") > slept, f"no sleep at {uptime}")
+            time.sleep(0.3)   # the loop goes on after it
+
+        def awake_at(uptime: int) -> None:
+            slept = logged("suspend")
+            self.p.put("proc/uptime", f"{uptime}.00 1")
+            time.sleep(1.5)
+            self.assertEqual(logged("suspend"), slept, f"slept again at {uptime}")
+        sleep_at(1100)
+        awake_at(1130)    # 40 s now, not 20
+        sleep_at(1145)
+        awake_at(1200)    # and 80 s after the second
+        sleep_at(1230)
+        enabled = [line for line in seen.read_text().splitlines() if "wowlan enable" in line]
+        self.assertEqual(["patterns" in line for line in enabled], [True] * 3, enabled)   # TCP never given up
 
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "off"\n')
