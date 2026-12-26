@@ -325,8 +325,8 @@ class PowerTests(unittest.TestCase):
         self.end(d)
         self.assertEqual(subprocess.run(["pgrep", "-f", str(fake)], capture_output=True).returncode, 1)
 
-    def suspend_profile(self) -> None:
-        self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "on"\n')
+    def suspend_profile(self, extra: str = "") -> None:
+        self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "on"\n' + extra)
 
     @unittest.skipIf(Path("/run/systemd/system").is_dir(), "would suspend this machine")
     def test_suspend_waits_for_ssh_and_pacman(self) -> None:
@@ -417,8 +417,8 @@ class PowerTests(unittest.TestCase):
         self.end(daemon)
         self.assertEqual(self.p.get(f"{d}/boost_freq"), "4761000")
 
-    def test_wifi_sleep_drops_usb_and_puts_it_back(self) -> None:
-        self.suspend_profile()
+    def test_wifi_sleep_drops_usb_and_puts_it_back(self, push: str = "off") -> None:
+        self.suspend_profile(f'suspend_push = "{push}"\n' if push == "on" else "")
         self.p.put("sys/class/power_supply/usb/online", 1)   # a cable does not keep it awake
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         self.p.put("sys/class/net/wlan0/operstate", "up")
@@ -441,7 +441,11 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(self.p.get("sys/class/usb_role/dwc3/role"), "device")
         self.assertEqual(self.p.get("proc/sys/net/ipv6/conf/wlan0/disable_ipv6"), "0")
         self.assertEqual(self.p.get("sys/power/mem_sleep"), "deep")
-        self.assertIn("wowlan enable magic-packet patterns 02:00:00:00:00:01:-:-:-:-:-:-:08:00:", seen.read_text())
+        self.assertIn("wowlan enable magic-packet", seen.read_text())
+        self.assertEqual("patterns 02:00:00:00:00:01:-:-:-:-:-:-:08:00:" in seen.read_text(), push == "on")
+
+    def test_wifi_sleep_wakes_for_tcp_only_when_asked(self) -> None:
+        self.test_wifi_sleep_drops_usb_and_puts_it_back(push="on")
 
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "off"\n')

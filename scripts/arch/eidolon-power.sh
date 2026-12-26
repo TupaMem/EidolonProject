@@ -83,6 +83,7 @@ settings() {
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
     SUSPEND_WIFI="$(prof power suspend_wifi off)"
+    SUSPEND_PUSH="$(prof power suspend_push off)"
     PARTIAL_AFTER="$(prof power partial_sleep 0)"
     # Globs of thermal zone types.
     ZONE_GLOBS="$(prof power zones "")"
@@ -295,10 +296,11 @@ change() {  # FILE OLD NEW: write NEW now, OLD on the way back
 
 wifi_sleep() {
     local f v n mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
-    # Also TCP for this phone wakes it: a push, or a server that wants an answer.
+    # suspend_push: TCP for this phone wakes it too, a push or a server that wants an
+    # answer. Off by default: every chatty connection wakes it then.
     # The pattern is an Ethernet frame for our MAC with IPv4 and TCP; broadcasts do not match.
     local push=()
-    if rd "$SYS/class/net/$WIFI/address" && [ -n "$V" ]; then push=(patterns "$V:-:-:-:-:-:-:08:00:-:-:-:-:-:-:-:-:-:06"); fi
+    if [ "$SUSPEND_PUSH" = on ] && rd "$SYS/class/net/$WIFI/address" && [ -n "$V" ]; then push=(patterns "$V:-:-:-:-:-:-:08:00:-:-:-:-:-:-:-:-:-:06"); fi
     rd "$SYS/class/net/$WIFI/phy80211/name"
     if ! timeout 10 iw phy "$V" wowlan enable magic-packet "${push[@]}" 2>/dev/null &&
         ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
