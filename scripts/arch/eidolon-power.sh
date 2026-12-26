@@ -78,7 +78,7 @@ settings() {
     CPU_HOT="$(prof power cpu_hot 0)"; CPU_COOL="$(prof power cpu_cool 0)"
     BATT_HOT="$(prof power battery_hot 0)"; BATT_COOL="$(prof power battery_cool 0)"
     DARK_LEVEL="${EIDOLON_POWER_DARK_LEVEL:-$(prof power dark_level 0)}"; DARK_AFTER="$(prof power dark_after 10)"
-    ANDROID_AFTER="${EIDOLON_POWER_ANDROID_AFTER:-$(prof power android_after 10)}"
+    ANDROID_AFTER="${EIDOLON_POWER_ANDROID_AFTER:-$(prof power android_after 0)}"
     SUSPEND="$(prof power suspend off)"
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
@@ -409,12 +409,11 @@ pushed() {
 # microphone and Bluetooth run on. Data from the network wakes it for a few
 # seconds. $1: the screen is dark.
 android_sleep() {
-    if [ "$1" = 0 ] && android_shown; then
+    if [ "$ANDROID_AFTER" = 0 ] || { [ "$1" = 0 ] && android_shown; }; then
         AIDLE=""
         ! android_frozen || { timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake"; }
         return 0
     fi
-    [ "$ANDROID_AFTER" -gt 0 ] || return 0
     if pushed && android_frozen; then
         timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake for the network"
         AIDLE=$((NOW - ANDROID_AFTER + 8))
@@ -434,6 +433,9 @@ android_sleep() {
 # A dark screen alone keeps it: the app in the window would be lost.
 android_unload() {
     local V=""
+    # pgrep costs 20 ms of the phone: every 30 s of the default 600 is enough.
+    [ $((NOW - UCHECK)) -ge $((ANDROID_UNLOAD / 20)) ] || return 0
+    UCHECK=$NOW
     if [ "$ANDROID_UNLOAD" = 0 ] || android_window || [ ! -e "$APPS_UP" ]; then
         UIDLE=""
         return 0
@@ -464,7 +466,7 @@ daemon() {
     [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
     mkdir -p "$RUN" || die "cannot make $RUN"
     LEVEL=-1 RT_UNDO=()
-    AIDLE="" APID="" UIDLE="" UPID=""
+    AIDLE="" APID="" UIDLE="" UPID="" UCHECK=0
     local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
     trap 'exit 0' TERM INT HUP
     release() {
@@ -552,12 +554,14 @@ daemon() {
         if [ -x "$ANDROID" ] && [ -e "$ACG/cgroup.freeze" ]; then
             android_sleep "$is_dark"
             android_unload
-            # A window that opens sends no event: look often while the screen is on.
-            [ "$is_dark" = 1 ] || [ "$pause" -le 2 ] || pause=2
-            # Data for it arrives without an event too.
-            ! android_frozen || [ "$pause" -le 2 ] || pause=2
-            # Asleep behind another workspace: awake within a second of its return.
-            if [ "$is_dark" = 0 ] && android_frozen && android_window; then pause=1; fi
+            if [ "$ANDROID_AFTER" -gt 0 ]; then
+                # A window that opens sends no event: look often while the screen is on.
+                [ "$is_dark" = 1 ] || [ "$pause" -le 2 ] || pause=2
+                # Data for it arrives without an event too.
+                ! android_frozen || [ "$pause" -le 2 ] || pause=2
+                # Asleep behind another workspace: awake within a second of its return.
+                if [ "$is_dark" = 0 ] && android_frozen && android_window; then pause=1; fi
+            fi
         fi
         nap "$pause"
     done

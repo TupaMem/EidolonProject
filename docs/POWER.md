@@ -213,8 +213,12 @@ the battery's charge counter and the chip's own sleep states (`qcom_stats`:
 
 ## The small Android
 
-While the screen is dark or no Android window is on an active workspace for
-`android_after` seconds (10; 0: never), the daemon puts Android's framework and
+**Off by default** (`android_after = 0`): measured on 2026-12-27 with the screen
+dark, an idle Android took 0.4% of one core awake and none frozen, too little to
+pay for dead push connections and the daemon's own polling.
+
+With `android_after` above 0, while the screen is dark or no Android window is
+on an active workspace for that many seconds, the daemon puts Android's framework and
 apps to sleep (`eidolon-android-mini freeze`) and wakes them (`thaw`) within
 about a second of a window's return. Frozen are the Java processes,
 SurfaceFlinger and the composer. The native daemons run on, so Arch's sound,

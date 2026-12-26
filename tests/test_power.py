@@ -155,14 +155,14 @@ class PowerTests(unittest.TestCase):
         self.end(d)
         self.assertFalse((t / "android/mini/frozen").exists(), "left asleep by a stopped daemon")
 
-    def test_android_is_sleep_can_be_switched_off(self) -> None:
+    def test_android_is_is_not_put_to_sleep_by_default(self) -> None:
         t = self.p.t
         mini = t / "mini"
         mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
         mini.chmod(0o755)
         self.p.put("cg/cgroup.freeze", 0)
         self.p.put("sys/class/backlight/panel0/brightness", 0)
-        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg", EIDOLON_POWER_ANDROID_AFTER="0")
+        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg")
         self.until(lambda: self.p.get("run/level") is not None, "not started")
         time.sleep(1.5)
         self.end(d)
