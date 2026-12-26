@@ -162,6 +162,23 @@ class CtlTests(unittest.TestCase):
             self.assertEqual((Path(tmp) / "got").read_bytes(), b"PK\x00\n")
             self.assertEqual(list(Path(tmp).glob("eidolon-apk.*")), [])
 
+    def test_notifications_reach_the_desktop(self):
+        s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
+        dump = """    NotificationRecord(0x1: pkg=a.b user=U id=1 tag=null key=0|a.b|1|null|10: Notification(flags=AUTO_CANCEL))
+                android.title=String (Hi (you))
+                android.text=SpannableString (1 < 2 & more)
+    NotificationRecord(0x2: pkg=a.b user=U id=2 tag=null key=0|a.b|2|null|10: Notification(flags=ONGOING_EVENT))
+                android.title=String (Downloading)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            code = s[:s.rindex('case "${1:-}" in')] + f"""W={tmp}; inside() {{ printf %s "$DUMP"; }}
+session() {{ echo "$@" >> {tmp}/sent; }}
+for n in 1 1 2; do show_note "0|a.b|$n|null|10"; wait; done"""
+            r = subprocess.run(["sh", "-c", code], capture_output=True, text=True, env={"DUMP": dump, "PATH": "/usr/bin:/bin"})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sent = (Path(tmp) / "sent").read_text().splitlines()
+        self.assertEqual(sent, ["notify-send -a a.b -i android -A default=Open -- Hi (you) 1 &lt; 2 &amp; more"])
+
     def test_status_fails_when_not_running(self):
         s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
         r = subprocess.run(["sh", "-c", s[:s.rindex('case "${1:-}" in')] + "running() { false; }; status"],

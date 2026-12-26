@@ -1,0 +1,9 @@
+[Unit]
+Description=Small Android: its notifications on the desktop
+PartOf=eidolon-android-apps.service
+After=eidolon-android-apps.service
+
+[Service]
+ExecStart=/usr/lib/eidolon/eidolon-android-mini notifications
+Restart=always
+RestartSec=10

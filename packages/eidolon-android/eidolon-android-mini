@@ -1062,7 +1062,7 @@ session() {  # CMD: in the Wayland session on the phone, as its user
     sock="$(ls -d /run/user/*/wayland-[0-9] 2>/dev/null | head -n 1)"
     [ -n "$sock" ] || die "no Wayland session"
     run="${sock%/*}"
-    runuser -u "$(stat -c %U "$run")" -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="${sock##*/}" "$@"
+    runuser -u "$(stat -c %U "$run")" -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="${sock##*/}" DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" "$@"
 }
 
 install_apk() {  # FILE.apk; /data is in RAM: gone with stop
@@ -1177,6 +1177,45 @@ net() {
     ) <> "$W/dhcp.in" > "$W/dhcp.log" 2>&1 8>&- 9>&- &
 }
 
+# Android notifications on the desktop. KEY as Android has it (user|package|id|tag|uid).
+# Left out: the system itself, running tasks and their progress, group headers.
+show_note() {
+    pkg="${1#*|}"; pkg="${pkg%%|*}"
+    [ "$pkg" != android ] || return 0
+    out="$(inside /system/bin/dumpsys notification --noredact < /dev/null | K="key=$1:" awk '
+        /NotificationRecord\(/ { on = index($0, ENVIRON["K"]) > 0
+            if (on && $0 ~ /ONGOING_EVENT|FOREGROUND_SERVICE|GROUP_SUMMARY/) exit }
+        on && /^ *android\.(title|text)=[A-Za-z.]*(String|Builder) \(/ {
+            k = $0; sub(/^ *android\./, "", k); sub(/=.*/, "", k)
+            v = $0; sub(/^[^(]*\(/, "", v); sub(/\)$/, "", v)
+            if (!(k in got)) got[k] = v }
+        END { if ("title" in got || "text" in got) { print got["title"]; print got["text"] } }')"
+    [ -n "$out" ] || return 0
+    f="$W/note.$(printf %s "$1" | md5sum | cut -c1-32)"
+    [ "$(cat "$f" 2> /dev/null)" != "$out" ] || return 0   # posted again, nothing new
+    printf %s "$out" > "$f"
+    title="$(printf '%s\n' "$out" | sed -n 1p)"
+    body="$(printf '%s\n' "$out" | sed -n '2{s/&/\&amp;/g;s/</\&lt;/g;p}')"
+    name="$(sed -n 's/^Name=//p' "$APPS/eidolon-android-$pkg.desktop" 2> /dev/null || true)"
+    icon="$(sed -n 's/^Icon=//p' "$APPS/eidolon-android-$pkg.desktop" 2> /dev/null || true)"
+    # Waits for the notification to go, so in the background; a tap opens the app.
+    ( a="$(session notify-send -a "${name:-$pkg}" -i "${icon:-android}" -A default=Open -- "${title:-${name:-$pkg}}" "$body")"
+      [ "$a" != default ] || session eidolon-android-app "$pkg" ) < /dev/null > /dev/null 2>&1 &
+}
+
+notifications() {  # until the apps level stops (eidolon-android-notify.service)
+    since="$(inside /system/bin/date +%s)"
+    inside /system/bin/logcat -b events -v brief -T "$since.000" -s notification_enqueue:I |
+        while IFS= read -r line; do
+            case "$line" in *"): ["*) ;; *) continue ;; esac
+            IFS=, read -r uid _ pkg id tag user _ <<EOF
+${line#*): \[}
+EOF
+            sleep 0.5   # logged before the record is there
+            show_note "$user|$pkg|$id|$tag|$uid"
+        done
+}
+
 # A .desktop entry for every app with a launcher icon, as scrcpy-server names
 # them. They stay, and opening one starts Android when it is not there. Apps
 # installed into /data, which is in RAM, go with stop, and so do their entries.
@@ -1209,6 +1248,9 @@ desktop() {
             [ -s "$ICONS/$pkg.png" ]; then icon="$ICONS/$pkg.png"; else rm -f "$ICONS/$pkg.png"; fi
         printf '[Desktop Entry]\nType=Application\nName=%s\nComment=Android\nExec=eidolon-android-app %s\nIcon=%s\n' \
             "$name" "$pkg" "$icon" > "$APPS/eidolon-android-$pkg.desktop"
+        # An installed app may notify without asking: its dialog is a small app of its own,
+        # which did not start in time and left a picture that took no touch (2026-12-26).
+        case "$mine" in *" $pkg "*) inside /system/bin/cmd package grant "$pkg" android.permission.POST_NOTIFICATIONS < /dev/null > /dev/null 2>&1 || true ;; esac
         case "$mine" in *" $pkg "*) echo X-Eidolon-InRam=1 >> "$APPS/eidolon-android-$pkg.desktop" ;; esac
     done
 }
@@ -1313,6 +1355,7 @@ case "${1:-}" in
     close) close_app "${2:-}" ;;
     left) left_app "${2:-}" ;;
     unload) unload ;;
+    notifications) notifications ;;
     desktop) desktop ;;
     exec) shift; running || die "not running"
           awake_lock -s || die "going to sleep, try again"

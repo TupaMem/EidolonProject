@@ -222,3 +222,12 @@ apps join it, `eidolon-android-mini net` puts `eth0` in it (10.86.0.0/24, DHCP f
 image's dnsmasq, DNS 1.1.1.1 and 8.8.8.8, NAT by iptables-legacy). Apps reach the
 internet and the LAN, not the phone's own services. `libeidolon-netd.so` answers two of
 netd's start-up checks that the phone's kernel refuses.
+
+## Notifications
+
+`eidolon-android-notify.service` runs with the apps level and shows Android's
+notifications on the desktop (`notify-send`); a tap opens the app. It reads
+`notification_enqueue` from the event log, so it costs nothing while there are
+none. Left out: Android's own, running tasks and their progress, group headers.
+They arrive only while the apps level runs and is not frozen (screen off).
+An installed APK gets the notification permission without asking.
