@@ -199,6 +199,12 @@ class PowerTests(unittest.TestCase):
             self.assertFalse(later(), "unloaded with its window open")
             time.sleep(0.05)
         (t / "window").unlink()
+        # Music with the window closed: the apps stay.
+        self.p.put("proc/asound/card0/pcm0p/sub0/status", "state: RUNNING")
+        for _ in range(10):
+            self.assertFalse(later(), "unloaded while sound plays")
+            time.sleep(0.05)
+        self.p.put("proc/asound/card0/pcm0p/sub0/status", "closed")
         self.until(later, "not unloaded")
         self.assertEqual((t / "calls").read_text().split()[0], "unload")
         # Bluetooth and sound hold only the drivers, not the apps level.

@@ -259,6 +259,12 @@ back). Its drivers and sound server stay, and so do Arch's sound and Bluetooth
 ([ANDROID_APPS.md](ANDROID_APPS.md#two-levels)). The menu entries stay too;
 opening one starts the apps level again.
 
+## Sound comes first
+
+While something plays or records (sound card or PipeWire, and a minute after),
+the phone does not suspend, no app is frozen or stopped, and Android is neither
+frozen nor unloaded, whoever plays it.
+
 ## Partial sleep
 
 `[power] partial_sleep` seconds after the screen goes dark the daemon freezes the

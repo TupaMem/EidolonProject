@@ -235,6 +235,7 @@ inhibited() {
 }
 
 # Playing or recording, by the sound card or PipeWire (Bluetooth has no card).
+# The one rule: while this holds, nothing is suspended, frozen, stopped or unloaded.
 # It counts for a minute more: a gap between two songs would freeze the player.
 SOUND_AT=""
 sound() {
@@ -464,7 +465,7 @@ pushed() {
 # microphone and Bluetooth run on. Data from the network wakes it for a few
 # seconds. $1: the screen is dark.
 android_sleep() {
-    if [ "$ANDROID_AFTER" = 0 ] || { [ "$1" = 0 ] && android_shown; }; then
+    if [ "$ANDROID_AFTER" = 0 ] || { [ "$1" = 0 ] && android_shown; } || sound; then
         AIDLE=""
         ! android_frozen || { timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake"; }
         return 0
@@ -491,7 +492,7 @@ android_unload() {
     # pgrep costs 20 ms of the phone: every 30 s of the default 600 is enough.
     [ $((NOW - UCHECK)) -ge $((ANDROID_UNLOAD / 20)) ] || return 0
     UCHECK=$NOW
-    if [ "$ANDROID_UNLOAD" = 0 ] || android_window || [ ! -e "$APPS_UP" ]; then
+    if [ "$ANDROID_UNLOAD" = 0 ] || android_window || [ ! -e "$APPS_UP" ] || sound; then
         UIDLE=""
         return 0
     fi
