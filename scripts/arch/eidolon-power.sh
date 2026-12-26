@@ -268,15 +268,34 @@ in_use() {  # a dark screen, but somebody needs the apps: why, in $WHY
 # a unit into a frozen one, and the desktop could not start again. What in_use finds keeps them running.
 # shortcut: apps the shell starts inside the compositor's unit keep running.
 FROZEN=()
+# Firefox started by the shell is in no app scope: stopped by signal instead,
+# unless it is downloading (it holds the .part file open then).
+STOPPED=()
+browser_stop() {
+    local f p pids=()
+    for f in $(grep -la '^/usr/lib/firefox/' "$PROC"/[0-9]*/cmdline 2>/dev/null); do p="${f%/cmdline}"; pids+=("${p##*/}"); done
+    [ "${#pids[@]}" -gt 0 ] || return 0
+    for p in "${pids[@]}"; do
+        if ls -l "$PROC/$p/fd" 2>/dev/null | grep -q '\.part$'; then browser_go; return 0; fi
+    done
+    kill -STOP "${pids[@]}" 2>/dev/null
+    STOPPED=("${pids[@]}")
+}
+browser_go() {
+    [ "${#STOPPED[@]}" = 0 ] || kill -CONT "${STOPPED[@]}" 2>/dev/null
+    STOPPED=()
+}
 partial_in() {
     local g WHY u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
     if in_use; then partial_out; return; fi
+    browser_stop
     for g in $u/background.slice/*.service $u/background.slice/*.scope $u/app.slice/*.scope; do
         rd "$g/cgroup.freeze" && [ "$V" = 0 ] && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
     done
 }
 partial_out() {
     local f
+    browser_go
     for f in "${FROZEN[@]}"; do [ ! -e "$f" ] || put "$f" 0; done
     FROZEN=()
 }

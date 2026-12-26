@@ -262,7 +262,8 @@ opening one starts the apps level again.
 ## Partial sleep
 
 `[power] partial_sleep` seconds after the screen goes dark the daemon freezes the
-apps: `background.slice` and the scopes of `eidolon-app`. Everything else runs:
+apps: `background.slice` and the scopes of `eidolon-app`, and Firefox wherever it
+runs (by signal; not while it downloads). Everything else runs:
 compositor, shell, power key, network, modem, SSH and all of Android, whose apps
 would otherwise miss their notifications.
 The first light thaws them. While a PC is connected over USB the phone does not

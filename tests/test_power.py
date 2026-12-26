@@ -453,6 +453,29 @@ class PowerTests(unittest.TestCase):
     def test_wifi_sleep_wakes_for_tcp_only_when_asked(self) -> None:
         self.test_wifi_sleep_drops_usb_and_puts_it_back(push="on")
 
+    def test_a_dark_screen_stops_firefox_unless_it_downloads(self) -> None:
+        self.p.put("profile/device.toml", DEVICE.read_text() + "\n[power]\npartial_sleep = 30\n")
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        ff = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (ff.kill(), ff.wait()))
+        self.p.put(f"proc/{ff.pid}/cmdline", "/usr/lib/firefox/firefox")
+        fd = self.p.t / f"proc/{ff.pid}/fd"
+        fd.mkdir()
+        (fd / "7").symlink_to("/home/u/file.iso.part")
+
+        def state() -> str:
+            return Path(f"/proc/{ff.pid}/stat").read_text().split()[2]
+        d = self.daemon()
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1100.00 1")
+        time.sleep(1)
+        self.assertEqual(state(), "S", "stopped while downloading")
+        (fd / "7").unlink()
+        self.until(lambda: state() == "T", "not stopped")
+        self.p.put("sys/class/backlight/panel0/brightness", 100)
+        self.until(lambda: state() == "S", "not continued")
+        self.end(d)
+
     def test_wifi_sleep_waits_longer_when_sleeps_do_not_last(self) -> None:
         self.suspend_profile()   # magic packet only: other things wake it too
         self.p.put("sys/class/backlight/panel0/brightness", 0)
