@@ -10,6 +10,7 @@ public class Parcel {
     public void writeInt(int i) { in.add(i); }
     public void enforceInterface(String s) { if (!s.equals(in.remove())) throw new SecurityException(s); }
     public void readException() { }
+    public void writeNoException() { }
     public int readInt() { return (Integer) in.remove(); }
     public IBinder readStrongBinder() { return (IBinder) in.remove(); }
     public byte[] createByteArray() { return (byte[]) in.remove(); }
