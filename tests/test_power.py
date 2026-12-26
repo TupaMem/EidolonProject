@@ -247,6 +247,16 @@ class PowerTests(unittest.TestCase):
         self.assertEqual({n: self.p.max(n) for n in TOP}, TOP)
         self.end(d)
 
+    def test_a_pulled_cable_is_told_to_upower(self) -> None:
+        event = "sys/class/power_supply/usb/uevent"
+        self.p.put("sys/class/power_supply/usb/online", 1)
+        self.p.put(event, "")
+        self.daemon()
+        for online in (1, 0):
+            self.p.put("sys/class/power_supply/usb/online", online)
+            self.until(lambda: self.p.get(event) == "change", f"an event with online={online}")
+            self.p.put(event, "")
+
     def test_heat_steps_down_and_back(self) -> None:
         d = self.daemon()
         self.p.put("sys/class/thermal/thermal_zone1/temp", 80000)

@@ -143,6 +143,15 @@ external() {  # power from outside: a charger, a PC or a wireless pad
     done
     return 1
 }
+# The port's driver changes "online" after its last uevent: UPower, and the shell with it,
+# stayed "on a charger" with the cable out (2026-12-27). An event makes UPower read again.
+replug() {
+    local s now=0
+    ! external || now=1
+    [ "$now" != "$PLUG" ] || return 0
+    PLUG=$now
+    for s in "$SYS"/class/power_supply/*/uevent; do { echo change > "$s"; } 2>/dev/null || true; done
+}
 dark() {  # every backlight at 0: how the screen is switched off here, never DPMS
     local b some=1
     for b in "$SYS"/class/backlight/*; do
@@ -460,6 +469,7 @@ zram() {
         say "no zram swap"
 }
 
+PLUG=""
 daemon() {
     zram
     settings
@@ -506,6 +516,7 @@ daemon() {
     while :; do
         uptime_s
         hottest; cpu=$T; battery_temp; batt=$T
+        replug
         # The chip heats and cools in seconds: one step each time.
         if [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge "$CPU_HOT" ]; then [ "$cpu_level" -ge "$MAX_LEVEL" ] || cpu_level=$((cpu_level + 1))
         elif [ "$cpu" -le "$CPU_COOL" ] && [ "$cpu_level" -gt 0 ]; then cpu_level=$((cpu_level - 1)); fi
