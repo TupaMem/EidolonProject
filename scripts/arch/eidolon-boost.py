@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Input boost: hold a GPU clock floor while anyone touches the phone or presses a button.
+"""Input boost: hold a GPU and CPU clock floor while anyone touches the phone or presses a button.
 
-The GPU governor raises the clock only after frames have been dropped. Sources: every evdev
+The governors raise the clocks only after frames have been dropped. Sources: every evdev
 device with keys, and datagrams on /run/eidolon-boost.sock holding "MILLISECONDS" (touch-shell
 grabs the touchscreen, so it has to tell). Every floor expires by itself.
 """
 import glob, os, select, signal, socket, struct, sys, time
 
 KGSL = "/sys/class/kgsl/kgsl-3d0"
+CPUFREQ = "/sys/devices/system/cpu/cpufreq"
 SOCK = "/run/eidolon-boost.sock"
+CPU_SHARE = 0.35  # of each cluster's top: enough for the drawer and window animations (measured)
 FLOOR_MHZ = 607
-AFTER = 1.0      # after a lift or a key: flings and animations still draw
+AFTER = 1.5      # after a lift or a key: flings, animations and app launches still draw
 HELD = 30.0      # a finger that stays; bounds a lost release
 EVENT = struct.Struct("qqHHi")
 EV_KEY, BTN_TOUCH = 1, 330
@@ -38,6 +40,23 @@ class Gpu:
             self.written = mhz
 
 
+class Cpu:
+    def __init__(self, root=CPUFREQ):
+        self.policies = sorted(glob.glob(root + "/policy*"))
+        self.on = None
+
+    def set(self, on):
+        if on == self.on:
+            return
+        self.on = on
+        for p in self.policies:  # a thermal cap on scaling_max_freq wins in the kernel
+            khz = int(read(p + "/cpuinfo_min_freq"))
+            if on:
+                khz = max(khz, int(int(read(p + "/cpuinfo_max_freq")) * CPU_SHARE))
+            with open(p + "/scaling_min_freq", "w") as f:
+                f.write(str(khz))
+
+
 def on_events(data, deadlines, source, now):
     for _, _, kind, code, value in EVENT.iter_unpack(data):
         if kind == EV_KEY:
@@ -62,9 +81,10 @@ def has_keys(path):
 
 def main():
     if sys.argv[1:] == ["off"]:  # the unit, after a crash
+        Cpu().set(False)
         return Gpu().set(False)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    gpu = Gpu()
+    gpu, cpu = Gpu(), Cpu()
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     if os.path.exists(SOCK):
         os.unlink(SOCK)
@@ -89,6 +109,7 @@ def main():
                             pass
             until = max(deadlines.values(), default=0)
             gpu.set(until > now)
+            cpu.set(until > now)
             # while boosted, look again soon: the thermal cap may move
             ready, _, _ = select.select([sock, *devices], [], [], min(until - now, 1) if until > now else None)
             now = time.monotonic()
@@ -103,6 +124,7 @@ def main():
                     os.close(r)
     finally:
         gpu.set(False)
+        cpu.set(False)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,18 @@ class Boost(unittest.TestCase):
             gpu.set(False)
             self.assertEqual(floor.read_text(), "160")
 
+    def test_cpu_floor_and_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            policy = Path(d, "policy0")
+            policy.mkdir()
+            Path(policy, "cpuinfo_min_freq").write_text("384000\n")
+            Path(policy, "cpuinfo_max_freq").write_text("3532800\n")
+            cpu = boost.Cpu(d)
+            cpu.set(True)
+            self.assertEqual(Path(policy, "scaling_min_freq").read_text(), "1236480")
+            cpu.set(False)
+            self.assertEqual(Path(policy, "scaling_min_freq").read_text(), "384000")
+
     def test_deadlines(self):
         d = {}
         touch = lambda v: boost.EVENT.pack(0, 0, boost.EV_KEY, boost.BTN_TOUCH, v)

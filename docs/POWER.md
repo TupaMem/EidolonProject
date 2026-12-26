@@ -261,8 +261,8 @@ current says nothing about the phone's use.
 
 ## Input boost
 
-`eidolon-boost` holds the GPU at 607 MHz or more while the screen is touched or a button is
-pressed, and one second after: the governor reacts only after frames are lost. It never goes
-above the thermal cap (`max_pwrlevel`). touch-shell grabs the touchscreen, so it reports fingers
+`eidolon-boost` holds the GPU at 607 MHz or more, and each CPU cluster at 35 % of its top or more, while the screen is touched or a button is
+pressed, and 1.5 seconds after: the governors react only after frames are lost. It never goes
+above the thermal caps (`max_pwrlevel`, `scaling_max_freq`). touch-shell grabs the touchscreen, so it reports fingers
 to `/run/eidolon-boost.sock` (a datagram with the milliseconds to hold; group `video`). Anything
 else may send the same, for animations that start without a touch.
