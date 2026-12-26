@@ -729,6 +729,12 @@ awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
         package = (self.PKG / "PKGBUILD").read_text()
         self.assertIn("ln -s ../eidolon-android-mini.service", package)
         self.assertNotIn("ln -s ../eidolon-android-apps.service", package)
+        # Android's network: netd in a network of its own, zygote in the same one
+        mini = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
+        self.assertIn("unshare -n /system/bin/netd", mini)
+        self.assertIn('nsenter -t "$netd" -n -- /system/bin/app_process64', mini)
+        self.assertIn("netd=*|dnsresolver=*", mini)
+        self.assertIn("libeidolon-netd.so", package)
         # the menu has the image's apps although the apps level has not run
         seeds = sorted((ROOT / "packages/eidolon-android").glob("eidolon-android-*.desktop"))
         self.assertTrue(seeds)

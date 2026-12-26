@@ -214,3 +214,11 @@ and overrides single values.
 `profile-waydroid-x86_64.conf` is a test bench: Waydroid's published images in
 a virtual machine, to check the start without the phone
 (`EIDOLON_ANDROID_IMAGES=DIR` for `eidolon-android-mounts`).
+
+## Network
+
+Android has a network of its own with a cable to Arch: `netd` makes it, zygote and the
+apps join it, `eidolon-android-mini net` puts `eth0` in it (10.86.0.0/24, DHCP from the
+image's dnsmasq, DNS 1.1.1.1 and 8.8.8.8, NAT by iptables-legacy). Apps reach the
+internet and the LAN, not the phone's own services. `libeidolon-netd.so` answers two of
+netd's start-up checks that the phone's kernel refuses.

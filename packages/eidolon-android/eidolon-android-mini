@@ -375,11 +375,12 @@ launch() {  # SERVICE: the rc lines that start it, after its name if there is a 
 }
 
 FRAMEWORK_RC="/system/etc/init/tombstoned.rc /system/etc/init/apexd.rc
-    /system/etc/init/installd.rc /system/etc/init/idmap2d.rc /system/etc/init/lmkd.rc"
+    /system/etc/init/installd.rc /system/etc/init/idmap2d.rc /system/etc/init/lmkd.rc
+    /system/etc/init/netd.rc"
 
 framework_rc() {  # zygote and system_server, only on "eidolon-android-mini framework"
-    # In a network of their own: Android's framework would set up routes and
-    # firewall rules in Arch's.
+    # In a network of netd's own: Android would set up routes and firewall rules
+    # in Arch's. eidolon-android-mini net links the two.
     # No policy is loaded, so the framework is to see SELinux off: with
     # selinuxfs in view system_server dies setting its context.
     cat > "$W/rc/zygote.sh" <<'END'
@@ -390,7 +391,9 @@ framework_rc() {  # zygote and system_server, only on "eidolon-android-mini fram
 # would refuse them.
 # system_server checks SELinux labels on its BPF pins, which bpffs cannot hold.
 [ ! -f /mnt/eidolon/libeidolon-selabel.so ] || export LD_PRELOAD=/mnt/eidolon/libeidolon-selabel.so
-/system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
+# netd's network, once netd is there.
+while ! netd="$(/system/bin/pidof netd)"; do /system/bin/sleep 0.2; done
+/system/bin/nsenter -t "$netd" -n -- /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
 exit $?
 END
     # apexd (PopulateFromMounts, ApexFile::Open) takes an APEX for active only
@@ -436,6 +439,8 @@ END
 /system/bin/mount -t tmpfs -o ro noselinux /sys/fs/selinux
 exec "$@"
 END
+    # (its short capability list lacks the SYS_ADMIN that unshare needs)
+    [ ! -f "$W/rc/netd.rc" ] || sed -i -e '/^service netd /,/^$/{/^ *capabilities /d}' -e 's|^service netd /system/bin/netd$|service netd /system/bin/unshare -n /system/bin/netd\n    setenv LD_PRELOAD /mnt/eidolon/libeidolon-netd.so|' "$W/rc/netd.rc"
     [ ! -f "$W/rc/installd.rc" ] || sed -i 's|^service installd /system/bin/installd|service installd /system/bin/unshare -m /system/bin/sh /mnt/eidolon/rc/noselinux.sh /system/bin/installd|' "$W/rc/installd.rc"
     cat >> "$W/rc/framework.rc" <<END
 # artd comes from the ART APEX, whose rc has no seclabel, so init cannot start
@@ -448,13 +453,13 @@ service artd /system/bin/unshare -m /system/bin/sh /mnt/eidolon/rc/noselinux.sh 
     disabled
     oneshot
 
-service eidolon_framework_stub /data/local/tmp/eidolon-binder-stub $(for kv in $STUBS; do case "$kv" in activity=*|sensor_privacy=*) ;; *) printf '%s ' "$kv" ;; esac; done)
+service eidolon_framework_stub /data/local/tmp/eidolon-binder-stub $(for kv in $STUBS; do case "$kv" in activity=*|sensor_privacy=*|netd=*|dnsresolver=*) ;; *) printf '%s ' "$kv" ;; esac; done)
     user system
     group system
     seclabel $LABEL
     disabled
 
-service zygote /system/bin/unshare -n -m /system/bin/sh /mnt/eidolon/rc/zygote.sh
+service zygote /system/bin/unshare -m /system/bin/sh /mnt/eidolon/rc/zygote.sh
     user root
     group root readproc reserved_disk
     socket zygote stream 660 root system
@@ -512,6 +517,7 @@ on property:eidolon.apps=1
     start tombstoned
     start lmkd
     start installd
+    start netd
 $(for n in $FRAMEWORK_START; do echo "    start $n"; done)
     start zygote
 END
@@ -596,7 +602,7 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
     # then what it stands on.
     {
         echo zygote
-        printf '%s\n' $FRAMEWORK_START installd artd idmap2d lmkd tombstoned surfaceflinger bootanim eidolon_composer
+        printf '%s\n' $FRAMEWORK_START netd installd artd idmap2d lmkd tombstoned surfaceflinger bootanim eidolon_composer
         sed -n 's/^service \([^ ]*\) .*/\1/p' "$W"/rc/*allocator*.rc 2>/dev/null || true
         printf '%s\n' keystore2 eidolon_keymint eidolon_framework_stub
     } > "$W/apps.services"
@@ -768,7 +774,7 @@ done
 if [ -d "$N/odm/etc/permissions" ]; then
     rm -rf "$W/permissions"
     cp -R "$N/odm/etc/permissions" "$W/permissions"
-    echo '<permissions><feature name="android.software.activities_on_secondary_displays"/><unavailable-feature name="android.hardware.bluetooth"/><unavailable-feature name="android.hardware.bluetooth_le"/></permissions>' \
+    echo '<permissions><feature name="android.software.activities_on_secondary_displays"/><feature name="android.hardware.ethernet"/><unavailable-feature name="android.hardware.bluetooth"/><unavailable-feature name="android.hardware.bluetooth_le"/></permissions>' \
         > "$W/permissions/eidolon-displays.xml"
     mount --bind "$W/permissions" "$N/odm/etc/permissions"
 fi
@@ -777,7 +783,7 @@ mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
 # Where eidolon-android-window (Arch) listens for the frames of eidolon-composer.
 mount --bind "$LIVE/run/eidolon-android-sock" "$N/mnt/eidolon/sock"
 cp "$W/init.rc" "$TOOLS/eidolon-wait" "$N/mnt/eidolon/"
-[ ! -f "$TOOLS/libeidolon-selabel.so" ] || cp "$TOOLS/libeidolon-selabel.so" "$N/mnt/eidolon/"
+for l in libeidolon-selabel.so libeidolon-netd.so; do [ ! -f "$TOOLS/$l" ] || cp "$TOOLS/$l" "$N/mnt/eidolon/"; done
 cp -r "$W/rc" "$N/mnt/eidolon/rc"
 cp "$W/apex.rc" "$W/apex-info-list.xml" "$N/mnt/eidolon/"
 echo 0 > "$N/mnt/eidolon/deny_unknown"
@@ -878,6 +884,8 @@ apps_stop() {  # back to the HAL level; what Arch uses of it is not interrupted
     { cat "${CG%/*}/cpuset.cpus.effective" > "$CG/cpuset.cpus"; } 2>/dev/null || true
     inside /system/bin/setprop sys.boot_completed 0 || true
     pkill -f 'com\.genymobile\.scrcpy\.Server ' || true
+    # Android's network ends with netd, and its dnsmasq spins on a link that is gone.
+    pkill -f 'dnsmasq .*--interface=eidolon0' || true
     rm -f "$W/slots"
     for n in $(cat "$W/apps.services"); do
         [ -z "$(prop "init.svc.$n")" ] || inside /system/bin/setprop ctl.stop "$n" || true
@@ -1075,8 +1083,12 @@ provision() {  # no setup wizard here; the freeze, not a timeout, turns the scre
     # No Bluetooth hardware in here: the app would crash and restart for ever.
     inside /system/bin/cmd package disable-user --user 0 com.android.bluetooth > /dev/null || true
     # With no launcher in the trimmed image Android stays on Settings' boot spinner, on a
-    # screen nobody sees: it animated for good, GPU and SurfaceFlinger busy, the phone hot.
-    inside /system/bin/cmd package disable --user 0 com.android.settings/.FallbackHome > /dev/null || true
+    # screen nobody sees: it animated for good, GPU busy, the phone hot. Without animations it
+    # draws once. (Not disabled: a boot without any home never completes.)
+    if [ "$(inside /system/bin/cmd settings get global animator_duration_scale 2>/dev/null)" != 0 ]; then
+        inside /system/bin/cmd settings put global animator_duration_scale 0 || true
+        inside /system/bin/cmd activity force-stop com.android.settings || true
+    fi
 }
 
 # The window's touches and clicks go through scrcpy-server (control only). It
@@ -1130,6 +1142,41 @@ display_id() {  # N: Android's own number for it, new at every plug
 APPS="${EIDOLON_ANDROID_APPS:-/usr/share/applications}"
 ICONS="${EIDOLON_ANDROID_ICONS:-/usr/share/eidolon/android-icons}"
 
+# Android's network: a cable to Arch. eth0 in netd's network, which Android's
+# own Ethernet service takes up by DHCP, and NAT on this side. Android reaches
+# the outside, not this phone's own services.
+net() {
+    n="$(pgrep -of '^/system/bin/netd')"   # its comm is a binder thread's name
+    [ -n "$n" ] || return 0
+    if ! ip link show eidolon0 > /dev/null 2>&1; then
+        ip link add eidolon0 type veth peer name eth0 netns "$n" || return 1
+        ip addr add 10.86.0.1/24 dev eidolon0 && ip link set eidolon0 up || return 1
+        pkill -f 'dnsmasq .*--interface=eidolon0' || true   # bound to the link of before
+        # Android routes by packet mark only, so its reverse path check finds no way
+        # back and drops every answer: a plain default route behind its rules.
+        ( i=0
+          until nsenter -t "$n" -n ip route replace default via 10.86.0.1 dev eth0 2> /dev/null; do
+              i=$((i + 1)); [ "$i" -lt 90 ] || exit 0; sleep 2   # until DHCP has an address
+          done
+          nsenter -t "$n" -n ip rule add pref 31999 lookup main ) < /dev/null > /dev/null 2>&1 8>&- 9>&- &
+    fi
+    echo 1 > /proc/sys/net/ipv4/ip_forward
+    # The phone's kernel has no nftables.
+    ipt() { # TABLE CHAIN rule...: once
+        t="$1" c="$2"; shift 2
+        iptables-legacy -w -t "$t" -C "$c" "$@" 2>/dev/null || iptables-legacy -w -t "$t" -A "$c" "$@"
+    }
+    ipt nat POSTROUTING -s 10.86.0.0/24 ! -o eidolon0 -j MASQUERADE &&
+        ipt filter INPUT -i eidolon0 -p udp --dport 67 -j ACCEPT && ipt filter INPUT -i eidolon0 -j DROP || return 1
+    pgrep -f 'dnsmasq .*--interface=eidolon0' > /dev/null && return 0
+    # Android's build of it reads commands on stdin and spins once that ends: a pipe
+    # with no other end to close.
+    [ -p "$W/dhcp.in" ] || mkfifo "$W/dhcp.in"
+    ( inside /system/bin/dnsmasq --keep-in-foreground --no-resolv --no-poll --port=0 --user=root --interface=eidolon0 --bind-interfaces \
+        --dhcp-authoritative --dhcp-range=10.86.0.2,10.86.0.9,1h --dhcp-option=6,1.1.1.1,8.8.8.8 --dhcp-leasefile=/data/local/tmp/leases --pid-file=/data/local/tmp/dnsmasq.pid
+    ) <> "$W/dhcp.in" > "$W/dhcp.log" 2>&1 8>&- 9>&- &
+}
+
 # A .desktop entry for every app with a launcher icon, as scrcpy-server names
 # them. They stay, and opening one starts Android when it is not there. Apps
 # installed into /data, which is in RAM, go with stop, and so do their entries.
@@ -1139,6 +1186,7 @@ desktop() {
     awake_lock -s || die "going to sleep, try again"
     ! frozen || die "frozen (eidolon-android-mini thaw first)"
     provision   # this runs when the apps level has booted
+    net || echo "eidolon-android-mini: no network for Android" >&2
     # eidolon-apps draws the apps' own icons; without it scrcpy-server gives
     # only their names.
     if [ -f "$TOOLS/eidolon-apps.jar" ]; then
