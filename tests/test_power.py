@@ -114,89 +114,68 @@ class PowerTests(unittest.TestCase):
     def test_android_sleeps_without_window_or_light(self) -> None:
         t = self.p.t
         mini = t / "mini"
-        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\ncase $1 in freeze) v=1;; *) v=0;; esac\necho $v > {t}/cg/cgroup.freeze\n")
+        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\ncase $1 in freeze) : > {t}/android/mini/frozen;; *) rm -f {t}/android/mini/frozen;; esac\n")
         (t / "bin").mkdir()
-        (t / "bin/pgrep").write_text(f'#!/bin/sh\ncase "$2" in *eidolon-bt*) exit 1;; esac\ntest -e {t}/window\n')
-        for f in (mini, t / "bin/pgrep"):
+        (t / "bin/pgrep").write_text(f'#!/bin/sh\ntest -e {t}/window\n')
+        # Workspace 1 is on screen; the Android window is on the one in $t/ws.
+        (t / "bin/hyprctl").write_text(f'#!/bin/sh\ncase "$3" in monitors) echo "active workspace: 1 (1)"; echo "special workspace:  ()";;\n'
+                                       f'*) echo " workspace: $(cat {t}/ws) (x)"; echo " class: eidolon-android-org.example";; esac\n')
+        (t / "run-user/1000/hypr").mkdir(parents=True)
+        (t / "android/mini").mkdir(parents=True)
+        self.p.put("ws", 1)
+        for f in (mini, t / "bin/pgrep", t / "bin/hyprctl"):
             f.chmod(0o755)
         self.p.put("cg/cgroup.freeze", 0)
         self.p.put("window", "")
         d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg",
-                        EIDOLON_POWER_ANDROID_AFTER="1", PATH=f"{t}/bin:{os.environ['PATH']}")
+                        EIDOLON_POWER_ANDROID_AFTER="1", EIDOLON_ANDROID_BASE=f"{t}/android",
+                        EIDOLON_POWER_USERS=f"{t}/run-user", PATH=f"{t}/bin:{os.environ['PATH']}")
         clock = [1000]
 
         def frozen(v):   # the phone's clock is a file here: it moves while we wait
             def look():
                 clock[0] += 1
                 self.p.put("proc/uptime", f"{clock[0]}.00 0.00")
-                return self.p.get("cg/cgroup.freeze") == v
+                return str(int((t / "android/mini/frozen").exists())) == v
             self.until(look, f"freeze not {v}")
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
         time.sleep(0.3)
-        self.assertEqual(self.p.get("cg/cgroup.freeze"), "0")
-        (t / "window").unlink()
+        self.assertFalse((t / "android/mini/frozen").exists())
+        self.p.put("ws", 2)   # its window is left on another workspace
         frozen("1")
-        self.p.put("window", "")
+        self.p.put("ws", 1)
         frozen("0")
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         frozen("1")
         self.end(d)
-        self.assertEqual(self.p.get("cg/cgroup.freeze"), "0", "left asleep by a stopped daemon")
+        self.assertFalse((t / "android/mini/frozen").exists(), "left asleep by a stopped daemon")
 
-    def test_android_is_not_put_to_sleep_by_default(self) -> None:
+    def test_android_is_sleep_can_be_switched_off(self) -> None:
         t = self.p.t
         mini = t / "mini"
         mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
         mini.chmod(0o755)
         self.p.put("cg/cgroup.freeze", 0)
         self.p.put("sys/class/backlight/panel0/brightness", 0)
-        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg")
+        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg", EIDOLON_POWER_ANDROID_AFTER="0")
         self.until(lambda: self.p.get("run/level") is not None, "not started")
         time.sleep(1.5)
         self.end(d)
         self.assertFalse((t / "calls").exists())
-
-    def test_android_is_not_frozen_while_bluetooth_or_sound_runs_in_it(self) -> None:
-        t = self.p.t
-        mini = t / "mini"
-        mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
-        (t / "bin").mkdir()
-        (t / "bin/pgrep").write_text(f'#!/bin/sh\ncase "$2" in *eidolon-bt*) test -e {t}/bt;; *) false;; esac\n')
-        for f in (mini, t / "bin/pgrep"):
-            f.chmod(0o755)
-        self.p.put("cg/cgroup.freeze", 0)
-        self.p.put("bt", "")
-        d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg",
-                        EIDOLON_POWER_ANDROID_AFTER="1",
-                        PATH=f"{t}/bin:{os.environ['PATH']}")
-        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
-        clock = [1000]
-
-        def later() -> bool:
-            clock[0] += 2
-            self.p.put("proc/uptime", f"{clock[0]}.00 0.00")
-            return (t / "calls").exists()
-
-        for _ in range(10):
-            self.assertFalse(later(), "put to sleep with Bluetooth on")
-            time.sleep(0.05)
-        (t / "bt").unlink()
-        self.until(later, "still held")
-        self.end(d)
 
     def test_apps_are_unloaded_without_a_window(self) -> None:
         t = self.p.t
         mini = t / "mini"
         mini.write_text(f"#!/bin/sh\necho $1 >> {t}/calls\n")
         (t / "bin").mkdir()
-        (t / "bin/pgrep").write_text(f'#!/bin/sh\ncase "$2" in *eidolon-bt*) exit 0;; esac\ntest -e {t}/window\n')
+        (t / "bin/pgrep").write_text(f'#!/bin/sh\ntest -e {t}/window\n')
         for f in (mini, t / "bin/pgrep"):
             f.chmod(0o755)
         self.p.put("cg/cgroup.freeze", 0)
         self.p.put("android/mini/apps", "")
         self.p.put("window", "")
         d = self.daemon(EIDOLON_POWER_ANDROID=str(mini), EIDOLON_ANDROID_CGROUP=f"{t}/cg",
-                        EIDOLON_POWER_ANDROID_UNLOAD="3", EIDOLON_ANDROID_BASE=f"{t}/android", PATH=f"{t}/bin:{os.environ['PATH']}")
+                        EIDOLON_POWER_ANDROID_UNLOAD="3", EIDOLON_POWER_ANDROID_AFTER="0", EIDOLON_ANDROID_BASE=f"{t}/android", PATH=f"{t}/bin:{os.environ['PATH']}")
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
         clock = [1000]
 
@@ -211,7 +190,7 @@ class PowerTests(unittest.TestCase):
         (t / "window").unlink()
         self.until(later, "not unloaded")
         self.assertEqual((t / "calls").read_text().split()[0], "unload")
-        # Bluetooth ran all the time (pgrep above), which holds only the drivers.
+        # Bluetooth and sound hold only the drivers, not the apps level.
         (t / "android/mini/apps").unlink()
         (t / "calls").unlink()
         for _ in range(10):

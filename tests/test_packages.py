@@ -703,15 +703,16 @@ W="$EIDOLON_ANDROID_CGROUP"
 running() { true; }
 prop() { echo 1; }
 inside() { echo "$*" >&2; }
-freeze; cat "$CG/cgroup.freeze"; thaw; cat "$CG/cgroup.freeze"
-echo 0 > "$CG/cgroup.freeze"; freeze; thaw
+g="$CG/system/uid_0/pid_1"; mkdir -p "$g" "$CG/proc/1"; echo 1 > "$g/cgroup.procs"; printf 'system_server\\0' > "$CG/proc/1/cmdline"
+export EIDOLON_ANDROID_PROC="$CG/proc"
+freeze; cat "$g/cgroup.freeze"; thaw; cat "$g/cgroup.freeze"
+freeze; thaw
 awake_lock -s; ( exec 9>&-; freeze )   # held by this shell: not now
 """
             r = self.lib(code, {"EIDOLON_ANDROID_CGROUP": d, "EIDOLON_ANDROID_WATCHDOG_WAIT": "0",
                                 "EIDOLON_ANDROID_SLEEP_WAIT": "0"})
             self.assertEqual(r.stdout.split(), ["1", "0"], r.stderr)
             self.assertEqual(r.stderr.count("watchdog_timeout_millis"), 1, "put off once")
-            self.assertLess(r.stderr.index("KEYCODE_SLEEP"), r.stderr.index("KEYCODE_WAKEUP"))
             self.assertIn("in use", r.stderr)
 
     def test_drivers_start_by_themselves_and_apps_do_not(self):

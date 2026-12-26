@@ -54,7 +54,7 @@ def settings():
 
 
 def android(*command, **more):
-    return subprocess.run([MINI, "exec", *command], stdin=subprocess.DEVNULL, timeout=30, check=False, **more)
+    return subprocess.run([MINI, "keep", *command], stdin=subprocess.DEVNULL, timeout=30, check=False, **more)
 
 
 def notify(text):
@@ -112,7 +112,7 @@ class Bridge:
         self.why = ""
         self.initialized = threading.Event()
         self.good = False
-        self.p = subprocess.Popen([MINI, "exec", "/system/bin/sh", "-c", JAVA], stdin=subprocess.PIPE,
+        self.p = subprocess.Popen([MINI, "keep", "/system/bin/sh", "-c", JAVA], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         threading.Thread(target=self.messages, daemon=True).start()
 

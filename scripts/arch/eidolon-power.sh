@@ -78,7 +78,7 @@ settings() {
     CPU_HOT="$(prof power cpu_hot 0)"; CPU_COOL="$(prof power cpu_cool 0)"
     BATT_HOT="$(prof power battery_hot 0)"; BATT_COOL="$(prof power battery_cool 0)"
     DARK_LEVEL="${EIDOLON_POWER_DARK_LEVEL:-$(prof power dark_level 0)}"; DARK_AFTER="$(prof power dark_after 10)"
-    ANDROID_AFTER="${EIDOLON_POWER_ANDROID_AFTER:-$(prof power android_after 0)}"
+    ANDROID_AFTER="${EIDOLON_POWER_ANDROID_AFTER:-$(prof power android_after 10)}"
     SUSPEND="$(prof power suspend off)"
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
@@ -378,15 +378,27 @@ nap() {  # SECONDS
 }
 
 android_window() { pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null; }
-# Bluetooth (the bridge to its HAL) and sound live in Android without a window.
-android_held() { pgrep -f '(^|/| )(eidolon-bt\.py|eidolon-aaudio-sink)( |$)' > /dev/null; }
-android_frozen() { rd "$ACG/cgroup.freeze" && [ "$V" = 1 ]; }
-# The small Android sleeps when nobody can see it: the screen is dark or its
-# window is not open, for ANDROID_AFTER seconds. $1: the screen is dark.
-# 0 (the default) never: Android's watchdog killed system_server after a long
-# sleep (2026-12-23, after 8 min), and nothing restarts it.
+android_frozen() { [ -e "${APPS_UP%/*}/frozen" ]; }
+# Is an Android window on a workspace somebody looks at?
+android_shown() {
+    android_window || return 1
+    local d out
+    for d in "$USERS"/*; do
+        [ -d "$d/hypr" ] || continue
+        out="$(for q in monitors clients; do XDG_RUNTIME_DIR="$d" timeout 3 hyprctl --instance 0 "$q"; done 2>/dev/null)"
+        [[ $out == *"active workspace:"* ]] || return 0   # no answer: keep it awake
+        awk '/(active|special) workspace:/ { on[$3] = 1 }
+            $1 == "workspace:" { w = $2 }
+            $1 == "class:" && $2 ~ /^eidolon-android-/ && (w in on) { f = 1 }
+            END { exit !f }' <<< "$out" && return 0
+    done
+    return 1
+}
+# The small Android sleeps when nobody can see it: the screen is dark or none of
+# its windows is on screen, for ANDROID_AFTER seconds (0: never). Sound, the
+# microphone and Bluetooth run on. $1: the screen is dark.
 android_sleep() {
-    if android_held || { [ "$1" = 0 ] && android_window; }; then
+    if [ "$1" = 0 ] && android_shown; then
         AIDLE=""
         ! android_frozen || { timeout 30 "$ANDROID" thaw > /dev/null 2>&1 && say "Android awake"; }
         return 0
@@ -526,6 +538,8 @@ daemon() {
             android_unload
             # A window that opens sends no event: look often while the screen is on.
             [ "$is_dark" = 1 ] || [ "$pause" -le 2 ] || pause=2
+            # Asleep behind another workspace: awake within a second of its return.
+            if [ "$is_dark" = 0 ] && android_frozen && android_window; then pause=1; fi
         fi
         nap "$pause"
     done

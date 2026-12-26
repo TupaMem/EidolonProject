@@ -213,16 +213,18 @@ the battery's charge counter and the chip's own sleep states (`qcom_stats`:
 
 ## The small Android
 
-**Off by default** (`android_after = 0`): after a long sleep Android's own
-watchdog killed `system_server` (8 minutes, 2026-12-23), which nothing restarts.
-Putting the watchdog off through `watchdog_timeout_millis` did not stop that,
-and `ro.hw_timeout_multiplier` stops the boot from finishing.
+While the screen is dark or no Android window is on an active workspace for
+`android_after` seconds (10; 0: never), the daemon puts Android's framework and
+apps to sleep (`eidolon-android-mini freeze`) and wakes them (`thaw`) within
+about a second of a window's return. Frozen are the Java processes,
+SurfaceFlinger and the composer. The native daemons run on, so Arch's sound,
+microphone and Bluetooth keep working; apps post no notification and play
+nothing meanwhile. What those three run inside Android starts with
+`eidolon-android-mini keep`, which does not count as work that holds Android awake.
 
-With `android_after` above 0 and the container running, the daemon puts all of
-it to sleep (`eidolon-android-mini freeze`) when the screen is dark or
-`eidolon-android-window` is not running for that many seconds, and wakes it
-(`thaw`) when both are back. Asleep it takes no CPU, keeps its RAM, and no
-notification or sound comes from it.
+Freezing all of it (before 2026-12-26) let Android's watchdog kill
+`system_server` after 8 minutes; the daemon puts the watchdog off before the
+first freeze. Not yet tried over hours.
 
 With the window closed for `android_unload` seconds (600, 0: never) the daemon
 takes Android's apps level out of RAM (`eidolon-android-mini unload`, about 1 GB

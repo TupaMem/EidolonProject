@@ -19,7 +19,7 @@
 #   eidolon-android-mini stop    stop that init (and so every service under it)
 #   eidolon-android-mini apps-stop  end the apps level: framework, apps, graphics, keys
 #   eidolon-android-mini unload  the same for eidolon-power: the menu entries stay
-#   eidolon-android-mini freeze|thaw  all of Android asleep (cgroup freezer) and awake again
+#   eidolon-android-mini freeze|thaw  Android's framework and apps asleep (cgroup freezer) and awake again
 #   eidolon-android-mini install FILE.apk, open PACKAGE  an app, into RAM, and its window
 #   eidolon-android-mini size N WIDTH HEIGHT, close N  the window of display N
 #   eidolon-android-mini status [apps]  whether it runs (whether apps can be opened),
@@ -33,6 +33,7 @@
 #                             them out (EIDOLON_ANDROID_HOLD=1, to find a fault)
 #   eidolon-android-mini framework  zygote and system_server (experimental)
 #   eidolon-android-mini exec CMD...  run a command inside the container
+#   eidolon-android-mini keep CMD...  the same for what runs while Android sleeps (sound, Bluetooth)
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
 # phone's partitions from fstab and loads an SELinux policy into the shared
@@ -847,7 +848,7 @@ stop() {
     rm -f "$W/watchdog"
     # The entries of apps that go with /data; opening one of the others starts Android.
     grep -ls '^X-Eidolon-InRam=1' "$APPS"/eidolon-android-*.desktop 2>/dev/null | while read -r f; do rm -f "$f"; done
-    { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true   # a frozen init cannot stop
+    unfreeze   # a frozen init cannot stop
     if running; then
         p="$(pid)"
         # Killing init ends every process of its PID namespace, if it has
@@ -880,7 +881,7 @@ booted() { [ "$(prop sys.boot_completed)" = 1 ]; }
 apps_stop() {  # back to the HAL level; what Arch uses of it is not interrupted
     running || return 0
     rm -f "$W/watchdog" "$W/apps"
-    { echo 0 > "$CG/cgroup.freeze"; } 2>/dev/null || true
+    unfreeze
     { cat "${CG%/*}/cpuset.cpus.effective" > "$CG/cpuset.cpus"; } 2>/dev/null || true
     inside /system/bin/setprop sys.boot_completed 0 || true
     pkill -f 'com\.genymobile\.scrcpy\.Server ' || true
@@ -1021,15 +1022,34 @@ keys() {  # keystore2 with eidolon-keymint
     say "keys ready: keystore2 on eidolon-keymint (software, in RAM)"
 }
 
-frozen() { grep -qx 1 "$CG/cgroup.freeze" 2>/dev/null; }
+frozen() { [ -e "$W/frozen" ]; }
+# What sleeps: the Java processes (argv0 is a name, not a path) and what draws
+# their screens. The native daemons stay: sound, Bluetooth, radio, storage.
+framework_groups() {
+    for d in "$CG"/system/uid_*/pid_*; do
+        while read -r p; do
+            c="$(tr '\000' '\n' 2>/dev/null < "${EIDOLON_ANDROID_PROC:-/proc}/$p/cmdline" | head -n 1)"
+            case "$c" in
+                /system/bin/surfaceflinger|/data/local/tmp/eidolon-composer) ;;
+                ''|/*) continue ;;
+            esac
+            echo "$d"; break
+        done 2>/dev/null < "$d/cgroup.procs"
+    done
+}
+unfreeze() {
+    for f in "$CG/cgroup.freeze" "$CG"/system/uid_*/pid_*/cgroup.freeze; do
+        { echo 0 > "$f"; } 2>/dev/null || true
+    done
+    rm -f "$W/frozen"
+}
 awake_lock() {  # -s: something is at work in Android; -x: nothing is
     exec 9>>"$W/awake" && flock -n "$1" 9
 }
 
-freeze() {  # put all of Android to sleep: it keeps its RAM, takes no CPU
+freeze() {  # put the framework to sleep: it keeps its RAM, takes no CPU
     running || die "not running"
     ! frozen || return 0
-    awake_lock -x || die "in use (exec or install)"
     # Asleep, the steps of a start would hang for whoever runs them.
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up"
     # The framework's watchdog counts the time asleep as a hang and kills
@@ -1040,9 +1060,12 @@ freeze() {  # put all of Android to sleep: it keeps its RAM, takes no CPU
         sleep "${EIDOLON_ANDROID_WATCHDOG_WAIT:-35}"
         : > "$W/watchdog"
     fi
-    inside /system/bin/cmd input keyevent KEYCODE_SLEEP || true   # apps and Doze know the screen is off
-    sleep "${EIDOLON_ANDROID_SLEEP_WAIT:-3}"
-    echo 1 > "$CG/cgroup.freeze" || die "no cgroup of its own to freeze"
+    # Only now: an open must not be refused for the half minute above.
+    awake_lock -x || die "in use (exec or install)"
+    groups="$(framework_groups)"
+    [ -n "$groups" ] || die "no cgroups of its own to freeze"
+    : > "$W/frozen"
+    for d in $groups; do { echo 1 > "$d/cgroup.freeze"; } 2>/dev/null || true; done   # one may have ended
 }
 
 wake() {  # Android's screen on, past the empty lock screen
@@ -1054,7 +1077,7 @@ wake() {  # Android's screen on, past the empty lock screen
 thaw() {
     running || die "not running"
     frozen || return 0
-    echo 0 > "$CG/cgroup.freeze" || die "cannot thaw"
+    unfreeze
     wake
 }
 
@@ -1222,8 +1245,8 @@ EOF
 desktop() {
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
     { cat "${CG%/*}/cpuset.cpus.effective" > "$CG/cpuset.cpus"; } 2>/dev/null || true   # booted: all cores again
+    thaw
     awake_lock -s || die "going to sleep, try again"
-    ! frozen || die "frozen (eidolon-android-mini thaw first)"
     provision   # this runs when the apps level has booted
     net || echo "eidolon-android-mini: no network for Android" >&2
     # eidolon-apps draws the apps' own icons; without it scrcpy-server gives
@@ -1260,8 +1283,8 @@ desktop() {
 resize() {  # N WIDTH HEIGHT
     case "${1:-x}${2:-x}${3:-x}" in *[!0-9]*) die "usage: eidolon-android-mini size N WIDTH HEIGHT" ;; esac
     [ "$(prop sys.boot_completed)" = 1 ] || die "the framework is not up (eidolon-android-mini framework)"
+    thaw
     awake_lock -s || die "going to sleep, try again"
-    ! frozen || die "frozen (eidolon-android-mini thaw first)"
     id="$(display_id "$1")"
     [ -n "$id" ] || die "no window $1"
     inside /system/bin/cmd window size "${2}x$3" -d "$id"
@@ -1285,7 +1308,7 @@ close_app() {  # N: its window was closed
 unload() {
     [ -e "$W/apps" ] || return 0
     booted || die "the framework is not up"
-    ! frozen || die "frozen (eidolon-android-mini thaw first)"
+    thaw
     if systemctl is-active -q eidolon-android-apps 2>/dev/null; then systemctl stop eidolon-android-apps
     else apps_stop; fi
 }
@@ -1307,7 +1330,7 @@ open_app() {  # PACKAGE: its window and its first screen
     if ! pgrep -f '(^|/)eidolon-android-window( |$)' > /dev/null; then
         : > "$W/slots"   # no window shows the displays of before
         plug
-        session setsid -f eidolon-android-window > /tmp/eidolon-android-window.log 2>&1 8>&-
+        session setsid -f eidolon-android-window > /tmp/eidolon-android-window.log 2>&1 8>&- 9>&-
     fi
     n="$(awk -v p="$1" '$2 == p { print $1; exit }' "$W/slots")"
     if [ -z "$n" ]; then
@@ -1363,5 +1386,9 @@ case "${1:-}" in
           # Under the container's limits too.
           echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|desktop|size N W H|close N|exec CMD..." ;;
+    # No awake lock: these run for good and would keep Android from ever sleeping.
+    keep) shift; running || die "not running"
+          echo 0 2>/dev/null > "$CG/cgroup.procs" || true
+          inside "$@" ;;
+    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|install FILE.apk|open PACKAGE|desktop|size N W H|close N|exec CMD...|keep CMD..." ;;
 esac

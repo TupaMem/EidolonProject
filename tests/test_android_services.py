@@ -271,7 +271,7 @@ class SoundServiceTests(unittest.TestCase):
         self.assertIn("BindsTo=eidolon-android-mini.service\nAfter=eidolon-android-mini.service", unit)
         self.assertIn("eidolon-android-mini.service.wants", (PKG / "PKGBUILD").read_text())
         # What the unit stops is what it started.
-        path = re.search(r"mini exec (\S+)'", unit).group(1)
+        path = re.search(r"mini keep (\S+)'", unit).group(1)
         self.assertIn(f"pkill -f '^{path}$'", unit)
 
 
@@ -390,7 +390,7 @@ bt.open_uart({{"bind": ["geni_se_qup", "uart"], "nodes": [{str(self.t / 'node')!
         p = self.start("initialized 3")
         _, err = p.communicate(timeout=15)
         self.assertEqual(p.returncode, 1, err)
-        self.assertEqual(self.log()[-1], "exec /system/bin/setprop ctl.restart vendor.bluetooth-aidl-qti")
+        self.assertEqual(self.log()[-1], "keep /system/bin/setprop ctl.restart vendor.bluetooth-aidl-qti")
 
     def test_without_its_profile_it_says_so(self):
         (self.t / "soc.toml").write_text("[wifi]\n")
@@ -415,13 +415,30 @@ class BtServiceTests(unittest.TestCase):
         for line in ("BindsTo=eidolon-android-mini.service\n", "After=eidolon-android-mini.service\n"):
             self.assertIn(line, unit)
         self.assertIn("eidolon-android-mini.service.wants", pkg)
-        # eidolon-power keeps Android awake for a process of this name.
-        self.assertIn(r"eidolon-bt\.py", (ROOT / "scripts/arch/eidolon-power.sh").read_text())
+        # Android sleeps without its windows: the bridge must not hold it awake.
+        self.assertIn('[MINI, "keep",', daemon)
+        self.assertNotIn('[MINI, "exec",', daemon)
         chip = tomllib.loads((ROOT / "profiles/soc/sm8750.toml").read_text())["bluetooth"]
         self.assertIn(f"start {chip['service']}", "start " + re.search(r'START_BOOT vendor[.]bluetooth\S*"',
                       (PKG / "profile-qcom.conf").read_text()).group(0).split()[1].strip('"'))
         for node in chip["nodes"]:
             self.assertIn(f"chown root bluetooth {node}\n", (PKG / "profile-qcom.conf").read_text())
+
+
+class FrozenGroups(unittest.TestCase):
+    def test_only_java_and_the_screen_sleep(self) -> None:
+        source = (Path(__file__).resolve().parent.parent / "packages/eidolon-android/eidolon-android-mini").read_text()
+        function = source[source.index("framework_groups() {"):source.index("unfreeze() {")]
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d)
+            for pid, argv0 in enumerate(["system_server", "/system/bin/audioserver", "/system/bin/surfaceflinger", ""], 1):
+                (t / f"cg/system/uid_0/pid_{pid}").mkdir(parents=True)
+                (t / f"cg/system/uid_0/pid_{pid}/cgroup.procs").write_text(f"{pid}\n")
+                (t / f"proc/{pid}").mkdir(parents=True)
+                (t / f"proc/{pid}/cmdline").write_bytes(argv0.encode() + b"\0")
+            out = subprocess.run(["sh", "-c", function + "framework_groups"], capture_output=True, text=True, check=True,
+                                 env={**os.environ, "CG": f"{t}/cg", "EIDOLON_ANDROID_PROC": f"{t}/proc"}).stdout
+            self.assertEqual([Path(line).name for line in out.split()], ["pid_1", "pid_3"])
 
 
 if __name__ == "__main__":
