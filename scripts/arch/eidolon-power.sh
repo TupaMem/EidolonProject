@@ -339,10 +339,9 @@ wifi_sleep() {
     done
     undo_sleep
     say "awake"
-    [ "${#push[@]}" -gt 0 ] || return 0
     uptime_s
     # A sleep shorter than the wait before it did not pay: wait twice as long
-    # before the next one. TCP keeps waking the phone, so nothing is missed.
+    # before the next one. What wakes the phone stays armed, so nothing is missed.
     if [ $((NOW - start)) -ge "$AWAKE" ]; then AWAKE=20
     elif [ "$AWAKE" -lt 320 ]; then AWAKE=$((AWAKE * 2)); say "woken too soon: $AWAKE s awake before the next sleep"; fi
 }

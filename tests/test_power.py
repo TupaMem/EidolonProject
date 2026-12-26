@@ -454,7 +454,7 @@ class PowerTests(unittest.TestCase):
         self.test_wifi_sleep_drops_usb_and_puts_it_back(push="on")
 
     def test_wifi_sleep_waits_longer_when_sleeps_do_not_last(self) -> None:
-        self.suspend_profile('suspend_push = "on"\n')
+        self.suspend_profile()   # magic packet only: other things wake it too
         self.p.put("sys/class/backlight/panel0/brightness", 0)
         self.p.put("sys/class/net/wlan0/operstate", "up")
         self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
@@ -485,8 +485,6 @@ class PowerTests(unittest.TestCase):
         sleep_at(1145)
         awake_at(1200)    # and 80 s after the second
         sleep_at(1230)
-        enabled = [line for line in seen.read_text().splitlines() if "wowlan enable" in line]
-        self.assertEqual(["patterns" in line for line in enabled], [True] * 3, enabled)   # TCP never given up
 
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "off"\n')
