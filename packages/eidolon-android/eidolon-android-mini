@@ -1111,6 +1111,9 @@ provision() {  # no setup wizard here; the freeze, not a timeout, turns the scre
         inside /system/bin/cmd settings put global animator_duration_scale 0 || true
         inside /system/bin/cmd activity force-stop com.android.settings || true
     fi
+    # The framework takes the streams over and starts media at 10 of 30: far quieter than
+    # without it (eidolon-audio-volume). The volume is PipeWire's.
+    inside /system/bin/cmd audio set-volume 3 30 < /dev/null > /dev/null 2>&1 || true
 }
 
 # The window's touches and clicks go through scrcpy-server (control only). It
