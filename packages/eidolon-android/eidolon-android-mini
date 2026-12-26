@@ -1074,6 +1074,9 @@ provision() {  # no setup wizard here; the freeze, not a timeout, turns the scre
     done
     # No Bluetooth hardware in here: the app would crash and restart for ever.
     inside /system/bin/cmd package disable-user --user 0 com.android.bluetooth > /dev/null || true
+    # With no launcher in the trimmed image Android stays on Settings' boot spinner, on a
+    # screen nobody sees: it animated for good, GPU and SurfaceFlinger busy, the phone hot.
+    inside /system/bin/cmd package disable --user 0 com.android.settings/.FallbackHome > /dev/null || true
 }
 
 # The window's touches and clicks go through scrcpy-server (control only). It
@@ -1135,6 +1138,7 @@ desktop() {
     { cat "${CG%/*}/cpuset.cpus.effective" > "$CG/cpuset.cpus"; } 2>/dev/null || true   # booted: all cores again
     awake_lock -s || die "going to sleep, try again"
     ! frozen || die "frozen (eidolon-android-mini thaw first)"
+    provision   # this runs when the apps level has booted
     # eidolon-apps draws the apps' own icons; without it scrcpy-server gives
     # only their names.
     if [ -f "$TOOLS/eidolon-apps.jar" ]; then
