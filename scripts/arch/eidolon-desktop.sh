@@ -168,6 +168,12 @@ polkit.addRule(function(action, subject) {
     if (subject.user == "$1" && action.id == "org.freedesktop.ModemManager1.Messaging")
         return polkit.Result.YES;
 });
+// For the same reason NetworkManager asked for a password each time the shell
+// looked for Wi-Fi networks. BlueZ does not ask polkit at all.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "$1" && action.id == "org.freedesktop.NetworkManager.wifi.scan")
+        return polkit.Result.YES;
+});
 RULES
     chmod 0644 /etc/polkit-1/rules.d/49-eidolon-power.rules
 }
