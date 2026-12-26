@@ -295,8 +295,13 @@ change() {  # FILE OLD NEW: write NEW now, OLD on the way back
 
 wifi_sleep() {
     local f v n mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
+    # Also TCP for this phone wakes it: a push, or a server that wants an answer.
+    # The pattern is an Ethernet frame for our MAC with IPv4 and TCP; broadcasts do not match.
+    local push=()
+    if rd "$SYS/class/net/$WIFI/address" && [ -n "$V" ]; then push=(patterns "$V:-:-:-:-:-:-:08:00:-:-:-:-:-:-:-:-:-:06"); fi
     rd "$SYS/class/net/$WIFI/phy80211/name"
-    if ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
+    if ! timeout 10 iw phy "$V" wowlan enable magic-packet "${push[@]}" 2>/dev/null &&
+        ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
         say "no wake by Wi-Fi: not sleeping"; return
     fi
     # USB: as a PC's device the controller refuses to suspend (dwc3, -16). The

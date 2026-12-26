@@ -1310,6 +1310,12 @@ unload() {
     [ -e "$W/apps" ] || return 0
     booted || die "the framework is not up"
     thaw
+    # An installed app with a foreground service listens for something (ntfy, a messenger).
+    for p in $(inside /system/bin/cmd package list packages -3 < /dev/null | sed 's/^package://'); do
+        if inside /system/bin/dumpsys activity services "$p" < /dev/null | grep -q 'isForeground=true'; then
+            die "$p is at work in the background"
+        fi
+    done
     if systemctl is-active -q eidolon-android-apps 2>/dev/null; then systemctl stop eidolon-android-apps
     else apps_stop; fi
 }

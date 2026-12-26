@@ -432,6 +432,7 @@ class PowerTests(unittest.TestCase):
         seen = self.p.t / "seen"
         self.p.put("bin/iw", '#!/bin/sh\necho "$@" >> "%s"' % seen)
         (self.p.t / "bin/iw").chmod(0o755)
+        self.p.put("sys/class/net/wlan0/address", "02:00:00:00:00:01")
         self.daemon(PATH=f"{self.p.t / 'bin'}:{os.environ['PATH']}")
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
         self.p.put("proc/uptime", "1100.00 1")
@@ -440,7 +441,7 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(self.p.get("sys/class/usb_role/dwc3/role"), "device")
         self.assertEqual(self.p.get("proc/sys/net/ipv6/conf/wlan0/disable_ipv6"), "0")
         self.assertEqual(self.p.get("sys/power/mem_sleep"), "deep")
-        self.assertIn("wowlan enable magic-packet", seen.read_text())
+        self.assertIn("wowlan enable magic-packet patterns 02:00:00:00:00:01:-:-:-:-:-:-:08:00:", seen.read_text())
 
     def test_no_suspend_unless_the_profile_says_so(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\nsuspend = "off"\n')

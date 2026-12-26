@@ -232,6 +232,11 @@ Android (`iptables-legacy -t mangle -L FORWARD -v`) and the daemon looks every
 Not while the whole phone is suspended, and not for apps whose level was
 unloaded.
 
+Suspended, the Wi-Fi chip wakes the phone for any TCP packet sent to it (tried
+on sm8750, 2026-12-27: it also ignores the ports of a longer pattern), so a push
+arrives and the phone sleeps again 20 s later. Every chatty connection wakes it
+too: a push server should ping rarely. Not over mobile data.
+
 Freezing all of it (before 2026-12-26) let Android's watchdog kill
 `system_server` after 8 minutes; the daemon puts the watchdog off before the
 first freeze. Not yet tried over hours.
