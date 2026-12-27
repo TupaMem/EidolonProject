@@ -11,7 +11,7 @@
 # downloads the small Android's binaries from the android-tools release
 # (eidolon-android-fetch), and so does bluetooth, whose HAL runs in there.
 base	1	Основа: sudo, nano, htop, curl, git, звук, модем, Bluetooth, драйвер GPU	sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils modemmanager libqmi libmbim bluez bluez-utils	Basics: sudo, nano, htop, curl, git, sound, modem, Bluetooth, GPU driver	pkgs
-mobile	1	Мобильный интернет (тест)	eidolon-rmnet eidolon-modemmanager chatty	Mobile data (test)	pkgs
+mobile	1	Мобильный интернет (тест)	eidolon-rmnet eidolon-modemmanager chatty gnome-calls	Mobile data (test)	pkgs
 firefox	1	Браузер Firefox	firefox	Firefox browser	pkgs
 bluetooth	1	Bluetooth (тест)	eidolon-bluetooth	Bluetooth (test)	pkgs
 dev	0	Разработка: base-devel	base-devel	Development: base-devel	pkgs

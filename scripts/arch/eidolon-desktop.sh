@@ -163,9 +163,9 @@ polkit.addRule(function(action, subject) {
         /^org\.freedesktop\.login1\.(power-off|reboot)(-multiple-sessions)?$/.test(action.id))
         return polkit.Result.YES;
 });
-// SMS: without a seat session polkit does not see this user as local.
+// Calls and SMS: without a seat session polkit does not see this user as local.
 polkit.addRule(function(action, subject) {
-    if (subject.user == "$1" && action.id == "org.freedesktop.ModemManager1.Messaging")
+    if (subject.user == "$1" && /^org\.freedesktop\.ModemManager1\.(Messaging|Voice)$/.test(action.id))
         return polkit.Result.YES;
 });
 // For the same reason NetworkManager asked for a password each time the shell
