@@ -948,6 +948,7 @@ screen off; screen on
             self.assertEqual([l.split("\t")[0] for l in r.stdout.splitlines()],
                              ["com.android.art", "com.android.vndk.v33"], r.stderr)
 
+    @unittest.skipUnless(shutil.which("bsdtar"), "apexes() unpacks with bsdtar")
     def test_a_product_apex_is_found_too(self):   # Google's Play services are one
         with tempfile.TemporaryDirectory() as temp:
             t = Path(temp)

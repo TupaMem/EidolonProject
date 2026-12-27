@@ -542,7 +542,7 @@ class PowerTests(unittest.TestCase):
             while not done.wait(0.1):
                 self.p.put("proc/uptime", f"{t}.00 1")
                 t += 1
-        th = threading.Thread(target=clock)
+        th = threading.Thread(target=clock, daemon=True)   # a failure must not hang the run
         th.start()
         dark = []
         env = self.p.env(EIDOLON_POWER_SETTLE="0", EIDOLON_POWER_UNPLUG="2")
