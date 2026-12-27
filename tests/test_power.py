@@ -760,7 +760,9 @@ exec(open("{self.p.t}/code").read())' "$@" """)
         self.until(lambda: self.p.get("run/level") == "0", "no level 0")
         self.p.put("proc/uptime", "1100.00 1")
         self.until(lambda: self.p.get("sys/power/state") == "mem", "no suspend")
-        self.until(lambda: self.p.get("sys/kernel/config/usb_gadget/eidolon/UDC") == "a600000.dwc3", "USB not back")
+        # "awake" comes after everything is put back; USB returns before mem_sleep does.
+        self.until(lambda: "awake" in self.log(), "not awake")
+        self.assertEqual(self.p.get("sys/kernel/config/usb_gadget/eidolon/UDC"), "a600000.dwc3")
         self.assertEqual(self.p.get("sys/class/usb_role/dwc3/role"), "device")
         self.assertEqual(self.p.get("proc/sys/net/ipv6/conf/wlan0/disable_ipv6"), "0")
         self.assertEqual(self.p.get("sys/power/mem_sleep"), "deep")
@@ -836,8 +838,14 @@ exec(open("{self.p.t}/code").read())' "$@" """)
         before = {f: f.read_bytes() for f in self.p.t.rglob("*") if f.is_file()}
         env = self.p.env()
         with subprocess.Popen(["bash", str(SCRIPT), "measure", "1"], env=env, stdout=subprocess.PIPE, text=True) as m:
-            time.sleep(0.3)
-            self.p.put("proc/uptime", "1002.00 1")
+            # The clock moves on until the script is done: it may start measuring late.
+            for now in range(1002, 1062, 2):
+                time.sleep(0.3)
+                if m.poll() is not None:
+                    break
+                self.p.put("proc/uptime", f"{now}.00 1")
+            else:
+                m.kill()
             out, _ = m.communicate(timeout=20)
         self.assertIn("battery draw: average 1000 mW", out)   # 250 mA at 4 V
         self.assertIn("highest 50 C", out)
@@ -865,7 +873,7 @@ exec(open("{self.p.t}/code").read())' "$@" """)
                     x.terminate()
                 out, _ = x.communicate(timeout=60)
             dark.append(out)
-            self.assertIn("trial: done", out)
+            self.assertIn("trial: done", out, f"stop_early={stop_early} rc={x.returncode}")
             self.assertNotIn("unbound", out)
             self.assertEqual(self.p.get("sys/class/backlight/panel0/brightness"), "1000")
             self.assertEqual({n: self.p.max(n) for n in TOP}, TOP)
