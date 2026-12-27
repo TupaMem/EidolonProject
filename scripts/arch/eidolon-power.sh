@@ -7,6 +7,8 @@
 #   eidolon-power status         temperatures, limits and what keeps the phone awake
 #   eidolon-power alarm NAME TIME [CMD...]  run CMD at TIME, asleep or not ("off" takes it
 #                                back); TIME as in systemd.time: 07:30, 2026-12-26 07:30:00
+#   eidolon-power report [HOURS]  the sleeps of the last HOURS (12) in the dark: how long, how
+#                                deep, what woke the phone and what that cost
 #   eidolon-power measure [SEC]  read-only: average load, clocks, heat and battery draw
 #   eidolon-power trial [SEC [LEVEL...]]  on battery, screen dark: measure without the
 #                                daemon, with it (at each dark LEVEL), without, SEC seconds each
@@ -91,6 +93,9 @@ settings() {
     read -ra WAKE_KEY <<< "$(prof power.wake key "")"; read -ra WAKE_ALARM <<< "$(prof power.wake alarm "")"
     read -ra WAKE_WIFI <<< "$(prof power.wake wifi "")"; read -ra WAKE_DATA <<< "$(prof power.wake data "")"
     MODEM_NODE="$(prof power.wake modem_node 0)"
+    # The chip's own counters of sleep: folder in debugfs, ticks a second, files.
+    STATS="$SYS/kernel/debug/$(prof power.stats dir none)"; STATS_HZ="$(prof power.stats hz 1)"
+    STATS_MODEM="$(prof power.stats modem "")"; STATS_CHIP="$(prof power.stats chip "")"; STATS_CX="$(prof power.stats cx "")"
     PARTIAL_AFTER="$(prof power partial_sleep 0)"
     # Globs of scopes that partial sleep leaves running: who rings and who tells of a message.
     read -ra PARTIAL_KEEP <<< "$(prof power partial_keep "eidolon-org.gnome.Calls* eidolon-sm.puri.Chatty*")"
@@ -100,10 +105,11 @@ settings() {
     local v
     ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
     int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
-    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE"; do
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
     [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
+    [ "$STATS_HZ" -ge 1 ] || STATS_HZ=1
     MAX_LEVEL=0
     ZONES=(); POLICIES=(); CAPS=()
     local z g p c n
@@ -462,15 +468,47 @@ awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing 
     in_use
 }
 
+# The journal: a line for each try to sleep, in RAM. Tabs between, "-" for what cannot be read:
+# clock, uptime the screen went dark at, uptime before and after (1/100 s), asleep meanwhile
+# (ticks: modem, chip, cx), charge counter before and after, reason.
+debugfs() { [ -d "$STATS" ] || [ "$STATS" = "$SYS/kernel/debug/none" ] || mount -t debugfs debugfs "$SYS/kernel/debug" 2>/dev/null; }
+ticks() {  # FILE in $STATS: how long that part has slept since the start of the phone, in $V
+    local l; V="-"
+    [ -n "$1" ] || return 0
+    while IFS= read -r l; do case "$l" in "Accumulated Duration: "*) V="${l##* }"; int "$V" || V="-" ;; esac; done 2>/dev/null < "$STATS/$1"
+    return 0
+}
+counters() {  # now, in $COUNT: uptime, modem, chip, cx, charge
+    local up m c x
+    rd "$PROC/uptime"; up="${V%% *}"; up="${up/./}"; int "$up" || up=0
+    ticks "$STATS_MODEM"; m=$V; ticks "$STATS_CHIP"; c=$V; ticks "$STATS_CX"; x=$V
+    if ! battery || ! rd "$B/charge_counter" || ! int "$V"; then V="-"; fi
+    COUNT="$up $m $c $x $V"
+}
+since() { if [ "$1" = - ] || [ "$2" = - ]; then V="-"; else V=$(($2 - $1)); fi; }  # BEFORE AFTER
+JOURNAL="$RUN/sleep.log"
+journal() {  # BEFORE AFTER REASON
+    local out i; local -a a b
+    read -ra a <<< "$1"; read -ra b <<< "$2"
+    printf -v out '%(%s)T\t%s\t%s\t%s' -1 "$DARK_AT" "${a[0]}" "${b[0]}"
+    for i in 1 2 3; do since "${a[$i]}" "${b[$i]}"; out+=$'\t'$V; done
+    printf '%s\t%s\t%s\t%s\n' "$out" "${a[4]}" "${b[4]}" "$3" >> "$JOURNAL"
+}
+journal_trim() {  # a night of stray wakeups is about 5000 lines, 500 kB
+    [ -e "$JOURNAL" ] && [ "$(wc -l < "$JOURNAL")" -gt 12000 ] || return 0
+    tail -n 8000 "$JOURNAL" > "$JOURNAL.new" && mv "$JOURNAL.new" "$JOURNAL"
+}
+
 # Asleep until something needs the phone. How long it has to stay up then is in $STAY.
 # Always by /sys/power/state. Not "systemctl suspend": ModemManager answers logind's signal by
 # removing the modem until the wake, so nobody is left to tell of the call that woke the phone.
 # It also returns before the sleep, and what sleep_prepare did must hold until the wake.
 sleep_now() {
-    local tries=0 strays=0 wait=2 before cable=0
+    local tries=0 strays=0 wait=2 before cable=0 count
     say "suspend"
     STAY=30; REASON=""
     sleep_prepare || { undo_sleep; return; }
+    debugfs; journal_trim
     ! external || cable=1
     while :; do
         modem_packets; before=$PACKED
@@ -484,8 +522,11 @@ sleep_now() {
         modem_packets
         # No wakeup_count: a cable holds a wake lock ("wired wakelock"), and reading the count waits for it.
         # A packet on the way in calls the sleep off; a few seconds later it goes through.
+        counters; count=$COUNT
         if [ "$PACKED" = "$before" ] && { echo mem > "$SYS/power/state"; } 2>/dev/null; then
+            counters; set -- "$COUNT"
             woke
+            journal "$count" "$1" "$REASON"
             tries=0; strays=$((strays + 1))
             # Nobody wants the phone: on with the sleep, all it needs is still in place.
             [ "$QUICK" = 1 ] && [ "$STAY" -le "$WAKE_STRAY" ] && [ "$strays" -lt 20 ] || break
@@ -493,7 +534,8 @@ sleep_now() {
             wait=$WAKE_STRAY
         else
             tries=$((tries + 1)); wait=2
-            if [ "$PACKED" != "$before" ]; then say "a packet of the modem came first"; else say "the kernel did not suspend"; fi
+            if [ "$PACKED" != "$before" ]; then say "a packet of the modem came first"
+            else say "the kernel did not suspend"; counters; journal "$count" "$COUNT" "refused"; fi
             [ "$tries" -lt 5 ] || { STAY=30; REASON=""; break; }
         fi
     done
@@ -649,7 +691,7 @@ zram() {
         say "no zram swap"
 }
 
-PLUG=""
+PLUG="" DARK_AT=0
 daemon() {
     zram
     settings
@@ -710,7 +752,7 @@ daemon() {
             elif [ "$batt" -le "$BATT_COOL" ] && [ "$batt_level" -gt 0 ]; then batt_level=$((batt_level - 1)); batt_at=$NOW; fi
         fi
         if dark; then
-            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; sleep_at=$((NOW + SUSPEND_AFTER)); last_why=""; }
+            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; DARK_AT=$NOW; sleep_at=$((NOW + SUSPEND_AFTER)); last_why=""; }
         else is_dark=0; fi
         # A call or a message: time for whoever tells of it.
         if [ "$HEARD" = 1 ]; then
@@ -781,6 +823,56 @@ status() {
     if dark; then echo "screen: off"; else echo "screen: on"; fi
     uptime_s
     if awake_reason; then echo "awake: $WHY"; else echo "awake: nothing would stop a suspend (suspend is $SUSPEND in the profile)"; fi
+}
+
+report() {  # HOURS
+    local hours="${1:-12}" l a b
+    int "$hours" && [ "$hours" -ge 1 ] || die "report: hours"
+    settings
+    [ -s "$JOURNAL" ] || { echo "no sleep since the start of the phone"; return; }
+    awk -F'\t' -v from=$(($(date +%s) - hours * 3600)) -v hz="$STATS_HZ" -v hours="$hours" '
+        function t(s) { s = int(s + 0.5); return s < 100 ? s " s" : s < 6000 ? int(s / 60) " min " s % 60 " s" : int(s / 3600) " h " int(s % 3600 / 60) " min" }
+        # A part of the sleep; only sleeps in which it could be read count.
+        function part(name, i) { if (of[i] > 0) printf "%s asleep: %d %% of that\n", name, 100 * got[i] / hz / of[i] + 0.5 }
+        $1 < from { next }
+        {
+            # The time from the wakeup to the next sleep, while the screen stayed dark, is what the wakeup cost.
+            if (n && $2 == dark) { cost[why] += ($3 - up) / 100; span += ($3 - up) / 100 }
+            slept = ($4 - $3) / 100; span += slept
+            if (!first) first = $1 - slept
+            last = $1; dark = $2; up = $4; why = $10; n++
+            if (why == "refused") refused++
+            else {
+                sleeps++; asleep += slept
+                for (i = 5; i <= 7; i++) if ($i != "-") { got[i] += $i; of[i] += slept }
+            }
+            if (!(why in times)) order[++kinds] = why
+            times[why]++
+            if ($2 != q_dark || q0 == "-") { if (q_dark != "") used(); q_dark = $2; q0 = $8; q_from = $3 }
+            q1 = $9; q_to = $4
+        }
+        function used() {
+            if (q0 == "-" || q1 == "-") return
+            if (q1 > q0) { charged = 1; return }
+            uah += (q0 - q1) * (q0 < 100000 ? 1000 : 1); q_time += (q_to - q_from) / 100
+        }
+        END {
+            if (!n) { print "no sleep in the last " hours " h"; exit }
+            used()
+            print "FROM", int(first), int(last)
+            printf "in the dark: %s, asleep %s (%d %%) in %d sleeps, %d refused\n", t(span), t(asleep), span ? 100 * asleep / span + 0.5 : 0, sleeps, refused
+            part("modem", 5); part("whole chip", 6); part("cx rail", 7)
+            if (q_time > 0) printf "battery: %.0f mAh in %s, %.0f mA on average\n", uah / 1000, t(q_time), uah / 1000 / (q_time / 3600)
+            if (charged) print "(the time on a charger is not in the battery figure)"
+            print "woken by, times, awake after it:"
+            for (i = 1; i <= kinds; i++) for (k = i + 1; k <= kinds; k++) if (cost[order[k]] > cost[order[i]]) { x = order[i]; order[i] = order[k]; order[k] = x }
+            for (i = 1; i <= kinds; i++) printf "  %-32s %5d  %s\n", order[i], times[order[i]], t(cost[order[i]])
+        }' "$JOURNAL" | while IFS= read -r l; do
+        case "$l" in
+            "FROM "*) read -r _ a b <<< "$l"; printf 'from %(%F %H:%M)T to %(%F %H:%M)T\n' "$a" "$b" ;;
+            *) echo "$l" ;;
+        esac
+    done
 }
 
 alarm() {  # NAME TIME|off [CMD...]
@@ -1064,10 +1156,11 @@ case "${1:-}" in
     daemon) daemon ;;
     status) status ;;
     alarm) shift; alarm "$@" ;;
+    report) report "${2:-12}" ;;
     measure) measure "${2:-60}" ;;
     trial) shift; trial "$@" ;;
     suspend-test) suspend_test "${2:-}" ;;
     suspend-trial) suspend_trial ;;
     sleep-trial) sleep_trial "${2:-15}" ;;
-    *) echo "usage: eidolon-power daemon|status|alarm NAME TIME|off [CMD...]|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]" >&2; exit 2 ;;
+    *) echo "usage: eidolon-power daemon|status|alarm NAME TIME|off [CMD...]|report [HOURS]|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]" >&2; exit 2 ;;
 esac

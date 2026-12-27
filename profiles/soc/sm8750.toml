@@ -73,6 +73,14 @@ wifi = ["wlan_wake_irq", "msm_pcie_wake"]  # if_pci.c, pci-msm.c
 data = ["ipa", "gsi", "gsi_msi"]           # packets of mobile data
 modem_node = 0                             # the modem's number on the QRTR bus
 
+# The chip's own counters of sleep in debugfs (qcom_stats.c), for eidolon-power report.
+[power.stats]
+dir = "qcom_stats"
+hz = 19200000            # ticks a second
+modem = "modem"
+chip = "aosd"            # the whole chip
+cx = "cxsd"              # its main supply
+
 [power.cap]              # a value for each step, step 0 first
 policy0 = [100, 85, 70, 55, 45]   # % of the top clock: six cores, 3.53 GHz
 policy6 = [100, 75, 60, 45, 35]   # two cores, 4.32 GHz

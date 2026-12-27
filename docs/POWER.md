@@ -286,6 +286,36 @@ appear there. For those the daemon reads the kernel's log since the last
 The names are in `[power.wake]` of `profiles/soc/sm8750.toml`. All of them come from
 the sources of the kernel (2d6daf0) and its modules (9546408).
 
+### What a night cost
+
+```sh
+eidolon-power report        # the last 12 hours
+eidolon-power report 24
+```
+
+The daemon writes down every sleep and every refused try: how long it was, what
+ended it, how long the modem, the whole chip (`aosd`) and its main supply
+(`cxsd`) slept meanwhile (`qcom_stats`), and the battery's charge counter.
+`report` adds them up, for example (invented figures):
+
+```
+from 2026-12-28 00:10 to 2026-12-28 08:05
+in the dark: 7 h 55 min, asleep 7 h 36 min (96 %) in 61 sleeps, 2 refused
+modem asleep: 21 % of that
+whole chip asleep: 20 % of that
+cx rail asleep: 20 % of that
+battery: 760 mAh in 7 h 55 min, 96 mA on average
+woken by, times, awake after it:
+  unknown                             38  13 min 40 s
+  modem: network report               20  1 min 15 s
+  alarm                                3  32 s
+```
+
+"Awake after it" is the time until the next sleep, only while the screen stayed
+dark. Time on a charger is left out of the battery line. The journal is
+`/run/eidolon/power/sleep.log`, in RAM: a restart empties it. Nothing of it was
+run on the phone (2026-12-27).
+
 ### Wake over Wi-Fi (`suspend_wifi = "on"`)
 
 While Wi-Fi is connected, a dark phone sleeps also with a cable in (charger or
@@ -444,6 +474,7 @@ awake as they do the phone; when one of them starts later, it thaws them. Apps t
 
 ```sh
 eidolon-power status            # on the phone
+eidolon-power report            # what the sleeps of the last 12 hours were like
 eidolon-power measure 60        # read-only averages: load, clocks, heat, draw, wakeups
 bash scripts/host/eidolon-power-try.sh   # on the PC: without, with, without
 ```

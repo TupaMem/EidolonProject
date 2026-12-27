@@ -495,6 +495,55 @@ class PowerTests(unittest.TestCase):
                                    env=self.p.env(PATH=self.fake(dmesg=f'cat "{self.p.t}/dmesg"')), capture_output=True, text=True)
                 self.assertEqual((r.stdout.strip(), r.stderr), (want, ""))
 
+    def test_each_sleep_is_written_down(self) -> None:
+        # The phone's /sys/power/state gives no answer until it wakes: here a pipe.
+        state = self.p.t / "sys/power/state"
+        state.unlink()
+        os.mkfifo(state)
+        stats = "Count: 3\nLast Entered At: 1\nLast Exited At: 2\nAccumulated Duration: {}".format
+        for f in ("modem", "aosd"):
+            self.p.put(f"sys/kernel/debug/qcom_stats/{f}", stats(19200000 * 100))
+        self.p.put("sys/class/power_supply/battery/charge_counter", 4000000)
+        d = self.asleep(False, PATH=self.fake(iw=":", dmesg=":"))
+        self.until(lambda: "suspend\n" in self.log(), "no try")
+        time.sleep(3)   # 2 s of settling, then the daemon hangs in its write
+        self.p.put("proc/uptime", "1700.50 1")
+        self.p.put("sys/kernel/debug/qcom_stats/modem", stats(19200000 * 400))
+        self.p.put("sys/kernel/debug/qcom_stats/aosd", stats(19200000 * 160))
+        self.p.put("sys/kernel/wakeup_reasons/last_resume_reason", "214 pm8xxx_rtc_alarm")
+        self.p.put("sys/class/power_supply/battery/charge_counter", 3990000)
+        self.assertEqual(state.read_text(), "mem\n")
+        self.until(lambda: self.p.get("run/sleep.log"), "nothing written down")
+        line = self.p.get("run/sleep.log").split("\t")
+        self.assertAlmostEqual(int(line[0]), time.time(), delta=5)
+        self.assertIn(line[1], ("1000", "1100"))
+        self.assertEqual(line[2:], ["110000", "170050", "5760000000", "1152000000", "-", "4000000", "3990000", "alarm"])
+        d.kill()
+
+    def report(self, *lines: tuple, hours: str = "12") -> str:
+        self.p.put("run/sleep.log", "\n".join("\t".join(map(str, x)) for x in lines))
+        r = subprocess.run(["bash", str(SCRIPT), "report", hours], env=self.p.env(), capture_output=True, text=True, timeout=20)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        return r.stdout
+
+    def test_report_of_a_night(self) -> None:
+        now, hz = int(time.time()), 19200000
+        out = self.report(
+            (now - 90000, 5, 100, 200, "-", "-", "-", 1, 1, "unknown"),                 # yesterday's
+            (now - 5000, 1000, 100000, 200000, 250 * hz, 500 * hz, "-", 4000000, 3980000, "modem: network report"),
+            (now - 4995, 1000, 200500, 200600, 0, 0, "-", 3980000, 3980000, "refused"),
+            (now - 4000, 1000, 200900, 300000, 991 * hz, 991 * hz, "-", 3980000, 3960000, "modem: network report"),
+            (now - 3900, 1000, 301100, 400000, 989 * hz, 989 * hz, "-", 3960000, 3940000, "alarm"),
+            # Used for an hour in between: not a cost of the alarm.
+            (now - 10, 7600, 760000, 860000, 1000 * hz, 1000 * hz, "-", 3000000, 2980000, "modem: call"))
+        self.assertIn("in the dark: 66 min 40 s, asleep 66 min 20 s (100 %) in 4 sleeps, 1 refused\n", out)
+        self.assertIn("modem asleep: 81 % of that\nwhole chip asleep: 87 % of that\n", out)
+        self.assertNotIn("cx rail", out)
+        self.assertIn("battery: 80 mAh in 66 min 40 s, 72 mA on average\n", out)
+        rows = [" ".join(x.split()) for x in out.split("awake after it:\n")[1].splitlines()]
+        self.assertEqual(rows, ["modem: network report 2 16 s", "refused 1 3 s", "alarm 1 0 s", "modem: call 1 0 s"])
+        self.assertIn("no sleep in the last 1 h", self.report((now - 9000, 1, 1, 2, "-", "-", "-", 1, 1, "x"), hours="1"))
+
     def test_a_stray_wakeup_costs_no_new_start(self) -> None:
         log = self.p.t / "dmesg"
         log.write_text("PM: suspend entry (s2idle)\nqrtr_print_wakeup_reason: src[0x0:0x9] dst[0x1:0x4001] [0 0] service[0x3]\n")
