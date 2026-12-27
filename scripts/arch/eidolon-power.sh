@@ -394,6 +394,17 @@ watch_backlight() {
     exec {EV}< <(exec udevadm monitor --kernel --subsystem-match=backlight 2>/dev/null)
     EVPID=$!
 }
+# The loop below may nap for many seconds: a cable is reported as it happens. "online" lags
+# behind the event, so look for a few seconds after each one.
+PWPID=""
+watch_power() {
+    [ "${EIDOLON_POWER_NO_UDEV:-0}" != 1 ] && command -v udevadm > /dev/null || return 0
+    while IFS= read -r _; do
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.5; replug; done
+        while IFS= read -r -t 0.01 _; do :; done   # replug's own events among them
+    done < <(exec udevadm monitor --kernel --subsystem-match=power_supply 2>/dev/null) &
+    PWPID=$!
+}
 nap() {  # SECONDS
     local i=0
     if [ -n "${EIDOLON_POWER_TICK:-}" ]; then sleep "$EIDOLON_POWER_TICK"; return; fi   # tests
@@ -518,6 +529,7 @@ daemon() {
     release() {
         local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
         [ -z "$EVPID" ] || kill "$EVPID" 2>/dev/null
+        [ -z "$PWPID" ] || kill "$PWPID" 2>/dev/null
         undo_sleep
         partial_out
         UNDO=("${RT_UNDO[@]}"); undo_sleep
@@ -549,6 +561,7 @@ daemon() {
         sleep 1
     done
     watch_backlight
+    watch_power
     say "limits from CPU/GPU $CPU_HOT C and battery $BATT_HOT C, dark level $DARK_LEVEL, suspend $SUSPEND, ${#ZONES[@]} zones"
     while :; do
         uptime_s

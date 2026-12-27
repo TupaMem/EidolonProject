@@ -99,6 +99,23 @@ class PowerTests(unittest.TestCase):
         self.assertEqual({n: self.p.max(n) for n in TOP}, TOP)
         self.assertEqual(self.p.gpu(), 0)
 
+    def test_cable_event_is_reported_without_waiting_for_the_loop(self) -> None:
+        self.p.put("bin/udevadm", '#!/bin/sh\ncase "$*" in *power_supply*) while [ ! -e "$EV" ]; do sleep 0.05; done; echo KERNEL;; esac\nexec sleep 30')
+        (self.p.t / "bin/udevadm").chmod(0o755)
+        uevent = self.p.t / "sys/class/power_supply/usb/uevent"
+        uevent.write_text("")
+        d = self.daemon(EIDOLON_POWER_NO_UDEV="0", EIDOLON_POWER_TICK="15", EV=f"{self.p.t}/ev",
+                        PATH=f"{self.p.t}/bin:{os.environ['PATH']}")
+        self.until(lambda: "limits from" in (self.p.t / "log").read_text(), "not started")
+        time.sleep(1)
+        self.p.put("sys/class/power_supply/usb/online", 1)
+        (self.p.t / "ev").touch()
+        end = time.monotonic() + 5
+        while uevent.read_text().strip() != "change" and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertEqual(uevent.read_text().strip(), "change")
+        d.kill()
+
     def test_profile_is_sane(self) -> None:
         prof = tomllib.loads(SOC.read_text())
         cap = prof["power"]["cap"]
