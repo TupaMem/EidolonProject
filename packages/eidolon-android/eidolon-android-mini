@@ -32,6 +32,9 @@
 #   eidolon-android-mini services  the profile's services (sound), when start left
 #                             them out (EIDOLON_ANDROID_HOLD=1, to find a fault)
 #   eidolon-android-mini framework  zygote and system_server (experimental)
+#   eidolon-android-mini settings  the user's settings and what they are now, KEY=VALUE
+#   eidolon-android-mini set KEY VALUE|default  change one (docs/ANDROID_APPS.md, Settings)
+#   eidolon-android-mini restart apps|container  for the settings that need it
 #   eidolon-android-mini screen on|off  tell Android about the phone's screen (its Doze)
 #   eidolon-android-mini exec CMD...  run a command inside the container
 #   eidolon-android-mini keep CMD...  the same for what runs while Android sleeps (sound, Bluetooth)
@@ -70,6 +73,7 @@ LABEL="u:r:su:s0"   # any label does: no SELinux policy is loaded
 PROFILES="${EIDOLON_ANDROID_PROFILES:-/usr/lib/eidolon/android/profiles}"
 RPROC="${EIDOLON_ANDROID_RPROC:-/sys/class/remoteproc}"
 CONF="${EIDOLON_ANDROID_CONF:-/etc/eidolon/android.conf}"
+USERCONF="${EIDOLON_ANDROID_USERCONF:-/etc/eidolon/android-settings}"
 # How long a boot step may take before start and graphics give up. A slow
 # machine needs more; it never changes what the result is.
 TIMEOUT="${EIDOLON_ANDROID_TIMEOUT:-60}"
@@ -109,6 +113,29 @@ inside() {  # a command in the container's namespaces, by its root
 }
 prop() { inside /system/bin/getprop "$1" 2>/dev/null || true; }
 
+# What the desktop user may set. KEY=VALUE lines, each checked here every time
+# it is read and never run: the values come from the desktop.
+within() { case "$1" in ''|0*|*[!0-9]*|?????*) return 1 ;; esac; [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+setting_ok() {  # KEY VALUE
+    case "$1" in
+        dpi) within "$2" 120 640 ;;
+        dpi_width) within "$2" 240 4096 ;;   # the screen's width that dpi was chosen for
+        font) within "$2" 70 200 ;;          # percent
+        theme) case "$2" in light|dark) ;; *) return 1 ;; esac ;;
+        keep) [ "$2" = always ] || within "$2" 10 1440 ;;   # minutes
+        screen) case "$2" in *x*x*) return 1 ;; *x*) within "${2%x*}" 240 4096 && within "${2#*x}" 240 4096 ;; *) return 1 ;; esac ;;
+        locale) case "$2" in *[!A-Za-z-]*) return 1 ;; esac
+            printf '%s\n' "$2" | grep -Eqx '[a-z]{2,3}(-[A-Z][a-z]{3})?(-[A-Z]{2})?' ;;
+        *) return 1 ;;
+    esac
+}
+setting() {  # KEY: its value, nothing if it is not set
+    _v="$(sed -n "s/^$1=//p" "$USERCONF" 2>/dev/null | tail -n 1)"
+    if setting_ok "$1" "$_v"; then printf '%s\n' "$_v"; fi
+}
+
+rescale() { echo $((($1 * $3 + $2 / 2) / $2)); }   # DPI WIDTH OTHER_WIDTH: the same size there
+
 profile() {  # the image's profile, then the machine's own settings over it
     NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""; FRAMEWORK_VENDOR_RC=""; FRAMEWORK_START=""
     AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH=""; HALS=""; WAIT_FILES=""; RC_BOOT=""; ADSP_RESTART=""
@@ -125,6 +152,10 @@ profile() {  # the image's profile, then the machine's own settings over it
     . "$PROFILES/$PROFILE.conf"
     if [ -f "$CONF" ]; then . "$CONF"; fi
     case "$SCREEN" in *[!0-9x@]*|"") die "profile $PROFILE: bad SCREEN '$SCREEN' (want WIDTHxHEIGHT@DPI)" ;; esac
+    SCREEN_DEFAULT="$SCREEN"
+    s="$(setting screen)"
+    # Another number of pixels, the same size of everything on them.
+    [ -z "$s" ] || SCREEN="$s@$(rescale "${SCREEN##*@}" "${SCREEN%%x*}" "${s%x*}")"
     for h in $HALS; do
         case "$h" in *[!a-z0-9_]*) die "bad name in HALS: $h" ;; esac
         command -v "hal_$h" > /dev/null || die "profile $PROFILE has no hal_$h"
@@ -865,7 +896,7 @@ stop() {
         done
     fi
     kill_rest
-    rm -f "$W/pid" "$W/pidns" "$W/main.pid" "$W/apps"
+    rm -f "$W/pid" "$W/pidns" "$W/main.pid" "$W/apps" "$W/locale" "$W/dpi" "$W/closed"
     # The container's cgroups, empty now, innermost first.
     [ ! -d "$CG" ] || find "$CG" -depth -type d -exec rmdir {} + 2>/dev/null || true
     detach
@@ -987,6 +1018,10 @@ framework() {  # Android's framework on top of graphics and keys; follow it in l
     # desktop() lifts this once Android is up. (The kernel has no cpu.max.)
     { echo +cpuset > "${CG%/*}/cgroup.subtree_control" &&
         echo "${EIDOLON_ANDROID_BOOT_CPUS:-0-3}" > "$CG/cpuset.cpus"; } 2>/dev/null || say "no CPU limit for the boot"
+    # The language is zygote's from its start on.
+    l="$(setting locale)"
+    if [ "$l" != "$(cat "$W/locale" 2>/dev/null || true)" ]; then inside /system/bin/setprop persist.sys.locale "$l"; fi
+    echo "$l" > "$W/locale"
     : > "$W/apps"
     if [ "$(prop eidolon.framework)" = 1 ]; then inside /system/bin/setprop eidolon.apps 1   # not the first time
     else inside /system/bin/setprop eidolon.framework 1; fi
@@ -1133,6 +1168,100 @@ provision() {  # no setup wizard here; eidolon-power, not a timeout, turns the s
     # The framework takes the streams over and starts media at 10 of 30: far quieter than
     # without it (eidolon-audio-volume). The volume is PipeWire's.
     inside /system/bin/cmd audio set-volume 3 30 < /dev/null > /dev/null 2>&1 || true
+    look
+}
+
+# The user's settings that Android takes while it runs.
+look() {
+    f="$(setting font)"
+    [ -z "$f" ] || inside /system/bin/cmd settings put system font_scale "$((f / 100)).$(printf %02d $((f % 100)))" || true
+    case "$(setting theme)" in
+        dark) inside /system/bin/cmd uimode night yes > /dev/null || true ;;
+        light) inside /system/bin/cmd uimode night no > /dev/null || true ;;
+    esac
+}
+screen_now() {  # the screen the running container was started with
+    sed -n 's/^service eidolon_composer .* \([0-9]*x[0-9]*@[0-9]*\)$/\1/p' "$W/init.rc" 2>/dev/null
+}
+dpi_at() {  # WIDTH: the user's dpi on a screen that wide, nothing if it is not set
+    d="$(setting dpi)"; b="$(setting dpi_width)"
+    [ -z "$d" ] || [ -z "$1" ] || rescale "$d" "${b:-$1}" "$1"
+}
+density() {  # DISPLAY_ID. Android keeps it for a display that is plugged again.
+    now="$(screen_now)"; d="$(dpi_at "${now%%x*}")"
+    [ -n "$d" ] || [ -e "$W/dpi" ] || return 0
+    : > "$W/dpi"
+    inside /system/bin/cmd window density "${d:-reset}" -d "$1" || true
+}
+restart_for() {  # what has to start again for a setting to count: container, apps or nothing
+    now="$(screen_now)"
+    if [ -n "$now" ] && [ "$now" != "$SCREEN" ]; then echo container
+    elif [ -e "$W/apps" ] && [ "$(cat "$W/locale" 2>/dev/null)" != "$(setting locale)" ]; then echo apps; fi
+}
+
+settings() {
+    state=stopped
+    [ -f "${EIDOLON_ANDROID_IMAGES:-/var/lib/eidolon/android/images}/system.img" ] || state=none
+    if running; then
+        state=starting
+        [ "$(prop eidolon.boot.ready)" != 1 ] || state=drivers
+        if [ "$state" = drivers ] && [ -e "$W/apps" ]; then
+            if frozen; then state=asleep; elif booted; then state=apps; else state=booting; fi
+        fi
+    fi
+    echo "state=$state"
+    for k in font theme locale screen keep; do echo "$k=$(setting "$k")"; done
+    # Which profile it is shows only with Android's root mounted.
+    ( profile ) > /dev/null 2>&1 || return 0
+    profile > /dev/null
+    echo "dpi=$(dpi_at "${SCREEN%%x*}")"
+    echo "dpi_default=${SCREEN##*@}"
+    echo "screen_default=${SCREEN_DEFAULT%@*}"
+    [ "$state" = stopped ] || echo "restart=$(restart_for)"
+    echo "windows=$(grep -c . "$W/slots" 2>/dev/null || true)"
+    echo "in_ram=$(grep -ls '^X-Eidolon-InRam=1' "$APPS"/eidolon-android-*.desktop 2>/dev/null | wc -l)"
+}
+
+change() {  # KEY VALUE|default
+    case "${1:-}" in dpi|font|theme|locale|screen|keep) ;; *) die "no setting ${1:-}" ;; esac
+    [ "${2:-}" = default ] || setting_ok "$1" "${2:-}" || die "$1 cannot be '${2:-}'"
+    width=""
+    if [ "$1" = dpi ]; then profile > /dev/null; width="${SCREEN%%x*}"; fi
+    mkdir -p "${USERCONF%/*}" "${BASE%/*}"
+    exec 7> "$BASE.settings.lock" && flock 7
+    {
+        grep -E '^[a-z_]+=[A-Za-z0-9-]+$' "$USERCONF" 2>/dev/null | grep -v -e "^$1=" -e "^$1_width=" || true
+        if [ "$2" != default ]; then
+            echo "$1=$2"
+            [ -z "$width" ] || echo "dpi_width=$width"
+        fi
+    } > "$USERCONF.new"
+    chmod 644 "$USERCONF.new" && mv -f "$USERCONF.new" "$USERCONF"
+    exec 7>&-
+    # In a running Android at once.
+    case "$1" in dpi|font|theme) ;; *) return 0 ;; esac
+    running && [ -e "$W/apps" ] && booted || return 0
+    thaw
+    awake_lock -s || die "saved; Android is going to sleep and takes it with the next app"
+    case "$1 $2" in
+        "font default") inside /system/bin/cmd settings put system font_scale 1.0 ;;
+        "theme default") inside /system/bin/cmd uimode night no > /dev/null ;;
+        dpi*) for n in $(cut -d' ' -f1 "$W/slots" 2>/dev/null); do
+                id="$(display_id "$n")"
+                [ -z "$id" ] || density "$id"
+            done ;;
+        *) look ;;
+    esac
+}
+
+restart() {  # apps|container; systemd does the work, this does not wait
+    case "${1:-}" in
+        apps) unit=eidolon-android-apps ;;
+        container) unit=eidolon-android-mini ;;   # takes the apps along (BindsTo)
+        *) die "usage: eidolon-android-mini restart apps|container" ;;
+    esac
+    pkill -f '(^|/)eidolon-android-window( |$)' || true   # its pictures would stay, dead
+    systemctl restart --no-block "$unit"
 }
 
 # The window's touches and clicks go through scrcpy-server (control only). It
@@ -1323,6 +1452,7 @@ close_app() {  # N: its window was closed
     [ -z "$app" ] || inside /system/bin/cmd activity force-stop "$app"
     pkill -f "com\.genymobile\.scrcpy\.Server .*scid=0000000$1 " || true
     sed -i "/^$1 /d" "$W/slots"
+    [ -s "$W/slots" ] || : > "$W/closed"   # when the last window went, for unload
     plug
 }
 
@@ -1331,6 +1461,9 @@ close_app() {  # N: its window was closed
 unload() {
     [ -e "$W/apps" ] || return 0
     booted || die "the framework is not up"
+    # The user may want the apps there longer than eidolon-power's profile does.
+    k="$(setting keep)"
+    if [ "$k" = always ] || { [ -n "$k" ] && [ -n "$(find "$W/closed" -mmin "-$k" 2>/dev/null)" ]; }; then die "kept, as set"; fi
     thaw
     # An installed app with a foreground service listens for something (ntfy, a messenger).
     for p in $(inside /system/bin/cmd package list packages -3 < /dev/null | sed 's/^package://'); do
@@ -1373,6 +1506,7 @@ open_app() {  # PACKAGE: its window and its first screen
     while [ -z "$id" ] && [ "$i" -lt 50 ]; do id="$(display_id "$n")"; i=$((i + 1)); [ -n "$id" ] || sleep 0.2; done
     [ -n "$id" ] || { sed -i "/^$n /d" "$W/slots"; plug; die "Android took no display for $1"; }
     inside /system/bin/cmd display enable-display "$id"
+    density "$id"
     wake_display "$id"   # one plugged while the phone was dark comes up off
     input_server "$n" "$id"
     # shellcheck disable=SC2086
@@ -1409,6 +1543,9 @@ case "${1:-}" in
     close) close_app "${2:-}" ;;
     left) left_app "${2:-}" ;;
     unload) unload ;;
+    settings) settings ;;
+    set) change "${2:-}" "${3:-}" ;;
+    restart) restart "${2:-}" ;;
     notifications) notifications ;;
     desktop) desktop ;;
     exec) shift; running || die "not running"
@@ -1421,5 +1558,5 @@ case "${1:-}" in
     keep) shift; running || die "not running"
           echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|screen on|off|install FILE.apk|open PACKAGE|desktop|size N W H|close N|exec CMD...|keep CMD..." ;;
+    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|screen on|off|install FILE.apk|open PACKAGE|desktop|size N W H|close N|settings|set KEY VALUE|restart apps|container|exec CMD...|keep CMD..." ;;
 esac

@@ -236,6 +236,27 @@ and overrides single values.
 a virtual machine, to check the start without the phone
 (`EIDOLON_ANDROID_IMAGES=DIR` for `eidolon-android-mounts`).
 
+## Settings
+
+What the desktop user may change, from hyprphone's Settings > Android apps or by
+`eidolon-android set KEY VALUE` (`default` takes it back). It is about taste, not
+about the phone: what the phone needs stays in the profile and `android.conf`.
+
+| Key | Values | Counts from |
+| --- | --- | --- |
+| `dpi` | 120 to 640 | at once, open windows too. Kept with the screen's width it was chosen for, so more pixels do not make things smaller |
+| `font` | 70 to 200, percent | at once |
+| `theme` | `light`, `dark` | at once |
+| `locale` | `ru-RU`, `en-US`, ... | the next start of the apps level (zygote reads it) |
+| `screen` | `WIDTHxHEIGHT`, the most pixels a window gets | a new container: sound and Bluetooth stop for that time, apps installed from an `.apk` are gone |
+| `keep` | 10 to 1440 minutes, `always` | the next time the last window closes. Longer than `android_unload` in the profile only; `eidolon-power` still does the unloading |
+
+They are lines of `/etc/eidolon/android-settings`. The values come from the desktop, so
+the file is never sourced: every value is checked each time it is read, and one that
+does not fit counts as not set. `eidolon-android` asks root over `/run/eidolon-android-ctl.sock`:
+`settings` (the values, the defaults, what Android is doing, what needs a restart),
+`set KEY VALUE`, `restart apps` and `restart container`. Not yet run on the phone.
+
 ## Network
 
 Android has a network of its own with a cable to Arch: `netd` makes it, zygote and the
