@@ -84,6 +84,13 @@ settings() {
     SUSPEND_AFTER="$(prof power suspend_after 60)"
     SUSPEND_WIFI="$(prof power suspend_wifi off)"
     SUSPEND_PUSH="$(prof power suspend_push off)"
+    SUSPEND_STATE="$(prof power suspend_state s2idle)"
+    # Seconds awake after a wakeup: somebody may want the phone, nobody does.
+    WAKE_STAY="$(prof power wake_stay 20)"; WAKE_STRAY="$(prof power wake_stray 3)"
+    # Globs of the interrupts' names, and the modem's number on the QRTR bus.
+    read -ra WAKE_KEY <<< "$(prof power.wake key "")"; read -ra WAKE_ALARM <<< "$(prof power.wake alarm "")"
+    read -ra WAKE_WIFI <<< "$(prof power.wake wifi "")"; read -ra WAKE_DATA <<< "$(prof power.wake data "")"
+    MODEM_NODE="$(prof power.wake modem_node 0)"
     PARTIAL_AFTER="$(prof power partial_sleep 0)"
     # Globs of scopes that partial sleep leaves running: who rings and who tells of a message.
     read -ra PARTIAL_KEEP <<< "$(prof power partial_keep "eidolon-org.gnome.Calls* eidolon-sm.puri.Chatty*")"
@@ -93,7 +100,7 @@ settings() {
     local v
     ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
     int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
-    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER"; do
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
     [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
@@ -287,14 +294,15 @@ downloading() {  # CGROUP
     done 2>/dev/null < "$1/cgroup.procs"
     return 1
 }
-kept() {  # CGROUP: partial_keep names it
-    local k
-    for k in "${PARTIAL_KEEP[@]}"; do
+like() {  # NAME GLOB...
+    local n="$1" k; shift
+    for k in "$@"; do
         # shellcheck disable=SC2053
-        [[ ${1##*/} == $k ]] && return 0
+        [[ $n == $k ]] && return 0
     done
     return 1
 }
+kept() { like "${1##*/}" "${PARTIAL_KEEP[@]}"; }  # CGROUP: partial_keep names it
 partial_in() {
     local g WHY u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
     if in_use; then partial_out; return; fi
@@ -321,8 +329,16 @@ change() {  # FILE OLD NEW: write NEW now, OLD on the way back
     put "$1" "$3" && UNDO+=("put $(printf '%q %q' "$1" "$2")")
 }
 
-wifi_sleep() {
-    local f v n mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
+# What a sleep needs, until undo_sleep.
+sleep_prepare() {
+    local f v mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
+    # One state for every sleep, the one Android uses on this chip: the modem and the Wi-Fi
+    # chip are known to wake the phone from s2idle, and Wi-Fi is known not to from deep.
+    if rd "$SYS/power/mem_sleep"; then
+        mem="${V#*[}"; mem="${mem%%]*}"
+        [ "$mem" = "$SUSPEND_STATE" ] || change "$SYS/power/mem_sleep" "$mem" "$SUSPEND_STATE"
+    fi
+    wifi_wake || { wifi_stay || true; return 0; }
     # suspend_push: TCP for this phone wakes it too, a push or a server that wants an
     # answer. Off by default: every chatty connection wakes it then.
     # The pattern is an Ethernet frame for our MAC with IPv4 and TCP; broadcasts do not match.
@@ -331,7 +347,7 @@ wifi_sleep() {
     rd "$SYS/class/net/$WIFI/phy80211/name"
     if ! timeout 10 iw phy "$V" wowlan enable magic-packet "${push[@]}" 2>/dev/null &&
         ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
-        say "no wake by Wi-Fi: not sleeping"; return
+        say "no wake by Wi-Fi: not sleeping"; return 1
     fi
     # USB: as a PC's device the controller refuses to suspend (dwc3, -16). The
     # gadget goes first and comes back last.
@@ -347,22 +363,90 @@ wifi_sleep() {
     if rd "$SYS/class/net/$WIFI/flags" && (((V & 0x1000) != 0)) && command -v ip > /dev/null; then
         timeout 10 ip link set "$WIFI" multicast off && UNDO+=("ip link set $(printf %q "$WIFI") multicast on")
     fi
-    # The Wi-Fi chip wakes the phone only from s2idle, never from deep.
-    if rd "$SYS/power/mem_sleep"; then
-        mem="${V#*[}"; mem="${mem%%]*}"; change "$SYS/power/mem_sleep" "$mem" s2idle
-    fi
-    # Not systemctl suspend: it returns before the sleep, and all this must hold until the wake.
-    # No wakeup_count: a cable holds a wake lock ("wired wakelock"), and reading the count waits for it.
-    # A packet on the way in calls the sleep off; a few seconds later it goes through.
-    for n in 1 2 3 4 5; do
-        sleep 2
-        # The power key or an alarm was faster.
-        dark || break
-        { echo mem > "$SYS/power/state"; } 2>/dev/null && break
-        say "the kernel did not suspend"
+    return 0
+}
+
+# What woke the phone, in $REASON, and for how many seconds it stays up, in $STAY
+# (docs/POWER.md, "After a wakeup"). QUICK: it may sleep on just as it is.
+# The kernel's last_resume_reason names an interrupt only if its driver armed it as a wake
+# source. The modem's and the Wi-Fi chip's are not, so those two are read from its log.
+because() {  # WHAT SECONDS [quick]
+    REASON="${REASON:+$REASON, }$1"
+    [ "$2" -le "$STAY" ] || STAY=$2
+    [ "${3:-}" = quick ] || QUICK=0
+}
+woke() {
+    local irqs log kind a b n
+    for n in 1 2 3; do
+        irqs=""; { irqs="$(< "$SYS/kernel/wakeup_reasons/last_resume_reason")"; } 2>/dev/null
+        # "modem NODE SERVICE", "wifi REASON" and "link CHANNEL", each at most once.
+        log="$(dmesg 2>/dev/null | tail -n 3000 | awk '
+            /PM: suspend entry/ { m = w = l = "" }
+            m == "" && match($0, /qrtr_print_wakeup_reason: src\[0x[0-9a-f]+:/) {
+                m = substr($0, RSTART, RLENGTH); sub(/.*0x/, "", m); sub(/:$/, "", m)
+                v = $0; sub(/.*service\[0x/, "", v); sub(/\].*/, "", v); m = "modem " m " " v }
+            /[^-]WLAN triggered wakeup: / { w = $0; sub(/.*WLAN triggered wakeup: /, "", w); sub(/ .*/, "", w); w = "wifi " w }
+            w == "" && /wake interrupt received on irq/ { w = "wifi ?" }
+            l == "" && /: wakeup packet/ { l = $0; sub(/\[[-0-9]+:[-0-9]+\] [a-z_]+: wakeup packet.*/, "", l); sub(/.*[] ]/, "", l); l = "link " l }
+            END { if (m) print m; if (w) print w; if (l) print l }')"
+        [ -z "$irqs$log" ] || break
+        sleep 0.3   # the drivers log theirs while they wake
     done
-    undo_sleep
-    say "awake"
+    REASON=""; STAY=0; QUICK=1
+    while read -r a b; do
+        if [ -z "$b" ]; then continue
+        elif like "$b" "${WAKE_KEY[@]}"; then because "power key" 10
+        elif like "$b" "${WAKE_ALARM[@]}"; then because "alarm" 10
+        elif like "$b" "${WAKE_DATA[@]}"; then because "mobile data" "$WAKE_STAY"
+        elif like "$b" "${WAKE_WIFI[@]}"; then [[ $log == *"wifi "* ]] || because "Wi-Fi" "$WAKE_STAY"
+        elif [ "$a" = "-1" ] || [ "$a" = "Abort:" ]; then because "$b" "$WAKE_STAY"
+        else because "$b" "$WAKE_STRAY"; fi
+    done <<< "$irqs"
+    while read -r kind a b; do
+        case "$kind" in
+            modem)
+                if [ $((16#$a)) != "$MODEM_NODE" ]; then because "coprocessor $((16#$a))" "$WAKE_STRAY"
+                else case "$b" in   # numbers of QMI services
+                    9) because "modem: call" "$WAKE_STAY" ;;
+                    5) because "modem: SMS" "$WAKE_STAY" ;;
+                    3) because "modem: network report" "$WAKE_STRAY" quick ;;
+                    ffffffff) because "modem" "$WAKE_STAY" ;;
+                    *) because "modem: service 0x$b" "$WAKE_STAY" ;;
+                esac; fi ;;
+            wifi)
+                case "$a" in
+                    RECV_MAGIC_PATTERN) because "Wi-Fi: magic packet" "$WAKE_STAY" ;;
+                    PATTERN_MATCH_FOUND|PACKET_FILTER_MATCH|BPF_ALLOW|RA_MATCH)
+                        if [ "$SUSPEND_PUSH" = on ]; then because "Wi-Fi: $a" "$WAKE_STAY"
+                        else because "Wi-Fi: $a" "$WAKE_STRAY" quick; fi ;;
+                    '?') because "Wi-Fi" "$WAKE_STAY" ;;
+                    *) because "Wi-Fi: $a" "$WAKE_STAY" ;;   # the network was lost, a key is due
+                esac ;;
+            link) because "$a" "$WAKE_STRAY" ;;
+        esac
+    done <<< "$log"
+    [ -n "$REASON" ] || because "unknown" "$WAKE_STAY"
+}
+modem_packets() {  # how often a packet from a coprocessor held the phone awake, in $PACKED
+    local i; PACKED=0
+    for i in "$SYS"/class/wakeup/*; do
+        rd "$i/name" && [ "$V" = qrtr_ws ] && rd "$i/event_count" && int "$V" && PACKED=$((PACKED + V))
+    done
+    return 0
+}
+ssh_session() {  # port 22 (0016) on this side, established (01) or about to be (03)
+    awk '$2 ~ /:0016$/ && $4 ~ /^0[13]$/ { found = 1 } END { exit !found }' "$PROC/net/tcp" "$PROC/net/tcp6" 2>/dev/null
+}
+# The command of "eidolon-power alarm" is at work. After 10 minutes it no longer counts.
+ALARM="" ALARM_AT=0
+alarm_runs() {
+    local g
+    for g in "$SYS"/fs/cgroup/system.slice/eidolon-alarm-*.service "$SYS"/fs/cgroup/user.slice/user-*.slice/user@*.service/app.slice/eidolon-alarm-*.service; do
+        [ -e "$g/cgroup.procs" ] || continue
+        [ "$g" = "$ALARM" ] || { ALARM="$g"; ALARM_AT=$NOW; }
+        [ $((NOW - ALARM_AT)) -ge 600 ] || return 0
+    done
+    return 1
 }
 
 awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing speaks against it
@@ -373,36 +457,74 @@ awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing 
         if [ "$PARTIAL_AFTER" -gt 0 ] && usb_pc; then WHY="a PC on USB"; return 0; fi
     elif external; then WHY="external power"; return 0; fi
     if [ -e "$PACMAN_LOCK" ]; then WHY="pacman is running"; return 0; fi
-    # An SSH session: port 22 (0016) on this side, established (01).
-    if awk '$2 ~ /:0016$/ && $4 == "01" { found = 1 } END { exit !found }' "$PROC/net/tcp" "$PROC/net/tcp6" 2>/dev/null; then
-        WHY="an SSH session"; return 0
-    fi
+    if ssh_session; then WHY="an SSH session"; return 0; fi
+    if alarm_runs; then WHY="an alarm's command is running"; return 0; fi
     in_use
 }
 
+# Asleep until something needs the phone. How long it has to stay up then is in $STAY.
+# Always by /sys/power/state. Not "systemctl suspend": ModemManager answers logind's signal by
+# removing the modem until the wake, so nobody is left to tell of the call that woke the phone.
+# It also returns before the sleep, and what sleep_prepare did must hold until the wake.
 sleep_now() {
-    local count
+    local tries=0 strays=0 wait=2 before cable=0
     say "suspend"
-    if wifi_wake; then wifi_sleep; return; fi
-    wifi_stay || true
-    if [ -d /run/systemd/system ]; then
-        systemctl suspend || say "systemctl suspend failed"
-    else
-        # The kernel's own race check: a wakeup since the count was read stops it.
-        rd "$SYS/power/wakeup_count" || return 0
-        count="$V"
-        { echo "$count" > "$SYS/power/wakeup_count"; } 2>/dev/null && { echo mem > "$SYS/power/state"; } 2>/dev/null ||
-            say "the kernel did not suspend"
-    fi
+    STAY=30; REASON=""
+    sleep_prepare || { undo_sleep; return; }
+    ! external || cable=1
+    while :; do
+        modem_packets; before=$PACKED
+        # The light, a call or a message was faster.
+        hold "$wait" && dark || break
+        if [ "$strays" -gt 0 ]; then
+            uptime_s
+            ! awake_reason || break
+            if external; then [ "$cable" = 1 ] || break; else [ "$cable" = 0 ] || break; fi
+        fi
+        modem_packets
+        # No wakeup_count: a cable holds a wake lock ("wired wakelock"), and reading the count waits for it.
+        # A packet on the way in calls the sleep off; a few seconds later it goes through.
+        if [ "$PACKED" = "$before" ] && { echo mem > "$SYS/power/state"; } 2>/dev/null; then
+            woke
+            tries=0; strays=$((strays + 1))
+            # Nobody wants the phone: on with the sleep, all it needs is still in place.
+            [ "$QUICK" = 1 ] && [ "$STAY" -le "$WAKE_STRAY" ] && [ "$strays" -lt 20 ] || break
+            say "woken: $REASON"
+            wait=$WAKE_STRAY
+        else
+            tries=$((tries + 1)); wait=2
+            if [ "$PACKED" != "$before" ]; then say "a packet of the modem came first"; else say "the kernel did not suspend"; fi
+            [ "$tries" -lt 5 ] || { STAY=30; REASON=""; break; }
+        fi
+    done
+    undo_sleep
+    say "awake${REASON:+: $REASON}"
 }
 
-# Waiting: a change of a backlight ends it at once (the limit must be gone
-# when the screen comes on), without looking every second.
-EV=""; EVPID=""
-watch_backlight() {
+# Waiting: a change of a backlight ends it at once (the limit must be gone when the
+# screen comes on), and so does a call or a message, without looking every second.
+EV=""; EVPID=""; HEARD=0
+watch_events() {
     [ "${EIDOLON_POWER_NO_UDEV:-0}" != 1 ] && command -v udevadm > /dev/null || return 0
-    exec {EV}< <(exec udevadm monitor --kernel --subsystem-match=backlight 2>/dev/null)
+    exec {EV}< <(
+        u="" g=""
+        trap 'kill $u $g 2>/dev/null' EXIT; trap 'exit 0' TERM
+        if command -v gdbus > /dev/null; then
+            gdbus monitor --system --dest org.freedesktop.ModemManager1 2>/dev/null \
+                > >(exec grep --line-buffered -E 'Modem\.(Voice\.CallAdded|Messaging\.Added) ') & g=$!
+        fi
+        udevadm monitor --kernel --subsystem-match=backlight 2>/dev/null & u=$!
+        wait "$u")
     EVPID=$!
+}
+heard() { case "$1" in *Modem.Voice.CallAdded*|*Modem.Messaging.Added*) HEARD=1 ;; esac; }  # LINE
+hold() {  # SECONDS; fails at once if an event comes
+    local l
+    if [ -n "$EV" ]; then
+        if IFS= read -r -t "$1" -u "$EV" l; then heard "$l"; return 1
+        elif [ $? -gt 128 ]; then return 0; fi
+    fi
+    sleep "$1"
 }
 # The loop below may nap for many seconds: a cable is reported as it happens. "online" lags
 # behind the event, so look for a few seconds after each one.
@@ -416,12 +538,13 @@ watch_power() {
     PWPID=$!
 }
 nap() {  # SECONDS
-    local i=0
+    local i=0 l
     if [ -n "${EIDOLON_POWER_TICK:-}" ]; then sleep "$EIDOLON_POWER_TICK"; return; fi   # tests
     if [ -n "$EV" ]; then
-        if IFS= read -r -t "$1" -u "$EV" _; then
+        if IFS= read -r -t "$1" -u "$EV" l; then
+            heard "$l"
             # A slider sends many: take what is there already.
-            while [ "$i" -lt 200 ] && IFS= read -r -t 0.01 -u "$EV" _; do i=$((i + 1)); done
+            while [ "$i" -lt 200 ] && IFS= read -r -t 0.01 -u "$EV" l; do heard "$l"; i=$((i + 1)); done
             return 0
         elif [ $? -gt 128 ]; then return 0; fi
         say "no backlight events; looking every 3 s"
@@ -534,7 +657,7 @@ daemon() {
     mkdir -p "$RUN" || die "cannot make $RUN"
     LEVEL=-1 RT_UNDO=()
     AIDLE="" APID="" UIDLE="" UPID="" UCHECK=0
-    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 saving=0 skip=0 cpu batt last_why="" pause i
+    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 sleep_at=0 saving=0 cpu batt last_why="" pause i
     trap 'exit 0' TERM INT HUP
     release() {
         local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
@@ -570,7 +693,7 @@ daemon() {
         rd "${POLICIES[0]}/scaling_governor"; [ "$V" = performance ] || break
         sleep 1
     done
-    watch_backlight
+    watch_events
     watch_power
     say "limits from CPU/GPU $CPU_HOT C and battery $BATT_HOT C, dark level $DARK_LEVEL, suspend $SUSPEND, ${#ZONES[@]} zones"
     while :; do
@@ -587,8 +710,13 @@ daemon() {
             elif [ "$batt" -le "$BATT_COOL" ] && [ "$batt_level" -gt 0 ]; then batt_level=$((batt_level - 1)); batt_at=$NOW; fi
         fi
         if dark; then
-            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; skip=0; last_why=""; }
+            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; sleep_at=$((NOW + SUSPEND_AFTER)); last_why=""; }
         else is_dark=0; fi
+        # A call or a message: time for whoever tells of it.
+        if [ "$HEARD" = 1 ]; then
+            HEARD=0
+            [ "$sleep_at" -ge $((NOW + WAKE_STAY)) ] || sleep_at=$((NOW + WAKE_STAY))
+        fi
         if [ "$is_dark" = 0 ]; then partial_out
         elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - dark_at)) -ge "$PARTIAL_AFTER" ]; then partial_in
         else sound || true; fi   # only to remember it: the first look may fall into a gap
@@ -607,17 +735,17 @@ daemon() {
             say "level $want (CPU/GPU ${cpu} C, battery ${batt} C, screen $([ "$is_dark" = 1 ] && echo off || echo on))"
             apply "$want"
         fi
-        if [ "$is_dark" = 1 ] && [ "$SUSPEND" = on ] && [ $((NOW - dark_at)) -ge "$SUSPEND_AFTER" ] &&
-            { [ "$saving" = 1 ] || wifi_wake; }; then
-            if [ "$skip" -gt 0 ]; then skip=$((skip - 1))   # awake for one round after each sleep
+        if [ "$is_dark" = 1 ] && [ "$SUSPEND" = on ] && { [ "$saving" = 1 ] || wifi_wake; }; then
+            if [ "$NOW" -lt "$sleep_at" ]; then :
             elif awake_reason; then
                 [ "$WHY" = "$last_why" ] || say "staying awake: $WHY"
                 last_why="$WHY"
-            elif wifi_wake; then
+            else
                 sleep_now
-                # 20 s to connect for whoever woke it; a stray packet costs no more.
-                uptime_s; dark_at=$((NOW - SUSPEND_AFTER + 20))
-            else skip=1; sleep_now; fi
+                uptime_s; sleep_at=$((NOW + STAY))
+            fi
+            # Not a second longer than it has to.
+            [ "$NOW" -ge "$sleep_at" ] || [ $((sleep_at - NOW)) -ge "$pause" ] || pause=$((sleep_at - NOW))
         fi
         # Close to a limit, or limited by heat: look often.
         if [ "$cpu_level" -gt 0 ] || { [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge $((CPU_HOT - 10)) ]; }; then pause=2; fi

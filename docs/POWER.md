@@ -133,7 +133,7 @@ Read from the code of this repository, LineageOS's kernel (the commit in
 | `thermal-engine`, Thermal HAL, OnePlus's `horae` | slow down before it is hot | `eidolon-power daemon` | not yet reached on the phone |
 | Power HAL, `perfd` | clocks for the moment | `schedutil`; uclamp by `eidolon-diag` | works |
 | PowerManager, screen off | less of everything in the dark | `eidolon-power daemon` (limits, Wi-Fi power save) | measured, see above |
-| `system_suspend`, wakelocks | sleep unless something holds the phone awake | `eidolon-power daemon` with systemd's sleep inhibitors | new, **off** in the profile |
+| `system_suspend`, wakelocks | sleep unless something holds the phone awake | `eidolon-power daemon` with systemd's sleep inhibitors | works, [see below](#suspend) |
 | `lmkd` | end apps when memory runs out | `systemd-oomd` | works on a kernel with cgroup PSI |
 | Cached apps freezer, Doze | stop background apps | `eidolon-app` and systemd's freezer, by hand; the small Android as a whole by `eidolon-power daemon` | Arch apps not automatic yet |
 | zram | memory compressed instead of apps killed | `eidolon-power` sets it up when it starts: half the RAM, zstd | done |
@@ -225,11 +225,72 @@ gone after a restart; hyprphone sets them again when it starts.
 Not tried on the phone (2026-12-25): sound and calls holding the sleep off, a
 wake by `eidolon-power alarm`, and whether an incoming call wakes it at all.
 
+### One way to sleep (2026-12-27, not run on the phone)
+
+The daemon always writes `/sys/power/state` itself, with Wi-Fi and without.
+Before, it ran `systemctl suspend` when Wi-Fi was not connected. ModemManager
+listens for logind's `PrepareForSleep` and removes its modems until the wake
+(`sleeping_cb` in `src/main.c` of 1.24.2), so the call that woke the phone would
+have had nobody to report it. Read in the source, not seen on the phone.
+
+- **Nobody is told of the sleep:** no `sleep.target`, no `PrepareForSleep`, no
+  `delay` inhibitor. A `block` inhibitor on `sleep` holds the phone awake as before.
+- **The state is `s2idle` in every case** (`suspend_state`). LineageOS sets it on
+  this chip too. From `deep` the Wi-Fi chip does not wake the phone, and for the
+  modem it is unknown. The 94 mW above were measured in `deep`; what `s2idle`
+  draws was not measured.
+- A call or message that comes in the seconds before the sleep ends the attempt:
+  the daemon listens to ModemManager and compares the count of packets from the
+  coprocessors (`qrtr_ws` in `/sys/class/wakeup`).
+
+`systemctl suspend` typed by hand still removes the modem. ModemManager's
+`--test-quick-suspend-resume` would keep it and only turn network reports off. It
+is not used: it is a test option, it acts only on logind's signal, and the daemon
+sends none.
+
+### After a wakeup
+
+How long the phone stays up depends on what woke it. Before, it was 30 s with
+Wi-Fi and about 60 s without, whatever the reason.
+
+| Woken by | Awake for |
+| --- | --- |
+| call or SMS (QMI services 9 and 5), another modem service, mobile data | `wake_stay`, 20 s; a call for as long as it lasts |
+| magic packet, a lost network, any other word of the Wi-Fi chip | `wake_stay` |
+| alarm of the clock, power key | 10 s; `eidolon-power alarm` until its command ends, 10 minutes at most |
+| a network report of the modem (service 3), a frame that matched a Wi-Fi pattern | `wake_stray`, 3 s |
+| another named interrupt, another coprocessor | `wake_stray`, and a new start of the sleep |
+| unknown | `wake_stay` |
+
+After a network report or a stray frame, USB, IPv6 and the rest stay as the sleep
+needs them, so 3 s is nearly all it costs. With `suspend_push` on, a matching frame
+may be the push: 20 s.
+
+Calls and messages do not wait for the daemon's next look. It reads
+ModemManager's `CallAdded` and `Added` signals (`gdbus monitor`), so frozen apps run
+again the moment the phone rings.
+
+**Where the reason comes from.** `/sys/kernel/wakeup_reasons/last_resume_reason`
+names an interrupt only if its driver armed it as a wake source: the clock
+(`pm8xxx_rtc_alarm`), the power key, IPA. The modem's (`glink-native-1`) and the
+Wi-Fi chip's (`wlan_wake_irq`) are requested with `IRQF_NO_SUSPEND` and never
+appear there. For those the daemon reads the kernel's log since the last
+`PM: suspend entry`:
+
+- `qrtr_print_wakeup_reason: src[0x0:...] ... service[0x9]` (`net/qrtr/af_qrtr.c`):
+  the first packet from a coprocessor, with its QMI service. Node 0 is the modem.
+- `WLAN triggered wakeup: RECV_MAGIC_PATTERN` (`wma_features.c`). Whether this
+  build of the driver sends that line to the kernel's log is not known; without it
+  every wakeup by Wi-Fi counts as 20 s.
+
+The names are in `[power.wake]` of `profiles/soc/sm8750.toml`. All of them come from
+the sources of the kernel (2d6daf0) and its modules (9546408).
+
 ### Wake over Wi-Fi (`suspend_wifi = "on"`)
 
 While Wi-Fi is connected, a dark phone sleeps also with a cable in (charger or
 PC) and a magic packet wakes it (6 x `FF` and 16 x the MAC of `wlan0`, UDP).
-After a wake it stays up for 20 to 30 seconds, time to open an SSH session,
+After the packet it stays up for 20 seconds, time to open an SSH session,
 which then keeps it awake. Multicast to all nodes of the LAN (seen: Steam's
 discovery, UDP 27036) wakes it too: the Wi-Fi firmware lets it through, and the
 phone then sleeps again. For the sleep the daemon:
@@ -237,15 +298,12 @@ phone then sleeps again. For the sleep the daemon:
 - takes the USB gadget down and the port's role to `none`: as a PC's device the
   controller refuses every suspend. A PC loses the USB link until the wake. With
   something plugged into the phone (role `host`) it stays awake;
-- chooses `s2idle`: from `deep` the Wi-Fi chip does not wake the phone;
-- turns IPv6 and multicast on `wlan0` off: they woke it every few seconds;
-- writes `/sys/power/state` itself, so systemd's sleep hooks do not run.
-  Inhibitors are still honoured.
+- turns IPv6 and multicast on `wlan0` off: they woke it every few seconds.
 
 All of it is put back after the wake. Tried on 2026-12-23 by hand: 81 s asleep
 until the packet came. Not measured: the battery draw in this sleep, a sleep of
 hours, a sleep on a charger. Without Wi-Fi it is as above: battery only, and
-only the power key wakes it.
+only the power key, an alarm and the modem wake it.
 
 The first try goes in steps, from the PC:
 
@@ -320,8 +378,8 @@ Android (`iptables-legacy -t mangle -L FORWARD -v`) and the daemon looks every
 Not while the whole phone is suspended, and not for apps whose level was
 unloaded.
 
-Suspended, only a magic packet, the power key or an alarm wakes it, so nothing
-arrives meanwhile. With `suspend_push = "on"` (off by default) the Wi-Fi chip
+Suspended, only a magic packet, the modem, the power key or an alarm wakes it, so
+nothing arrives over Wi-Fi meanwhile. With `suspend_push = "on"` (off by default) the Wi-Fi chip
 wakes the phone for any TCP packet sent to it, so a push arrives and the phone
 sleeps again 20 s later. Every chatty connection wakes it too: tried on sm8750
 on 2026-12-27, with a push server that pinged every 15 or 45 s it slept a sixth

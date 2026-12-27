@@ -430,6 +430,122 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(self.p.get("sys/power/state"), "")
         self.end(d)
 
+    def asleep(self, wifi: bool, **env: str) -> subprocess.Popen:   # dark, and about to suspend
+        self.suspend_profile()
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        if wifi:
+            self.p.put("sys/class/net/wlan0/operstate", "up")
+            self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
+        d = self.daemon(**env)
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1100.00 1")
+        return d
+
+    def log(self) -> str:
+        return (self.p.t / "log").read_text()
+
+    def test_the_modem_stays_in_every_sleep(self) -> None:
+        # logind's signal makes ModemManager drop the modem: never through systemd, and never "deep".
+        self.assertNotIn("systemctl suspend ||", SCRIPT.read_text())
+        self.p.put("sys/power/mem_sleep", "s2idle [deep]")
+        self.p.put("called", "")
+        path = self.fake(iw=":", systemctl=f'echo "$@" >> "{self.p.t}/called"', dmesg=":")
+        mem = []
+        d = self.asleep(False, PATH=path)
+        self.until(lambda: mem.append(self.p.get("sys/power/mem_sleep")) or self.p.get("sys/power/state") == "mem", "no suspend")
+        self.assertIn("s2idle", mem)
+        self.until(lambda: "awake" in self.log(), "not awake")
+        self.assertEqual(self.p.get("sys/power/mem_sleep"), "deep")
+        self.assertEqual(self.p.get("sys/power/wakeup_count"), "7")
+        self.end(d)
+        self.assertEqual(self.p.get("called"), "")
+
+    def test_the_reason_decides_how_long_it_stays_up(self) -> None:
+        begin = "PM: suspend entry (s2idle)\n"
+        qmi = "qrtr: qrtr_print_wakeup_reason: src[0x{}:0x9] dst[0x1:0x4001] [00000004 00000000] service[0x{}]\n".format
+        wlan = "[1.2] wlan: [1:F:WMA] WLAN triggered wakeup: {} (12), vdev: 0 (STA)\n".format
+        run = 'eval "$(sed -n "/^rd()/,/^}/p;/^like()/,/^}/p;/^because()/,/^modem_packets/p" "$1" | sed "\\$d")"; woke; echo "$STAY $QUICK $REASON"'
+        for irqs, log, want in (
+                ("214 pm8xxx_rtc_alarm\n", "", "10 0 alarm"),
+                ("99 pmic_pwrkey\n", "", "10 0 power key"),
+                ("301 synaptics_tcm\n", "", "3 0 synaptics_tcm"),
+                ("120 ipa\n", "", "20 0 mobile data"),
+                ("", begin + qmi("0", "9"), "20 0 modem: call"),
+                ("", begin + qmi("0", "5"), "20 0 modem: SMS"),
+                ("", begin + qmi("0", "3"), "3 1 modem: network report"),
+                ("", begin + qmi("0", "1"), "20 0 modem: service 0x1"),
+                ("", begin + qmi("5", "190"), "3 0 coprocessor 5"),
+                ("", qmi("0", "9") + begin + qmi("0", "3"), "3 1 modem: network report"),   # an older sleep's
+                ("214 pm8xxx_rtc_alarm\n", begin + qmi("0", "9"), "20 0 alarm, modem: call"),
+                ("", begin + wlan("RECV_MAGIC_PATTERN"), "20 0 Wi-Fi: magic packet"),
+                ("", begin + wlan("PATTERN_MATCH_FOUND"), "3 1 Wi-Fi: PATTERN_MATCH_FOUND"),
+                ("", begin + wlan("DEAUTH_RECVD"), "20 0 Wi-Fi: DEAUTH_RECVD"),
+                ("55 msm_pcie_wake\n", begin, "20 0 Wi-Fi"),
+                ("", begin + "x: wake interrupt received on irq 5\n", "20 0 Wi-Fi"),
+                ("", begin + "PMIC_RTR_ADSP_APPS[4:4] qcom_glink_rx_data: wakeup packet size:64\n", "3 0 PMIC_RTR_ADSP_APPS"),
+                ("", begin, "20 0 unknown")):
+            with self.subTest(want=want, irqs=irqs):
+                f = self.p.t / "sys/kernel/wakeup_reasons/last_resume_reason"
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(irqs)
+                (self.p.t / "dmesg").write_text(log)
+                w = tomllib.loads(SOC.read_text())["power"]["wake"]
+                arr = "".join(f"WAKE_{k.upper()}=({' '.join(map(repr, w[k]))}); " for k in ("key", "alarm", "wifi", "data"))
+                r = subprocess.run(["bash", "-uc", f"WAKE_STAY=20 WAKE_STRAY=3 MODEM_NODE=0 SUSPEND_PUSH=off SYS={self.p.t}/sys; {arr}{run}", "x", str(SCRIPT)],
+                                   env=self.p.env(PATH=self.fake(dmesg=f'cat "{self.p.t}/dmesg"')), capture_output=True, text=True)
+                self.assertEqual((r.stdout.strip(), r.stderr), (want, ""))
+
+    def test_a_stray_wakeup_costs_no_new_start(self) -> None:
+        log = self.p.t / "dmesg"
+        log.write_text("PM: suspend entry (s2idle)\nqrtr_print_wakeup_reason: src[0x0:0x9] dst[0x1:0x4001] [0 0] service[0x3]\n")
+        self.p.put("sys/kernel/config/usb_gadget/eidolon/UDC", "a600000.dwc3")
+        d = self.asleep(True, PATH=self.fake(iw=":", dmesg=f'cat "{log}"'))
+        self.until(lambda: self.log().count("woken: modem: network report") == 2, "not asleep again")
+        self.assertEqual(self.log().count("suspend\n"), 1)
+        self.assertEqual(self.p.get("sys/kernel/config/usb_gadget/eidolon/UDC"), "", "USB back in between")
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        self.until(lambda: self.p.get("sys/kernel/config/usb_gadget/eidolon/UDC") == "a600000.dwc3", "USB not back")
+        self.end(d)
+
+    def test_a_call_ends_the_wait(self) -> None:
+        t = self.p.t
+        self.p.put("calls", "")
+        path = self.fake(iw=":", dmesg=":", udevadm="exec sleep 60", mmcli=f'cat "{t}/calls"', gdbus=f"""
+            while [ ! -e "{t}/ring" ]; do sleep 0.05; done
+            echo "/org/freedesktop/ModemManager1/Modem/0: org.freedesktop.DBus.Properties.PropertiesChanged ('x',)"
+            echo "/org/freedesktop/ModemManager1/Modem/0: org.freedesktop.ModemManager1.Modem.Voice.CallAdded (objectpath '/org/freedesktop/ModemManager1/Call/0',)"
+            exec sleep 60""")
+        app = "sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/app-x.scope/cgroup.freeze"
+        self.p.put(app, 0)
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        d = self.daemon(PATH=path, EIDOLON_POWER_NO_UDEV="0", EIDOLON_POWER_TICK="")
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1050.00 1")
+        self.until(lambda: self.p.get(app) == "1", "apps not frozen")
+        time.sleep(0.5)   # in its nap of 10 s or more
+        self.p.put("calls", "/org/freedesktop/ModemManager1/Call/0 incoming (ringing-in)")
+        self.p.put("ring", "")
+        end = time.monotonic() + 3
+        while self.p.get(app) == "1" and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(self.p.get(app), "0", "the call was not noticed at once")
+        d.send_signal(signal.SIGTERM)
+        self.assertEqual(d.wait(20), 0)
+        left = subprocess.run(["pgrep", "-f", f"{t}/bin/"], capture_output=True, text=True).stdout
+        self.assertEqual(left, "", "a watcher outlived the daemon")
+
+    def test_an_alarms_command_keeps_it_awake_for_ten_minutes_at_most(self) -> None:
+        unit = "sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/eidolon-alarm-x-1.service"
+        self.p.put(f"{unit}/cgroup.procs", 5)
+        d = self.asleep(False, PATH=self.fake(dmesg=":"))
+        self.until(lambda: "staying awake: an alarm's command" in self.log(), "asleep while it runs")
+        self.p.put("proc/uptime", "1650.00 1")
+        time.sleep(0.4)
+        self.assertEqual(self.p.get("sys/power/state"), "")
+        self.p.put("proc/uptime", "1701.00 1")
+        self.until(lambda: self.p.get("sys/power/state") == "mem", "a hung command holds it for ever")
+        self.end(d)
+
     def test_real_time_threads_get_no_clock_boost_while_it_runs(self) -> None:
         rt = "proc/sys/kernel/sched_util_clamp_min_rt_default"
         self.p.put(rt, 1024)
