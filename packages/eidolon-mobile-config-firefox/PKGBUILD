@@ -1,0 +1,19 @@
+# postmarketOS's settings that make Firefox fit a phone's screen and a finger
+# (address bar at the bottom, one tab list). Its policies also install uBlock
+# Origin. Not in the Arch repositories.
+pkgname=eidolon-mobile-config-firefox
+pkgver=5.5.2
+pkgrel=1
+pkgdesc="Firefox for a phone: postmarketOS mobile-config-firefox"
+arch=(any)
+url="https://gitlab.postmarketos.org/postmarketOS/mobile-config-firefox"
+license=(MPL-2.0)
+depends=(firefox)
+makedepends=(make)
+conflicts=(mobile-config-firefox)
+source=("https://gitlab.postmarketos.org/postmarketOS/mobile-config-firefox/-/archive/$pkgver/mobile-config-firefox-$pkgver.tar.gz")
+sha256sums=('3b69740272619d74c7bdada4ffe6284c40c7535821023afc178f56d55b8dd9ec')
+
+package() {
+    make -C "mobile-config-firefox-$pkgver" DESTDIR="$pkgdir" install
+}

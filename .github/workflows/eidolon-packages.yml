@@ -15,6 +15,7 @@ on:
       - packages/eidolon-turnip-kgsl/**
       - packages/eidolon-aquamarine/**
       - packages/eidolon-lp/**
+      - packages/eidolon-mobile-config-firefox/**
       - packages/eidolon-android/**
       - packages/eidolon-android-window/**
       - packages/eidolon-bluetooth/**
@@ -54,7 +55,7 @@ jobs:
 
       - name: Build in Arch Linux ARM
         # shellcheck disable=SC2086 # a list; the script checks each name
-        run: sudo -E bash ci/packages/build_eidolon_packages.sh ${ONLY:-eidolon-turnip-kgsl eidolon-aquamarine eidolon-lp eidolon-android eidolon-android-window eidolon-bluetooth eidolon-rmnet eidolon-modemmanager}
+        run: sudo -E bash ci/packages/build_eidolon_packages.sh ${ONLY:-eidolon-turnip-kgsl eidolon-aquamarine eidolon-lp eidolon-android eidolon-android-window eidolon-bluetooth eidolon-rmnet eidolon-modemmanager eidolon-mobile-config-firefox}
         env:
           ONLY: ${{ inputs.packages }}
           PKG_WORKSPACE: ${{ runner.temp }}/pkg-ws
@@ -99,6 +100,7 @@ jobs:
             echo "have no license yet."
             echo "eidolon-modemmanager is ModemManager (https://modemmanager.org, GPL-2.0-or-later)"
             echo "with packages/eidolon-modemmanager/downstream-ipa.patch of the same commit."
+            echo "eidolon-mobile-config-firefox is postmarketOS's mobile-config-firefox (MPL-2.0)."
             echo "eidolon-lp, eidolon-android, eidolon-android-window, eidolon-bluetooth and eidolon-rmnet are the Eidolon Project's own sources (no license yet)."
           } > rel/NOTICE
           cat rel/SHA256SUMS
