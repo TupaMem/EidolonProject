@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The phone\x27s screen on your PC, through SSH (the installer\x27s set "remote"):
+# The phone's screen on your PC, through SSH (the installer's set "remote"):
 #
 #   bash scripts/host/eidolon-screen.sh [PHONE_ADDR]          mouse and keyboard
 #                                       (noVNC in Chromium, wayvnc on the phone)
@@ -15,21 +15,21 @@ view=0
 addr="${1:-172.16.42.1}"
 # A live boot makes a new host key every time (eidolon-ssh.sh).
 ssh_=(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 "root@$addr")
-# The desktop user\x27s Wayland session on the phone, for the command after it.
-session=\x27u=$(head -n1 /etc/eidolon/user); d=/run/user/$(id -u "$u")
+# The desktop user's Wayland session on the phone, for the command after it.
+session='u=$(head -n1 /etc/eidolon/user); d=/run/user/$(id -u "$u")
 w=$(cd "$d" && ls -d wayland-[0-9] | head -n1)
-exec runuser -u "$u" -- env XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY="$w"\x27
+exec runuser -u "$u" -- env XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY="$w"'
 have() {  # TOOL: on the phone, else installed now
     echo "command -v $1 >/dev/null || pacman -S --noconfirm --needed $1 >/dev/null || exit 1"
 }
 
 if [ "$view" = 1 ]; then
     command -v ffplay >/dev/null || die "install ffmpeg on this PC"
-    trap \x27"${ssh_[@]}" pkill -INT -x wf-recorder </dev/null || true\x27 EXIT
+    trap '"${ssh_[@]}" pkill -INT -x wf-recorder </dev/null || true' EXIT
     "${ssh_[@]}" "$(have wf-recorder)
-$session wf-recorder -y -r 60 -c libx264 -x yuv420p -p preset=ultrafast -p tune=zerolatency -p crf=26 -p g=60 \\
+$session wf-recorder -y -r 60 -c libx264 -x yuv420p -p preset=ultrafast -p tune=zerolatency -p crf=26 -p g=60 \
     -m mpegts -F scale=720:1584 -f pipe:1 2>/dev/null" </dev/null |
-        ffplay -hide_banner -loglevel error -window_title Eidolon -x 450 -y 1000 -fflags nobuffer -flags low_delay \\
+        ffplay -hide_banner -loglevel error -window_title Eidolon -x 450 -y 1000 -fflags nobuffer -flags low_delay \
             -framedrop -probesize 500000 -analyzeduration 0 -sync ext -i pipe:
     exit
 fi
@@ -54,12 +54,12 @@ $session wayvnc --max-fps=60 127.0.0.1 5900" </dev/null >"$log" 2>&1 &
 tunnel=$!
 "$novnc/venv/bin/websockify" --web "$novnc" "127.0.0.1:$web" "127.0.0.1:$port" >/dev/null 2>&1 &
 http=$!
-trap \x27kill $tunnel $http 2>/dev/null; "${ssh_[@]}" pkill -x wayvnc </dev/null || true\x27 EXIT
+trap 'kill $tunnel $http 2>/dev/null; "${ssh_[@]}" pkill -x wayvnc </dev/null || true' EXIT
 for _ in $(seq 100); do
     if (exec 3<>"/dev/tcp/127.0.0.1/$port" && head -c3 <&3 | grep -q RFB) 2>/dev/null; then
         [ -z "${EIDOLON_SCREEN_CHECK:-}" ] || { echo "wayvnc answers"; rm -f "$log"; exit 0; }
         # Its own profile: Chromium then stays until the window is closed.
-        "$browser" --user-data-dir="${XDG_CACHE_HOME:-$HOME/.cache}/eidolon-screen" --no-first-run --window-size=460,1000 \\
+        "$browser" --user-data-dir="${XDG_CACHE_HOME:-$HOME/.cache}/eidolon-screen" --no-first-run --window-size=460,1000 \
             --app="http://127.0.0.1:$web/vnc.html?autoconnect=1&resize=scale&quality=3&compression=1" 2>/dev/null
         rm -f "$log"
         exit
