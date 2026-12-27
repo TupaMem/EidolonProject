@@ -262,6 +262,19 @@ threshold does not stop them (30 dB tried, 2026-12-27). Our ModemManager takes
 100 dB as "no reports" (`signal-quiet.patch`); the daemon sets it while the
 screen is off. Not yet tried on the phone.
 
+## A filter in the Wi-Fi chip
+
+`eidolon-apf` loads a small program into the chip, as Android's APF does: the
+chip drops frames that would wake a sleeping phone for nothing (broadcast,
+multicast, ARP for others, pings) and can let TCP through only from a push
+server's ports. The program is checked against hardware/google/apf's
+interpreter; not yet tried on a phone, and the daemon does not load it.
+
+```sh
+eidolon-apf info                   # the chip's APF version and space
+eidolon-apf on --tcp-from 2586     # load; `off` removes it
+```
+
 ## Sound comes first
 
 While something plays or records (sound card or PipeWire, and a minute after),

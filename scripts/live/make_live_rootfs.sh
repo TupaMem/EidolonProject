@@ -124,7 +124,7 @@ ARCH_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../arch" && pwd)"
 EIDOLON_SETUP="$ARCH_SCRIPTS/eidolon-setup.sh"
 for f in eidolon-setup.sh eidolon-coproc.sh eidolon-modem-start.sh eidolon-pacman-init.sh \
          eidolon-firstboot.sh eidolon-logs.sh eidolon-klog.sh eidolon-doctor.sh eidolon-netd.sh eidolon-wifi.sh \
-         eidolon-diag.sh eidolon-app.sh eidolon-power.sh eidolon-build.sh eidolon-android-fetch.sh eidolon-boost.py; do
+         eidolon-diag.sh eidolon-app.sh eidolon-power.sh eidolon-build.sh eidolon-android-fetch.sh eidolon-boost.py eidolon-apf.py; do
     [ -f "$ARCH_SCRIPTS/$f" ] || die "Missing $ARCH_SCRIPTS/$f."
 done
 # Where this root came from, for /etc/eidolon-release (stage 2 adds the boot's
@@ -343,6 +343,7 @@ MARK
         install -D -m 0755 "$ARCH_SCRIPTS/$t.sh" "$root/usr/local/bin/$t"
     done
     install -D -m 0755 "$ARCH_SCRIPTS/eidolon-boost.py" "$root/usr/local/bin/eidolon-boost"
+    install -D -m 0755 "$ARCH_SCRIPTS/eidolon-apf.py" "$root/usr/local/bin/eidolon-apf"
     mkdir -p "$root/var/log/eidolon" "$root/var/lib/eidolon" "$root/usr/lib/eidolon"
     install -D -m 0644 "$DEVICE_PROFILE" "$root/usr/lib/eidolon/profile/device.toml"
     install -D -m 0644 "$SOC_PROFILE" "$root/usr/lib/eidolon/profile/soc.toml"
