@@ -173,6 +173,7 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
 | `tests/` | Host tests: `bash tests/run_tests.sh`. |
 
 More: [`docs/LIVE_MODE.md`](docs/LIVE_MODE.md) (live mode in full, kexec path),
+[`docs/UPDATES.md`](docs/UPDATES.md) (updates on the phone),
 [`docs/FULL_OS_ARCHITECTURE.md`](docs/FULL_OS_ARCHITECTURE.md) (the full OS
 design), [`docs/TRIAL_RUN.md`](docs/TRIAL_RUN.md) (trial run, in Russian).
 Dual boot on slot B, the mainline 7.x RAM image, the Kleaf GKI build and the

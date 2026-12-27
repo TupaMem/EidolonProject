@@ -14,7 +14,7 @@ sh -n "$ROOT/installer/eidolon-restore.sh"
 sh -n "$ROOT/ci/seed/qemu/init"
 sh -n "$ROOT/ci/seed/apply-caps"
 bash -n "$ROOT/packages/eidolon-rmnet/eidolon-rmnet.sh"
-for s in "$ROOT"/packages/eidolon-modules/eidolon-load-modules "$ROOT"/packages/eidolon-android/eidolon-android-* "$ROOT"/packages/eidolon-android/eidolon-wait; do
+for s in "$ROOT"/packages/eidolon-modules/eidolon-load-modules "$ROOT"/packages/eidolon-android/eidolon-android-* "$ROOT"/packages/eidolon-android/eidolon-wait "$ROOT"/packages/eidolon-update/eidolon-update-ctl; do
     case "$(head -n 1 "$s")" in *python*) continue ;; esac
     case "$s" in *.c) continue ;; esac
     sh -n "$s"

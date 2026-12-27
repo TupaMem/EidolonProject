@@ -332,7 +332,7 @@ class InstallerBuildsTests(unittest.TestCase):
             src, out = p / "src", p / "out"
             out.mkdir()
             for n in ("eidolon-turnip-kgsl", "eidolon-rmnet", "eidolon-modemmanager", "eidolon-bluetooth",
-                      "eidolon-mobile-config-firefox", "eidolon-android", "eidolon-android-window"):
+                      "eidolon-mobile-config-firefox", "eidolon-android", "eidolon-android-window", "eidolon-update"):
                 write_pkg(src, n)
             (out / "eidolon-android-1.0-1-any.pkg.tar.zst").write_bytes(b"x")
             (p / "bin").mkdir()
@@ -344,7 +344,7 @@ class InstallerBuildsTests(unittest.TestCase):
             self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", r.stdout)
             r = installer("to_build $(packages_for base) sway", env)
             self.assertEqual(r.stdout.split(), ["eidolon-turnip-kgsl", "eidolon-rmnet", "eidolon-modemmanager", "eidolon-bluetooth",
-                                                "eidolon-mobile-config-firefox", "eidolon-android-window"])
+                                                "eidolon-mobile-config-firefox", "eidolon-android-window", "eidolon-update"])
             # No sources and no package: sets naming our packages are not offered.
             r = installer("profiles", dict(env, EIDOLON_PKG_SRC=str(p / "none")))
             self.assertNotIn("base\t", r.stdout)
