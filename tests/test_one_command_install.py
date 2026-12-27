@@ -331,7 +331,8 @@ class InstallerBuildsTests(unittest.TestCase):
             p = Path(d)
             src, out = p / "src", p / "out"
             out.mkdir()
-            for n in ("eidolon-turnip-kgsl", "eidolon-android", "eidolon-android-window"):
+            for n in ("eidolon-turnip-kgsl", "eidolon-rmnet", "eidolon-modemmanager", "eidolon-bluetooth",
+                      "eidolon-mobile-config-firefox", "eidolon-android", "eidolon-android-window"):
                 write_pkg(src, n)
             (out / "eidolon-android-1.0-1-any.pkg.tar.zst").write_bytes(b"x")
             (p / "bin").mkdir()
@@ -339,16 +340,15 @@ class InstallerBuildsTests(unittest.TestCase):
             env = {"EIDOLON_PKG_SRC": str(src), "EIDOLON_LOCAL_PKGS": str(out),
                    "PATH": f"{p / 'bin'}:{os.environ['PATH']}", "EIDOLON_LANG": "en"}
             r = installer("profiles", env)
-            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, modem, Bluetooth, GPU driver\tpkgs", r.stdout)
+            self.assertIn("base\t1\tBasics: system, sound, phone and Bluetooth, Firefox, Android apps\tpkgs", r.stdout)
             self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", r.stdout)
-            self.assertIn("android\t1\tAndroid: sound and apps in windows (test)\tpkgs", r.stdout)
-            r = installer("to_build $(packages_for base) sway eidolon-android eidolon-android-window", env)
-            self.assertEqual(r.stdout.split(), ["eidolon-turnip-kgsl", "eidolon-android-window"])
+            r = installer("to_build $(packages_for base) sway", env)
+            self.assertEqual(r.stdout.split(), ["eidolon-turnip-kgsl", "eidolon-rmnet", "eidolon-modemmanager", "eidolon-bluetooth",
+                                                "eidolon-mobile-config-firefox", "eidolon-android-window"])
             # No sources and no package: sets naming our packages are not offered.
             r = installer("profiles", dict(env, EIDOLON_PKG_SRC=str(p / "none")))
             self.assertNotIn("base\t", r.stdout)
             self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", r.stdout)
-            self.assertNotIn("android\t", r.stdout)  # eidolon-android-window has neither
 
     def test_one_desktop_at_a_time(self) -> None:
         env = {"EIDOLON_PKG_SRC": str(ROOT / "packages")}
@@ -372,7 +372,7 @@ class InstallerBuildsTests(unittest.TestCase):
 
     def test_android_set_fetches_the_binaries(self) -> None:
         r = installer('echo "$SET_SETUP"', {})
-        self.assertIn("android:eidolon-android-fetch", r.stdout)
+        self.assertIn("base:eidolon-android-fetch", r.stdout)
 
     def test_install_builds_after_the_upgrade(self) -> None:
         s = INSTALLER.read_text()
@@ -406,7 +406,7 @@ class AndroidFetchTests(unittest.TestCase):
     def test_downloads_and_checks(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             env = self.setup_release(Path(d))
-            r = run(["bash", str(FETCH), "setup", "android"], env)
+            r = run(["bash", str(FETCH), "setup", "base"], env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual((Path(d) / "dest/eidolon-composer").read_bytes(), b"eidolon-composer")
             self.assertTrue(os.access(Path(d) / "dest/eidolon-binder-stub", os.X_OK))

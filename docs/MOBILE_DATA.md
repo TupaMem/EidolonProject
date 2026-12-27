@@ -62,11 +62,9 @@ kernel cannot package them itself (no fakeroot), so they come from CI:
   `packages` = `eidolon-rmnet eidolon-modemmanager`; on the phone `pacman -U` of
   both files, then a reboot or `systemctl daemon-reload` and
   `systemctl restart ModemManager`. Files in the folder `EIDOLON_LOCAL_PKGS` of the
-  root build go into the image, and the installer's set "Mobile data (test)" uses them.
-- **After a run on main:** the set downloads them from the `eidolon-packages`
-  release. It is off by default until then, because a set that can neither
-  download nor build its packages stops the install; after that its second column
-  in `install.profiles` can become 1.
+  root build go into the image, and the installer's base set uses them.
+- **After a run on main:** the base set downloads them from the
+  `eidolon-packages` release.
 
 ## What not to touch
 

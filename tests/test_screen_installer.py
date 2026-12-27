@@ -61,7 +61,7 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn("base", ids)
         src = {"EIDOLON_PKG_SRC": str(ROOT / "packages")}
         r = lib("packages_for base dev", src)
-        self.assertEqual(r.stdout.strip(), "sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils modemmanager libqmi libmbim bluez bluez-utils base-devel")
+        self.assertEqual(r.stdout.strip(), "sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils modemmanager libqmi libmbim bluez bluez-utils eidolon-rmnet eidolon-modemmanager chatty gnome-calls eidolon-bluetooth firefox eidolon-mobile-config-firefox eidolon-android eidolon-android-window base-devel")
         for bad in ("nope", "../x", "a;b"):
             self.assertNotEqual(lib(f"packages_for '{bad}'", src).returncode, 0, bad)
 
@@ -174,7 +174,7 @@ class InstallerBackEndTests(unittest.TestCase):
         ru = lib("profiles", env).stdout.splitlines()
         en = lib("profiles", dict(env, EIDOLON_LANG="en")).stdout.splitlines()
         self.assertEqual(len(ru), len(en))
-        self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, modem, Bluetooth, GPU driver\tpkgs", en)
+        self.assertIn("base\t1\tBasics: system, sound, phone and Bluetooth, Firefox, Android apps\tpkgs", en)
         self.assertNotEqual(ru, en)
 
     def test_modem_message_in_the_screens_language(self) -> None:
@@ -568,7 +568,7 @@ class DesktopSetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             env = {"EIDOLON_LOCAL_PKGS": d, "EIDOLON_PKG_SRC": str(ROOT / "packages")}
             en = lib("profiles", dict(env, EIDOLON_LANG="en")).stdout
-            self.assertIn("base\t1\tBasics: sudo, nano, htop, curl, git, sound, modem, Bluetooth, GPU driver\tpkgs", en)
+            self.assertIn("base\t1\tBasics: system, sound, phone and Bluetooth, Firefox, Android apps\tpkgs", en)
             self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", en)
             self.assertIn("hyprland\t1\tHyprland: with the quickshell shell\tdesktop", en)
             r = lib("packages_for base", env)
@@ -613,7 +613,7 @@ class DesktopSetTests(unittest.TestCase):
             (p / "bin/eidolon-desktop").write_text('#!/bin/sh\necho "desktop $*" >> "$T"\n')
             (p / "bin/eidolon-desktop").chmod(0o755)
             env = {"PATH": f"{p / 'bin'}:{os.environ['PATH']}", "T": str(p / "t")}
-            r = lib(f'LOG="{p}/log"; set_setup base desktop', env)
+            r = lib(f'LOG="{p}/log"; set_setup dev desktop', env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual((p / "t").read_text(), "desktop setup desktop\n")
         self.assertIn('if ! set_setup "${ids[@]}"; then', INSTALLER.read_text())

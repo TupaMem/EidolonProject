@@ -55,7 +55,7 @@ this chip to the DSP and not through BlueZ, and comes with calls.
 
 ## Install
 
-The set "Bluetooth (test)", or the packages `eidolon-android` 0.1-21 and
+The installer's base set, or the packages `eidolon-android` 0.1-21 and
 `eidolon-bluetooth` with `android-tools` 8. The root has to be from this version
 or later: `[bluetooth]` in `/usr/lib/eidolon/profile/soc.toml`. Packages come from
 the CI run of the branch until they are in the release. Then a reboot, or:
