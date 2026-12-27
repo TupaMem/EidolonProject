@@ -75,6 +75,38 @@ Not tried yet, in this order:
 A 10-minute reading of `charge_counter` is too coarse to compare phases (it gave
 48, 12, 36 and 24 mA); compare the sleep counters.
 
+#### How to repeat it
+
+- Time the phases from the PC or with `CLOCK_BOOTTIME_ALARM` (`timerfd`, clock
+  9). `sleep` and Python's `time.sleep` stop counting while the phone is
+  suspended, so a script's phases drift.
+- An open SSH session holds the phone awake: a figure taken over SSH is the
+  awake draw.
+- The screen goes off after a few idle seconds; hold it on with repeated
+  `hyprphone-screen on`.
+- Under Android: `mount -t debugfs debugfs /sys/kernel/debug` as root, then the
+  same `qcom_stats`. `aosd` stays 0 while USB is connected; the modem's counter
+  is valid either way. Mobile data is a setting per SIM (`mobile_data1`), not
+  the global `mobile_data`.
+
+#### Side effects seen
+
+- After `mmcli --disable` or a stopped ModemManager the modem object may not
+  come back: `systemctl restart ModemManager`, wait a minute, then
+  `nmcli con up eidolon-mobile`.
+- After `eidolon-android-mini stop`, run `eidolon-android-mounts start` before
+  `eidolon-android-mini start`.
+- With Android's framework and Firefox up, 1.8 GB stayed available and 4.1 GB
+  was in swap; Firefox once stopped answering (Hyprland's "not responding"
+  dialog).
+
+#### Still unchecked
+
+- Whether Android in the container enters Doze by itself: tried only with
+  `dumpsys deviceidle force-idle`.
+- Whether the ModemManager threshold patch stops the signal reports
+  ([below](#the-modem-while-dark)).
+
 ## What the phone lacked
 
 Read from the code of this repository, LineageOS's kernel (the commit in
@@ -322,7 +354,8 @@ server's ports. The program is checked against hardware/google/apf's
 interpreter. On a OnePlus 13 (APF 6000, 2048 bytes) it ran in sleep and dropped
 broadcasts. How many wakeups that saves is not measured, and the daemon does not
 load it. Pings prove nothing there: the firmware answers them itself in sleep
-(`gEnableIcmpOffload=1`).
+(`gEnableIcmpOffload=1`). Awake, the driver gates it on the screen state
+(`gConfigureAPFperScreenState`), which only Android's framework reports to it.
 
 ```sh
 eidolon-apf info                   # the chip's APF version and space
