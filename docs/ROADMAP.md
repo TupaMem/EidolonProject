@@ -30,6 +30,10 @@ Missing: phone suspend (off until the long trial passed), Android app sleep
    freezing it (frees the RAM too; costs a 3 minute start).
 5. Charging limits and heat while charging.
 
+Open, first: a registered modem sleeps 20-37 % of the time here against 94 %
+under the phone's Android, so the chip rarely powers down
+([POWER.md](POWER.md#the-modem-keeps-the-chip-awake-2026-12-27-open)).
+
 Done when: a night on battery is measured and the phone wakes every time.
 
 ## 2. Display

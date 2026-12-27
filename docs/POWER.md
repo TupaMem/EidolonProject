@@ -24,6 +24,57 @@ What is left in the dark is likely the panel, which stays on with its backlight
 at 0: LineageOS's power profile for this phone gives a lit panel 93 mA without
 backlight, about 0.36 W. That is a table value, not our measurement.
 
+### The modem keeps the chip awake (2026-12-27, open)
+
+OnePlus 13, on battery, LTE (MTS), signal 96-100 %. The battery reports 4872 mAh
+full.
+
+| Awake, static picture, brightness about 35 % | mA | W |
+|---|---|---|
+| Arch alone, screen on | 180 | 0.69 |
+| with Android's framework and Firefox, Firefox shown | 162 | 0.61 |
+| the same, Android Settings shown | 168 | 0.64 |
+| screen off, not suspended | 121-150 | 0.46-0.58 |
+
+Screen off and left alone for 25 minutes it was suspended 88 % of the time, woke
+6 times, and still took about 100 mA.
+
+`/sys/kernel/debug/qcom_stats` (19.2 MHz ticks) shows why. Phases of 10 minutes,
+timed on the phone with `CLOCK_BOOTTIME_ALARM`:
+
+| Phase | modem asleep, of 600 s | chip in `aosd`, of the CPU's sleep |
+|---|---|---|
+| everything on | 170 | 25 % |
+| Android's container stopped | 160 | 21 % |
+| also the modem disabled | 600 | 100 % |
+| also Wi-Fi off | 601 | 100 % |
+
+A second run, with everything on again:
+
+| Phase | modem asleep, of 600 s | chip in `aosd`, of the CPU's sleep |
+|---|---|---|
+| everything on | 123 (20 %) | 20 % |
+| mobile data disconnected, still registered | 223 (37 %) | 35 % |
+| also ModemManager stopped | 177 (30 %) | 25 % |
+
+The same phone under its Android (EvolutionX, Android 17), same place, mobile
+data on and connected, Wi-Fi on, USB out for about 33 minutes: **the modem was
+asleep 94 %**. So the cause is on our side, not the radio or the signal.
+
+In one idle minute the modem sent the host no QMI message, and `rmtfs` and
+`tqftpserv` read almost nothing after boot.
+
+Not tried yet, in this order:
+
+1. Telling the modem that the host sleeps or the screen is off (`smp2p`
+   sleepstate, what Android's radio layer sends as the device state).
+2. `rmtfs` without `-r`, writing to its copy in RAM (`/run/efs`): the modem may
+   be retrying writes. Internal storage stays untouched.
+3. The carrier configuration (mcfg) and Android's other modem daemons.
+
+A 10-minute reading of `charge_counter` is too coarse to compare phases (it gave
+48, 12, 36 and 24 mA); compare the sleep counters.
+
 ## What the phone lacked
 
 Read from the code of this repository, LineageOS's kernel (the commit in
@@ -268,11 +319,15 @@ screen is off. Not yet tried on the phone.
 chip drops frames that would wake a sleeping phone for nothing (broadcast,
 multicast, ARP for others, pings) and can let TCP through only from a push
 server's ports. The program is checked against hardware/google/apf's
-interpreter; not yet tried on a phone, and the daemon does not load it.
+interpreter. On a OnePlus 13 (APF 6000, 2048 bytes) it ran in sleep and dropped
+broadcasts. How many wakeups that saves is not measured, and the daemon does not
+load it. Pings prove nothing there: the firmware answers them itself in sleep
+(`gEnableIcmpOffload=1`).
 
 ```sh
 eidolon-apf info                   # the chip's APF version and space
 eidolon-apf on --tcp-from 2586     # load; `off` removes it
+eidolon-apf count                  # frames the chip saw and dropped
 ```
 
 ## Sound comes first
