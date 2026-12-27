@@ -595,6 +595,134 @@ class PowerTests(unittest.TestCase):
         self.until(lambda: self.p.get("sys/power/state") == "mem", "a hung command holds it for ever")
         self.end(d)
 
+    def trial_phone(self) -> str:
+        """A phone that sleeps for half a minute at a time and a modem that sleeps better on LTE; returns the PATH."""
+        t = self.p.t
+        with open(t / "profile/device.toml", "a") as f:
+            f.write("\n[power]\nwake_stray = 0\n")
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("sys/class/rtc/rtc0/wakealarm", "")
+        self.p.put("sys/power/mem_sleep", "s2idle [deep]")
+        self.p.put("allowed", "2g, 3g, 4g; preferred: 4g")
+        (t / "sys/power/state").unlink()
+        os.mkfifo(t / "sys/power/state")
+        for f in ("modem", "aosd"):
+            self.p.put(f"sys/kernel/debug/qcom_stats/{f}", "Accumulated Duration: 0")
+        self.stop_sleeping = threading.Event()
+        self.addCleanup(self.stop_sleeping.set)
+
+        def sleeper() -> None:
+            up, modem = 1000, 0
+            while not self.stop_sleeping.wait(0.02):
+                left = self.p.get("sys/class/rtc/rtc0/wakealarm")
+                if not left.startswith("+"):
+                    continue
+                time.sleep(0.05)   # the write to "state" waits by now
+                n = min(30, int(left))
+                up += n
+                modem += n * 19200000 // (1 if self.p.get("allowed").startswith("4g") else 3)
+                self.p.put("proc/uptime", f"{up}.00 1")
+                self.p.put("sys/kernel/debug/qcom_stats/modem", f"Accumulated Duration: {modem}")
+                self.p.put("sys/class/rtc/rtc0/wakealarm", "")
+                (t / "sys/power/state").read_text()
+        threading.Thread(target=sleeper, daemon=True).start()
+        return self.fake(
+            iw=":", qmicli='echo "IMEI: 123456789012345"; echo "  Cell ID: 77"; echo "IMS: 98765432109876 $3"',
+            dmesg='echo "PM: suspend entry (s2idle)"; echo "qrtr_print_wakeup_reason: src[0x0:0x9] dst[0x1:0x1] [0 0] service[0x3]"',
+            nmcli=f'echo "nmcli $@" >> "{t}/calls"; case "$*" in *--active) echo "u-1:gsm";; esac',
+            mmcli=f"""
+                case "$*" in
+                    *-K) echo "modem.generic.state                      : connected"
+                         echo "modem.generic.access-technologies.value[1] : lte"
+                         echo "modem.generic.current-modes              : allowed: $(cat {t}/allowed)"
+                         echo "modem.generic.supported-modes.value[1]   : allowed: 4g; preferred: none"
+                         echo "modem.generic.supported-modes.value[2]   : allowed: 2g, 3g; preferred: 3g" ;;
+                    *set-allowed*) echo "$@" >> "{t}/calls"
+                         a="${{3#*=}}"; p="${{4#*=}}"; echo "$a; preferred: ${{p:-none}}" | sed 's/|/, /g' > {t}/allowed ;;
+                    *) echo "$@" >> "{t}/calls" ;;
+                esac""")
+
+    def trial(self, path: str, *args: str) -> subprocess.Popen:
+        return subprocess.Popen(["bash", str(SCRIPT), "modem-trial", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                env=self.p.env(PATH=path, EIDOLON_POWER_TRIAL="here", EIDOLON_POWER_SETTLE="0", EIDOLON_POWER_STEP="0.1", EIDOLON_POWER_UNPLUG="1"))
+
+    def test_modem_trial_changes_one_thing_at_a_time_and_puts_it_back(self) -> None:
+        r = self.trial(self.trial_phone(), "1")
+        out = r.communicate(timeout=60)[0]
+        self.assertEqual(r.returncode, 0, out)
+        table = [x.split() for x in out.split("woken\n")[-1].splitlines()]
+        self.assertEqual([x[0] for x in table[:6]], ["as-is", "lte", "3g", "no-data", "reports", "as-is"])
+        self.assertEqual(" ".join(table[0]), "as-is connected, lte 20 s, 33 % 0 % 60 of 60 s 1")
+        self.assertEqual(" ".join(table[1]), "lte connected, lte 60 s, 100 % 0 % 60 of 60 s 1")
+        calls = [x for x in self.p.get("calls").splitlines() if "active" not in x]
+        back = "-m any --set-allowed-modes=2g|3g|4g --set-preferred-mode=4g"
+        quiet, loud = ("-m any --signal-setup-thresholds=rssi-threshold=" + x for x in ("100", "0"))
+        self.assertEqual([c.replace("-m any --voice-list-calls", "") for c in calls if "voice" not in c], [
+            quiet, "-m any --set-allowed-modes=4g", back, "-m any --set-allowed-modes=2g|3g --set-preferred-mode=3g", back,
+            "nmcli connection down uuid u-1", "nmcli connection up uuid u-1", loud, quiet, loud])
+        self.assertEqual(self.p.get("sys/power/mem_sleep"), "deep")
+        self.assertEqual(self.p.get("run/modem-trial.undo"), "")
+        for private in ("123456789012345", "98765432109876", "Cell"):
+            self.assertNotIn(private, out)
+        self.assertIn("IMS: (number) --imsa-get-ims-registration-status", out)
+
+    def test_modem_trial_ends_with_the_light_and_undoes_after_a_crash(self) -> None:
+        path = self.trial_phone()
+        for how in ("light", "kill"):
+            with self.subTest(how):
+                self.p.put("sys/class/backlight/panel0/brightness", 0)
+                r = self.trial(path, "60", "lte")
+                self.until_quiet(lambda: self.p.get("allowed").startswith("4g"))
+                time.sleep(0.3)
+                if how == "light":
+                    self.p.put("sys/class/backlight/panel0/brightness", 300)
+                    self.assertIn("done, early: the screen came on", r.communicate(timeout=30)[0])
+                else:
+                    r.kill()
+                    r.communicate()
+                    self.assertTrue(self.p.get("allowed").startswith("4g"))
+                    subprocess.run(["bash", str(SCRIPT), "modem-trial", "undo"], env=self.p.env(PATH=path, EIDOLON_POWER_STEP="0.1"), check=True, timeout=30)
+                self.assertEqual(self.p.get("allowed"), "2g, 3g, 4g; preferred: 4g")
+                self.assertEqual(self.p.get("sys/power/mem_sleep"), "deep")
+
+    def until_quiet(self, what) -> None:
+        end = time.monotonic() + 20
+        while not what():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.02)
+
+    def test_wda_message_has_what_the_driver_reads(self) -> None:
+        # The driver takes IFLA_LINK without looking whether it is there.
+        import struct
+        import sys
+        self.p.put("sys/class/net/qmapmux0.0/x", "")
+        path = self.fake(python3=f"""cat > "{self.p.t}/code"; shift 2; exec {sys.executable} -c '
+import socket, sys
+class S:
+    def __init__(self, *a): pass
+    def settimeout(self, t): pass
+    def send(self, b): print(b.hex())
+    def recv(self, n): return bytes(20)
+socket.socket = S
+socket.if_nametoindex = lambda n: {{"qmapmux0.0": 9, "rmnet_ipa0": 4}}[n]
+exec(open("{self.p.t}/code").read())' "$@" """)
+        fn = SCRIPT.read_text()
+        for word, message in (("on", 4), ("off", 5)):
+            code = fn[fn.index("wda() {"):fn.index("modem_snapshot() {")]
+            r = subprocess.run(["bash", "-c", f'prof() {{ echo "$3"; }}; SYS={self.p.t}/sys; {code}\nwda {word}'], env=self.p.env(PATH=path), capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            b = bytes.fromhex(r.stdout.strip())
+            self.assertEqual(struct.unpack_from("IHH", b), (len(b), 16, 5))
+            self.assertEqual(struct.unpack_from("i", b, 20)[0], 9)
+            attrs, at = {}, 32
+            while at < len(b):
+                n, kind = struct.unpack_from("HH", b, at)
+                attrs[kind] = b[at + 4:at + n]
+                at += (n + 3) & ~3
+            self.assertEqual(attrs[5], struct.pack("I", 4))
+            self.assertIn(b"rmnet\0", attrs[18])
+            self.assertTrue(attrs[18].endswith(struct.pack("HH", 24, 3) + struct.pack("BBHiIII", message, 0, 0, 16, 0, 1, 4)))
+
     def test_real_time_threads_get_no_clock_boost_while_it_runs(self) -> None:
         rt = "proc/sys/kernel/sched_util_clamp_min_rt_default"
         self.p.put(rt, 1024)

@@ -64,13 +64,60 @@ asleep 94 %**. So the cause is on our side, not the radio or the signal.
 In one idle minute the modem sent the host no QMI message, and `rmtfs` and
 `tqftpserv` read almost nothing after boot.
 
-Not tried yet, in this order:
+What the sources say about the first ideas (2026-12-27):
 
-1. Telling the modem that the host sleeps or the screen is off (`smp2p`
-   sleepstate, what Android's radio layer sends as the device state).
-2. `rmtfs` without `-r`, writing to its copy in RAM (`/run/efs`): the modem may
-   be retrying writes. Internal storage stays untouched.
-3. The carrier configuration (mcfg) and Android's other modem daemons.
+1. Telling the modem that the host sleeps by `smp2p` sleepstate: no. In `sun.dtsi`
+   that signal goes to the ADSP, and the kernel already sets it at every suspend.
+2. `rmtfs` without `-r`: unlikely. With the same `rmtfs` the disabled modem slept
+   all the time.
+3. The carrier configuration (mcfg): unlikely, but the test below lists it.
+
+Likelier, all unproven: IMS registration that nobody answers, the search for 5G or
+for the empty second SIM slot, and the data channel's power save, which Android's
+`netmgrd` switches on and nobody does here. The next section tells them apart.
+
+#### One night for the modem
+
+```sh
+sudo eidolon-power modem-trial          # then pull the cable, screen off
+cat /run/eidolon/power/modem-trial.txt  # in the morning
+```
+
+**Never run on the phone (2026-12-27)**, only against stand-ins for the modem,
+ModemManager and the clock. It takes about 70 minutes: six phases of 10 minutes
+asleep, each with one change, which is taken back before the next.
+
+| Phase | Change | If the modem sleeps well only here |
+| --- | --- | --- |
+| `as-is` | none; first and last, as a control | |
+| `lte` | LTE alone | the search for 5G, or 5G itself |
+| `3g` | 2G and 3G alone | IMS or LTE |
+| `no-data` | mobile data disconnected | the data channel: try `wda` |
+| `reports` | signal reports on, which the daemon turns off in the dark | (worse here: turning them off helps) |
+| `wda` | the kernel's power save of the data channel; **only when named** | that is the fix |
+
+- The table at the end has a line for each phase: the network it had, how long the
+  modem slept, and how much of the phone's sleep the whole chip slept too. Under
+  Android the modem slept 94 %.
+- Before the phases it writes down what the modem says of itself (`qmicli`, only
+  read): IMS, network selection, the SIM slots, the carrier configurations.
+  Numbers of the person, the SIM, the phone and the cell are left out.
+- All network reports off was tried already: with ModemManager stopped nobody asks
+  for any, and the modem slept 30 %. So ModemManager's `terse` mode is no phase.
+- The test runs as a unit of its own, so a closed terminal does not stop it. It ends
+  when the screen comes on or the cable is back. A call holds it up and is marked.
+- Everything is put back at the end, also after a crash of the script (systemd runs
+  `modem-trial undo`; it can be run by hand). Not after a crash of the phone: then
+  look at `mmcli -m any` whether the modes are the old ones. ModemManager asks the
+  modem to keep the modes for good; here that likely ends in RAM (`rmtfs -r`).
+- `modem-trial 20 as-is no-data` runs phases of 20 minutes, only those.
+- In `lte` and `3g` data is lost for a while, and a call may not come through on a
+  network without 2G or 3G.
+
+`wda` sends the kernel the message with which `netmgrd` sets up the power save
+(`NLMSG_CLIENT_SETUP` in `qmi_rmnet.c`). That code of the kernel has never run
+here. If it crashed, the phone would restart and the log, which is in RAM, would be
+gone, so it is not part of the night. `no-data` shows how much it can gain at most.
 
 A 10-minute reading of `charge_counter` is too coarse to compare phases (it gave
 48, 12, 36 and 24 mA); compare the sleep counters.
@@ -474,6 +521,7 @@ awake as they do the phone; when one of them starts later, it thaws them. Apps t
 
 ```sh
 eidolon-power status            # on the phone
+sudo eidolon-power modem-trial  # a night: what keeps the modem awake
 eidolon-power report            # what the sleeps of the last 12 hours were like
 eidolon-power measure 60        # read-only averages: load, clocks, heat, draw, wakeups
 bash scripts/host/eidolon-power-try.sh   # on the PC: without, with, without

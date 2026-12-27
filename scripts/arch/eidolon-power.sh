@@ -19,6 +19,9 @@
 #                                first that fails; scripts/host/eidolon-suspend-try.sh
 #   eidolon-power sleep-trial [MIN]  asleep for MIN minutes with the cable pulled: what the
 #                                battery lost, how deep the chip slept, what woke it
+#   eidolon-power modem-trial [MIN [PHASE...]]  for a night, cable out, screen off: asleep for MIN
+#                                minutes (10) with one thing about the modem changed at a time, to
+#                                see what keeps it awake; "modem-trial undo" puts all of it back
 #
 # It only ever asks for less than the kernel allows. The CPU limit is
 # scaling_max_freq and the GPU's is max_pwrlevel: for both the kernel takes the
@@ -1151,6 +1154,193 @@ sleep_trial() {  # MINUTES
     echo "after: $(alive)"
 }
 
+# What keeps the modem awake (docs/POWER.md, "One night for the modem"). Each phase changes one
+# thing and takes it back. How to take it back is in a file before the change is made, so that
+# "modem-trial undo" can do it after a crash; systemd runs that when the test ends, however it does.
+TRIAL_LOG="$RUN/modem-trial.txt" TRIAL_UNDO="$RUN/modem-trial.undo"
+later() { echo "$*" >> "$TRIAL_UNDO"; }  # COMMAND
+undo_to() {  # LINES to leave in the file; the last one first
+    local n l i IFS=$' \t\n'
+    [ -e "$TRIAL_UNDO" ] || return 0
+    while n="$(wc -l < "$TRIAL_UNDO")"; [ "$n" -gt "$1" ]; do
+        l="$(tail -n 1 "$TRIAL_UNDO")"
+        for i in 1 2 3 4 5; do
+            eval "$l" > /dev/null 2>&1 && break
+            if [ "$i" = 5 ]; then echo "trial: could not undo: $l"; else sleep "${EIDOLON_POWER_STEP:-3}"; fi
+        done
+        head -n $((n - 1)) "$TRIAL_UNDO" > "$TRIAL_UNDO.new"; mv "$TRIAL_UNDO.new" "$TRIAL_UNDO"
+    done
+}
+mm_get() { timeout 10 mmcli -m any -K 2>/dev/null | sed -n "s/^$1 *: //p"; }  # KEY (a pattern)
+mm_modes() {  # "allowed: 2g, 3g; preferred: none"
+    local a="${1#allowed: }" p="${1##*preferred: }"
+    a="${a%%;*}"; set -- "--set-allowed-modes=${a//, /|}"
+    [ "$p" = none ] || set -- "$@" "--set-preferred-mode=$p"
+    timeout 60 mmcli -m any "$@"
+}
+mm_mode_for() {  # ALLOWED...: the first of these sets that the modem offers, in $V
+    local a all; all="$(mm_get 'modem.generic.supported-modes.value\[[0-9]*\]')"
+    for a in "$@"; do V="$(grep -m 1 "^allowed: $a; " <<< "$all")" && return 0; done
+    return 1
+}
+mm_network() { echo "$(mm_get modem.generic.state), $(mm_get 'modem.generic.access-technologies.value\[[0-9]*\]' | paste -sd+)"; }
+mm_wait() {  # STATE: until the modem has a network again, 90 s at most
+    local i
+    for ((i = 0; i < ${EIDOLON_POWER_NET:-30}; i++)); do
+        case "$(mm_get modem.generic.state)" in connected) break ;; registered) [ "$1" = connected ] || break ;; esac
+        sleep 3
+    done
+    sleep "${EIDOLON_POWER_SETTLE:-20}"
+}
+# The kernel can tell the modem before each sleep that no data is wanted (QMI WDA powersave,
+# qmi_rmnet.c). Android's netmgrd switches that on with this netlink message.
+wda() {  # on|off
+    local dev base
+    base="$(prof modem.data device rmnet_ipa0)"
+    for dev in "$SYS"/class/net/qmapmux*; do [ -e "$dev" ] && break; dev=""; done
+    [ -n "$dev" ] || { [ "$1" = off ]; return; }   # with the link the kernel forgot it
+    python3 -I - "$1" "${dev##*/}" "$base" << 'PY'
+import socket, struct, sys
+def attr(kind, data):
+    return struct.pack("HH", 4 + len(data), kind) + data + bytes(-len(data) % 4)
+message = 4 if sys.argv[1] == "on" else 5              # NLMSG_CLIENT_SETUP, NLMSG_CLIENT_DELETE
+dev, base = map(socket.if_nametoindex, sys.argv[2:4])
+# A struct tcmsg: message, flags (powersave alone), instance, interface 1, endpoint type 4 (embedded).
+tcm = struct.pack("BBHiIII", message, 0, 0, 0x10, 0, 1, 4)
+info = attr(1, b"rmnet\0") + attr(2, attr(3, tcm))     # IFLA_INFO_KIND, IFLA_INFO_DATA, IFLA_RMNET_DFC_QOS
+# IFLA_LINK has to be there: the driver reads it without looking.
+body = struct.pack("BBHiII", 0, 0, 0, dev, 0, 0) + attr(5, struct.pack("I", base)) + attr(18, info)
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+s.settimeout(30)
+s.send(struct.pack("IHHII", 16 + len(body), 16, 5, 1, 0) + body)   # RTM_NEWLINK, a request with an answer
+sys.exit(struct.unpack_from("i", s.recv(4096), 16)[0] != 0)
+PY
+}
+modem_snapshot() {  # what the modem says about itself, only read. Without numbers of the person, the SIM, the phone or the cell.
+    local q
+    command -v qmicli > /dev/null || { echo "no qmicli (package libqmi)"; return; }
+    for q in imsa-get-ims-registration-status imsa-get-ims-services-status ims-get-ims-services-enabled-setting \
+        nas-get-system-selection-preference nas-get-system-info uim-get-card-status pdc-list-configs=software; do
+        echo "-- $q"; timeout 15 qmicli -d "qrtr://$MODEM_NODE" "--$q" 2>&1
+    done | sed -E '/IMEI|IMSI|ICCID|MSISDN|MEID|phone number|cell id|area code|scrambling|base station|latitude|longitude/Id; s/[0-9]{10,}/(number)/g'
+}
+trial_phase() {  # NAME: asleep for $mins minutes; adds its line to $rows; fails if the test has to end
+    local end left before net modem chip="-" up slept=0 n=0 refused=0 other="" t0; local -a a b
+    net="$(mm_network)"
+    echo "######## $1: $net"
+    counters; before=$COUNT; uptime_s; end=$((NOW + mins * 60))
+    while uptime_s; left=$((end - NOW)); [ "$left" -ge 5 ]; do
+        dark || { stop="the screen came on"; break; }
+        ! external || { stop="the cable is back"; break; }
+        if in_use; then echo "waiting: $WHY"; other=" (disturbed)"; sleep 5; continue; fi
+        # The clock of the phone counts on in its sleep; a script's "sleep" does not.
+        echo 0 > "$rtc/wakealarm"; echo "+$left" > "$rtc/wakealarm" || { stop="the clock's alarm cannot be set"; break; }
+        t0=$NOW
+        if { echo mem > "$SYS/power/state"; } 2>/dev/null; then
+            uptime_s; slept=$((slept + NOW - t0)); refused=0
+            [ $((end - NOW)) -ge 5 ] || break
+            n=$((n + 1)); woke; echo "woken after $((NOW - t0)) s: $REASON"
+            # Unknown reasons do not get the daemon's long stay: a call shows by then.
+            case "$REASON" in *"modem: "[!n]*|*alarm*|*"power key"*) sleep "$STAY" ;; *) sleep "$WAKE_STRAY" ;; esac
+        else
+            refused=$((refused + 1)); sleep "${EIDOLON_POWER_STEP:-3}"
+            [ "$refused" -lt 30 ] || { stop="the kernel refuses to suspend"; break; }
+        fi
+    done
+    counters
+    echo 0 > "$rtc/wakealarm" 2>/dev/null
+    read -ra a <<< "$before"; read -ra b <<< "$COUNT"
+    up=$(((b[0] - a[0]) / 100))
+    [ "$up" -gt 0 ] || return 1
+    since "${a[1]}" "${b[1]}"; modem=$V; [ "$V" = - ] || modem="$((V / STATS_HZ)) s, $((V / STATS_HZ * 100 / up)) %"
+    since "${a[2]}" "${b[2]}"; [ "$V" = - ] || [ "$slept" = 0 ] || chip="$((V / STATS_HZ * 100 / slept)) %"
+    printf -v net '%-9s %-22s %-13s %-6s %-14s %s' "$1" "$net" "$modem" "$chip" "$slept of $up s" "$n$other"
+    rows+=("$net"); echo "$net"
+    [ -z "$stop" ]
+}
+modem_trial() {  # [MIN [PHASE...]], or undo
+    if [ "${1:-}" = undo ]; then
+        if [ -d /run/systemd/system ] && systemctl -q is-active eidolon-modem-trial.service; then systemctl stop eidolon-modem-trial.service; return; fi
+        settings; undo_to 0; return
+    fi
+    local r i p keep modes data want
+    mins="${1:-10}"; rows=(); stop=""; rtc=""   # not local: back() runs after this function
+    [ $# -eq 0 ] || shift
+    [ $# -gt 0 ] || set -- as-is lte 3g no-data reports as-is
+    int "$mins" && [ "$mins" -ge 1 ] || die "modem-trial: minutes"
+    for p in "$@"; do case "$p" in as-is|lte|3g|no-data|reports|wda) ;; *) die "modem-trial: phases are as-is, lte, 3g, no-data, reports and wda" ;; esac; done
+    [ -w "$SYS/power/state" ] || die "modem-trial: only as root (sudo)"
+    command -v mmcli > /dev/null || die "modem-trial: no mmcli (package modemmanager)"
+    settings; mkdir -p "$RUN"
+    # On its own, so that neither a closed terminal nor the end of SSH stops it.
+    if [ -d /run/systemd/system ] && [ "${EIDOLON_POWER_TRIAL:-}" != here ]; then
+        ! systemctl -q is-active eidolon-modem-trial.service || die "modem-trial: one is running already"
+        rm -f "$TRIAL_LOG"   # "append": systemd would empty a "truncate" file again for the undo at the end
+        systemd-run --quiet --collect --unit=eidolon-modem-trial --setenv=EIDOLON_POWER_TRIAL=here --setenv=EIDOLON_POWER_PROFILE="$PROFILE" \
+            -p StandardOutput="append:$TRIAL_LOG" -p TimeoutStopSec=300 -p ExecStopPost="/usr/bin/bash $SELF modem-trial undo" \
+            /usr/bin/bash "$SELF" modem-trial "$mins" "$@" || die "modem-trial: not started"
+        echo "Pull the cable and switch the screen off with the power key within 5 minutes; the test then takes about $(($# * (mins + 2))) minutes."
+        echo "It ends when the screen comes on. The log: $TRIAL_LOG (in RAM)"
+        return
+    fi
+    for r in "$SYS"/class/rtc/rtc*; do [ -w "$r/wakealarm" ] && rtc="$r" && break; done
+    [ -n "$rtc" ] || die "modem-trial: no clock that can wake the phone"
+    undo_to 0   # of a test that was cut off
+    modes="$(mm_get modem.generic.current-modes)"
+    [ -n "$modes" ] || die "modem-trial: ModemManager shows no modem"
+    : > "$TRIAL_UNDO"
+    back() {
+        trap '' TERM INT HUP
+        undo_to 0
+        if [ "${#rows[@]}" -gt 0 ]; then
+            printf '\n%-9s %-22s %-13s %-6s %-14s %s\n' phase network "modem asleep" chip asleep woken
+            printf '%s\n' "${rows[@]}"
+            echo "chip: how much of the phone's sleep the whole chip slept too"
+        fi
+        echo "trial: done${stop:+, early: $stop}"
+    }
+    trap back EXIT; trap 'stop="it was stopped"; exit 1' TERM INT HUP
+    echo "the modem's modes now: $modes"
+    modem_snapshot
+    echo "trial: waiting up to 5 minutes for the cable to be pulled and the screen to be switched off"
+    for ((i = 0; i < ${EIDOLON_POWER_UNPLUG:-300}; i++)); do ! external && dark && break; sleep 1; done
+    if external || ! dark; then stop="the cable is in or the screen is on"; return 1; fi
+    if [ -d /run/systemd/system ] && systemctl -q is-active eidolon-power.service; then
+        later "systemctl start eidolon-power.service"; systemctl stop eidolon-power.service
+    fi
+    # As the daemon has it in the dark.
+    later "wifi_save off"; wifi_save on
+    later "modem_quiet off"; modem_quiet on
+    debugfs
+    sleep_prepare || stop="Wi-Fi cannot wake the phone"
+    for p in "${UNDO[@]}"; do later "$p"; done; UNDO=()
+    [ -z "$stop" ] || return 1
+    data="$(timeout 10 nmcli -t -f UUID,TYPE connection show --active 2>/dev/null | sed -n 's/:gsm$//p' | head -n 1)"
+    want=registered; [ -z "$data" ] || want=connected
+    sleep "${EIDOLON_POWER_SETTLE:-20}"
+    for p in "$@"; do
+        keep="$(wc -l < "$TRIAL_UNDO")"; i=$want
+        case "$p" in
+            lte|3g)
+                if [ "$p" = lte ]; then mm_mode_for 4g; else mm_mode_for "2g, 3g" 3g 2g; fi || { echo "$p: the modem does not offer it, skipped"; continue; }
+                later "mm_modes $(printf %q "$modes")"
+                mm_modes "$V" > /dev/null || { echo "$p: refused, skipped"; undo_to "$keep"; continue; } ;;
+            no-data)
+                [ -n "$data" ] || { echo "no-data: mobile data is not connected anyway, skipped"; continue; }
+                later "timeout 90 nmcli connection up uuid $data"; timeout 60 nmcli connection down uuid "$data" > /dev/null; i=registered ;;
+            reports) later "modem_quiet on"; modem_quiet off ;;
+            wda)
+                later "wda off"
+                wda on || { echo "wda: the kernel refused, skipped"; undo_to "$keep"; continue; }
+                sleep "${EIDOLON_POWER_STEP:-3}"; dmesg | grep 'WDA Service' | tail -n 1 ;;
+        esac
+        case "$p" in lte|3g|no-data) mm_wait "$i" ;; esac
+        trial_phase "$p" || return 1
+        undo_to "$keep"
+        case "$p" in lte|3g|no-data) mm_wait "$want" ;; esac
+    done
+}
+
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 case "${1:-}" in
     daemon) daemon ;;
@@ -1162,5 +1352,6 @@ case "${1:-}" in
     suspend-test) suspend_test "${2:-}" ;;
     suspend-trial) suspend_trial ;;
     sleep-trial) sleep_trial "${2:-15}" ;;
-    *) echo "usage: eidolon-power daemon|status|alarm NAME TIME|off [CMD...]|report [HOURS]|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]" >&2; exit 2 ;;
+    modem-trial) shift; modem_trial "$@" ;;
+    *) echo "usage: eidolon-power daemon|status|alarm NAME TIME|off [CMD...]|report [HOURS]|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]|modem-trial [MIN [PHASE...]]|modem-trial undo" >&2; exit 2 ;;
 esac

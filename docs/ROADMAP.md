@@ -32,7 +32,9 @@ Missing: phone suspend (off until the long trial passed), Android app sleep
 
 Open, first: a registered modem sleeps 20-37 % of the time here against 94 %
 under the phone's Android, so the chip rarely powers down
-([POWER.md](POWER.md#the-modem-keeps-the-chip-awake-2026-12-27-open)).
+([POWER.md](POWER.md#the-modem-keeps-the-chip-awake-2026-12-27-open)). The test
+that tells the causes apart is written, `eidolon-power modem-trial`, and waits for
+its night on the phone.
 
 Done when: a night on battery is measured and the phone wakes every time.
 
