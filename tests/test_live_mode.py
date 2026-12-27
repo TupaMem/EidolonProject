@@ -530,6 +530,7 @@ class DirectBootTests(unittest.TestCase):
         self.assertIn("mke2fs -F -m 0 -i 65536 -I 256", s2)
         self.assertLess(s2.index("if ! upper_on_ext2; then"), s2.index("mount -t overlay overlay"))
         self.assertIn("MKE2FS", (ROOT / "ci/live/build_live_template.sh").read_text())
+        self.assertIn("$OVL,override_creds=on", s2)
 
     def test_stage2_extras(self) -> None:
         s2 = (LIVE / "stage2/init").read_text()
