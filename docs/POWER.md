@@ -373,7 +373,9 @@ frozen nor unloaded, whoever plays it.
 
 `[power] partial_sleep` seconds after the screen goes dark the daemon freezes the
 apps: `background.slice` and the scopes of `eidolon-app`, except one that is
-downloading (it holds a `.part` or `.crdownload` file open). Everything else runs:
+downloading (it holds a `.part` or `.crdownload` file open) and those that
+`partial_keep` names (globs of scopes; by default GNOME Calls and Chatty, so a call
+rings and an SMS is shown at once while the phone is not suspended). Everything else runs:
 compositor, shell, power key, network, modem, SSH and all of Android, whose apps
 would otherwise miss their notifications.
 The first light thaws them. While a PC is connected over USB the phone does not

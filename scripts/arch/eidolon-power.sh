@@ -85,6 +85,8 @@ settings() {
     SUSPEND_WIFI="$(prof power suspend_wifi off)"
     SUSPEND_PUSH="$(prof power suspend_push off)"
     PARTIAL_AFTER="$(prof power partial_sleep 0)"
+    # Globs of scopes that partial sleep leaves running: who rings and who tells of a message.
+    read -ra PARTIAL_KEEP <<< "$(prof power partial_keep "eidolon-org.gnome.Calls* eidolon-sm.puri.Chatty*")"
     # Globs of thermal zone types.
     ZONE_GLOBS="$(prof power zones "")"
     GPU_CAPS="$(prof power.cap gpu "0")"
@@ -285,11 +287,19 @@ downloading() {  # CGROUP
     done 2>/dev/null < "$1/cgroup.procs"
     return 1
 }
+kept() {  # CGROUP: partial_keep names it
+    local k
+    for k in "${PARTIAL_KEEP[@]}"; do
+        # shellcheck disable=SC2053
+        [[ ${1##*/} == $k ]] && return 0
+    done
+    return 1
+}
 partial_in() {
     local g WHY u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
     if in_use; then partial_out; return; fi
     for g in $u/background.slice/*.service $u/background.slice/*.scope $u/app.slice/*.scope; do
-        rd "$g/cgroup.freeze" && [ "$V" = 0 ] && ! downloading "$g" && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
+        rd "$g/cgroup.freeze" && [ "$V" = 0 ] && ! kept "$g" && ! downloading "$g" && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
     done
 }
 partial_out() {

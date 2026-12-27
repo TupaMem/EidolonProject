@@ -235,7 +235,8 @@ class PowerTests(unittest.TestCase):
     def test_partial_sleep_freezes_apps_and_keeps_usb(self) -> None:
         user = "sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"
         apps = [f"{user}/background.slice/x.service", f"{user}/app.slice/app-x.scope"]
-        stay = [f"{user}/background.slice", f"{user}/app.slice/hyprphone-screen.service", "android", "android/apps"]
+        stay = [f"{user}/background.slice", f"{user}/app.slice/hyprphone-screen.service", "android", "android/apps",
+                f"{user}/app.slice/eidolon-org.gnome.Calls.scope", f"{user}/app.slice/eidolon-sm.puri.Chatty-2.scope"]
         for g in apps + stay:
             self.p.put(f"{g}/cgroup.freeze", 0)
         self.p.put("sys/class/udc/a600000.dwc3/state", "configured")
@@ -259,7 +260,7 @@ class PowerTests(unittest.TestCase):
         self.p.put("proc/asound/card0/pcm0p/sub0/status", "closed")
         self.p.put("proc/uptime", "1290.00 5000.00")
         self.until(lambda: frozen() == ["1"] * 2, "apps not frozen after the sound")
-        self.assertEqual([self.p.get(f"{g}/cgroup.freeze") for g in stay], ["0"] * 4)
+        self.assertEqual([self.p.get(f"{g}/cgroup.freeze") for g in stay], ["0"] * 6)
         self.p.put("sys/class/backlight/panel0/brightness", 500)
         self.until(lambda: frozen() == ["0"] * 2, "apps not thawed by the light")
         self.p.put("sys/class/backlight/panel0/brightness", 0)
