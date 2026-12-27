@@ -5,6 +5,7 @@
     eidolon-apf on [--tcp-from PORT]  load the filter; with ports, the only TCP
                                       let through is from those (a push server)
     eidolon-apf off                   remove it
+    eidolon-apf count                 frames the chip ran it on, and dropped
     eidolon-apf show [--tcp-from PORT]  print the program, load nothing
 
 The chip runs the program on every frame and wakes the phone only for what it
@@ -12,6 +13,9 @@ passes (Android's APF, loaded by qcacld's vendor command). It passes what keeps
 the phone reachable: EAPOL, ARP for our address, IPv6 neighbor solicitations,
 DHCP, wake-on-LAN and unicast. Other broadcast and multicast, pings and other
 ethertypes are dropped. See docs/POWER.md.
+
+The program counts in the last 8 bytes of its memory. Those can only be read
+with the interpreter paused, so "count" filters nothing for a moment.
 """
 import argparse
 import os
@@ -21,6 +25,8 @@ import subprocess
 import sys
 
 LDB, LDH, LDW, LDHX, LDBX, JMP, JEQ, JNE, JSET, EXT = 1, 2, 3, 5, 4, 14, 15, 16, 19, 21
+ADD, LI, LDDW, STDW = 7, 13, 22, 23
+SEEN, DROPPED = -4, -8   # the counters, from the end of the chip's memory
 PASS, DROP = "pass", "drop"
 
 
@@ -53,16 +59,20 @@ def assemble(lines):
         elif op == JMP:
             out.append(op << 3 | 2 << 1)
             out += (at[ins[1]] - end).to_bytes(2, "big")
-        else:   # loads and "ldm R1": R1 for the latter
-            out.append(op << 3 | 2 << 1 | (1 if op == EXT else 0))
-            out += ins[1].to_bytes(2, "big")
+        else:   # loads, "add", "li R1" and "ldm R1": R1 for the last two
+            out.append(op << 3 | 2 << 1 | (1 if op in (EXT, LI) else 0))
+            out += ins[1].to_bytes(2, "big", signed=ins[1] < 0)
     return bytes(out)
+
+
+def count(at):
+    return [(LI, 0), (LDDW, at), (ADD, 1), (STDW, at)]   # R1 = 0: the address is "at" alone
 
 
 def program(ipv4, tcp_from=()):
     ip_len = (EXT, 13)   # R1 = the IPv4 header's length, from the interpreter's memory
     ours = int.from_bytes(socket.inet_aton(ipv4), "big")
-    lines = [
+    lines = count(SEEN) + [
         (LDH, 12),
         (JEQ, 0x888e, PASS), (JEQ, 0x0842, PASS),
         (JEQ, 0x0806, "arp"), (JEQ, 0x0800, "ip4"), (JEQ, 0x86dd, "ip6"),
@@ -81,13 +91,14 @@ def program(ipv4, tcp_from=()):
         ("ip6",), (LDB, 20), (JNE, 58, "ip6other"), (LDB, 54), (JEQ, 135, PASS),
         ("ip6other",), (LDB, 0), (JSET, 1, DROP), (JMP, PASS),
     ]
-    return assemble(lines)
+    lines = [ins[:-1] + ("counted",) if len(ins) > 1 and ins[-1] == DROP else ins for ins in lines]
+    return assemble(lines + [("counted",)] + count(DROPPED) + [(JMP, DROP)])
 
 
 # nl80211, only what a vendor command needs.
 OUI_QCA, PACKET_FILTER = 0x001374, 83
-SET, GET = 1, 2
-A_SUBCMD, A_VERSION, A_ID, A_SIZE, A_OFFSET, A_PROGRAM = 1, 2, 3, 4, 5, 6
+SET, GET, WRITE, READ, ENABLE, DISABLE = 1, 2, 3, 4, 5, 6
+A_SUBCMD, A_VERSION, A_ID, A_SIZE, A_OFFSET, A_PROGRAM, A_PROG_LEN = 1, 2, 3, 4, 5, 6, 7
 
 
 def attr(kind, data):
@@ -134,6 +145,15 @@ def vendor(interface, request):
     return attrs(reply.get(197, b""))
 
 
+def paused(interface, request):
+    """The chip's memory is closed while the interpreter runs."""
+    vendor(interface, attr(A_SUBCMD, DISABLE))
+    try:
+        return vendor(interface, request)
+    finally:
+        vendor(interface, attr(A_SUBCMD, ENABLE))
+
+
 def address(interface):
     out = subprocess.run(["ip", "-4", "-o", "addr", "show", interface], capture_output=True, text=True).stdout.split()
     if "inet" not in out:
@@ -143,7 +163,7 @@ def address(interface):
 
 def main():
     p = argparse.ArgumentParser(prog="eidolon-apf")
-    p.add_argument("what", choices=["info", "on", "off", "show"])
+    p.add_argument("what", choices=["info", "on", "off", "show", "count"])
     p.add_argument("--interface", default="wlan0")
     p.add_argument("--tcp-from", type=int, action="append", default=[], metavar="PORT")
     a = p.parse_args()
@@ -154,14 +174,21 @@ def main():
     version, space = (struct.unpack("=I", info[k])[0] for k in (A_VERSION, A_SIZE))
     if a.what == "info":
         print(f"APF version {version}, {space} bytes of program")
+    elif a.what == "count":
+        data = paused(a.interface, attr(A_SUBCMD, READ) + attr(A_OFFSET, space - 8) + attr(A_SIZE, 8))[A_PROGRAM]
+        dropped, seen = struct.unpack(">II", data[:8])
+        print(f"{seen} frames seen, {dropped} dropped")
     elif a.what == "off":
         vendor(a.interface, attr(A_SUBCMD, SET) + attr(A_SIZE, 0))
     else:
         code = program(address(a.interface), a.tcp_from)
-        if version < 2 or len(code) > space:
+        if version < 4 or len(code) > space - 8:
             sys.exit(f"eidolon-apf: the chip has APF {version} with {space} bytes, the program needs {len(code)}")
         vendor(a.interface, attr(A_SUBCMD, SET) + attr(A_ID, 0) + attr(A_SIZE, len(code))
                + attr(A_OFFSET, 0) + attr(A_PROGRAM, code))
+        if version > 2:   # older chips have no memory to count in
+            paused(a.interface, attr(A_SUBCMD, WRITE) + attr(A_PROG_LEN, len(code))
+                   + attr(A_OFFSET, space - 8) + attr(A_PROGRAM, bytes(8)))
         print(f"filter loaded, {len(code)} bytes")
 
 

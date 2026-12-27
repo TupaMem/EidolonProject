@@ -13,9 +13,10 @@ ME, OTHER, GROUP, ALL = bytes.fromhex("020000000001"), bytes.fromhex("0200000000
 IP = "192.168.1.127"
 
 
-def run(code: bytes, frame: bytes) -> bool:
+def run(code: bytes, frame: bytes, memory=None) -> bool:
     """The instructions eidolon-apf emits, as hardware/google/apf runs them."""
     pc, reg = 0, [0, 0]
+    memory = bytearray(16) if memory is None else memory
     while pc < len(code):
         byte = code[pc]
         op, r, width = byte >> 3, byte & 1, (0, 1, 2, 4)[byte >> 1 & 3]
@@ -27,6 +28,17 @@ def run(code: bytes, frame: bytes) -> bool:
             if at + size > len(frame):
                 return True   # a frame too short is let through
             reg[r] = int.from_bytes(frame[at:at + size], "big")
+        elif op == apf.LI:
+            reg[r] = imm
+        elif op == apf.ADD:
+            reg[0] += imm
+        elif op in (apf.LDDW, apf.STDW):
+            at = reg[1 - r] + int.from_bytes(code[pc - width:pc], "big", signed=True)
+            at += len(memory)   # a negative address counts from the end
+            if op == apf.LDDW:
+                reg[r] = int.from_bytes(memory[at:at + 4], "big")
+            else:
+                memory[at:at + 4] = reg[r].to_bytes(4, "big")
         elif op == apf.EXT:
             assert imm == 13
             reg[r] = (frame[14] & 15) * 4
@@ -83,6 +95,14 @@ class ApfTests(unittest.TestCase):
             self.assertTrue(run(code, frame), name)
         for name, frame in self.SLEEPS.items():
             self.assertFalse(run(code, frame), name)
+
+    def test_counts_what_it_saw_and_dropped(self) -> None:
+        code, memory = apf.program(IP, [5228]), bytearray(16)
+        for frame in [*self.WAKES.values(), *self.SLEEPS.values()]:
+            run(code, frame, memory)
+        dropped, seen = struct.unpack(">II", memory[-8:])
+        self.assertEqual(seen, len(self.WAKES) + len(self.SLEEPS))
+        self.assertEqual(dropped, len(self.SLEEPS) + 1)   # and TCP from another port
 
     def test_only_the_push_servers_tcp(self) -> None:
         code = apf.program(IP, [2586, 5228])
