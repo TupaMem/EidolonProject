@@ -593,7 +593,9 @@ class DesktopSetTests(unittest.TestCase):
                          # rescue picker with cargo (git comes with the base set)
                          "rust",
                          # the status bar battery icon (D-Bus starts upowerd on demand)
-                         "upower", "eidolon-aquamarine"):
+                         "upower",
+                         # night light; screenshots and drawing on them
+                         "hyprsunset", "grim", "swappy", "eidolon-aquamarine"):
                 self.assertIn(want, pkgs)
             self.assertNotIn("pipewire", pkgs)
             self.assertNotIn("eidolon-turnip-kgsl", pkgs)
