@@ -263,6 +263,7 @@ esac
 # sources of our packages (the phone builds them itself, eidolon-build). A
 # change to any of them rebuilds the root.
 RS_SHA="$(cd "$REPO" && { find -L scripts/live/make_live_rootfs.sh scripts/arch -type f
+        find -L profiles -type f
         find -L packages -path 'packages/eidolon-*' -type f ! -path '*/src/*' ! -path '*/pkg/*' ! -name '*.pkg.tar.*'; } |
     LC_ALL=C sort | while IFS= read -r f; do printf '%s\n' "$f"; cat -- "$f"; done | sha256sum | cut -c1-8)"
 # qrtr, pd-mapper, rmtfs, tqftpserv: built by the same live-lineage run.
