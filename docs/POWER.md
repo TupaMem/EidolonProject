@@ -233,6 +233,51 @@ The kernel boots with `boost_freq` of the DDR and LLCC buses
 2026-12-24 while charging from a PC, screen off: about 0.2 W less. Discharge
 power and speed under load were not measured.
 
+Since 2026-12-28 also `DDRQOS`, the memory's priority: two levels, and the kernel starts
+at the higher one (`dcvs.c`, `sun.dtsi`). LineageOS resets every bus there. Not run on
+the phone, gain unknown.
+
+## Deep sleep of the cores
+
+**Off by default (`cpu_sleep` in `[power]`), never run on the phone.** While the phone is
+awake, an idle core has two ways to rest: `WFI`, which only stops it, and a deeper state
+that takes its power away; a whole cluster that rests can go deeper still. Read in the source
+(2026-12-28):
+
+- Qualcomm's module `qcom_lpm` decides, with a higher rating than the kernel's own `teo`
+  and `menu`. It starts with `sleep_disabled = true` (`qcom-lpm.c`), and until somebody
+  writes `N` there it always chooses `WFI`.
+- LineageOS writes it at the end of its start (`init.kernel.post_boot-sun_default_6_2.sh`).
+  Here nobody did.
+- The suspended phone is not affected: the kernel then takes the deepest state itself.
+
+With `cpu_sleep = "on"` the daemon writes it 180 s after the start of the phone
+(`cpu_sleep_after`) and puts the old value back when it stops. Without the file, for
+example because the module did not load, it says so once and all else goes on.
+
+It is off because a core that does not come back hangs the phone, and that would happen
+at every start. LineageOS runs the same kernel this way, but with other services. The
+gain is at most 0.04 to 0.16 W while awake: 0.46 to 0.58 W in the dark, less 0.36 W for
+the panel and 0.06 W for an awake chip, both from LineageOS's power table. What it can
+cost: a core needs about 0.13 ms to come back and a cluster 2 to 4 ms (`sun.dtsi`), so
+sound may crackle or a touch lag.
+
+Try it by hand first. It is in RAM, so a restart undoes it:
+
+```sh
+eidolon-power measure 60       # "cores asleep: deep sleep off", and only WFI has a share
+echo 0 | sudo tee /sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled
+eidolon-power measure 60       # the other states have a share now
+```
+
+To keep it, set `cpu_sleep = "on"` in `/usr/lib/eidolon/profile/soc.toml` and restart
+`eidolon-power`. **If the phone hangs with it**, restart the phone and run this within three
+minutes:
+
+```sh
+sudo sed -i 's/^cpu_sleep = .*/cpu_sleep = "off"/' /usr/lib/eidolon/profile/soc.toml && sudo systemctl restart eidolon-power
+```
+
 ## Android stays for Bluetooth and sound
 
 Neither freezes nor unloads the small Android while `eidolon-bt.py` (the
@@ -326,9 +371,9 @@ appear there. For those the daemon reads the kernel's log since the last
 
 - `qrtr_print_wakeup_reason: src[0x0:...] ... service[0x9]` (`net/qrtr/af_qrtr.c`):
   the first packet from a coprocessor, with its QMI service. Node 0 is the modem.
-- `WLAN triggered wakeup: RECV_MAGIC_PATTERN` (`wma_features.c`). Whether this
-  build of the driver sends that line to the kernel's log is not known; without it
-  every wakeup by Wi-Fi counts as 20 s.
+- `WLAN triggered wakeup: RECV_MAGIC_PATTERN` (`wma_features.c`). This build of the
+  driver does send such lines to the kernel's log (`PATTERN_MATCH_FOUND`, phone log of
+  2026-12-23); the one for a magic packet was not seen yet.
 
 The names are in `[power.wake]` of `profiles/soc/sm8750.toml`. All of them come from
 the sources of the kernel (2d6daf0) and its modules (9546408).
@@ -545,7 +590,7 @@ awake as they do the phone; when one of them starts later, it thaws them. Apps t
 eidolon-power status            # on the phone
 sudo eidolon-power modem-trial  # a night: what keeps the modem awake
 eidolon-power report            # what the sleeps of the last 12 hours were like
-eidolon-power measure 60        # read-only averages: load, clocks, heat, draw, wakeups
+eidolon-power measure 60        # read-only averages: load, clocks, idle states, heat, draw, wakeups
 bash scripts/host/eidolon-power-try.sh   # on the PC: without, with, without
 ```
 

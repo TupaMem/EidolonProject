@@ -101,6 +101,9 @@ settings() {
     STATS="$SYS/kernel/debug/$(prof power.stats dir none)"; STATS_HZ="$(prof power.stats hz 1)"
     STATS_MODEM="$(prof power.stats modem "")"; STATS_CHIP="$(prof power.stats chip "")"; STATS_CX="$(prof power.stats cx "")"
     PARTIAL_AFTER="$(prof power partial_sleep 0)"
+    # The kernel's switch (under /sys) that keeps idle cores from sleeping deeply.
+    CPU_SLEEP="$(prof power cpu_sleep off)"; CPU_SLEEP_SWITCH="$(prof power cpu_sleep_switch "")"
+    CPU_SLEEP_AFTER="$(prof power cpu_sleep_after 180)"
     # Globs of scopes that partial sleep leaves running: who rings and who tells of a message.
     read -ra PARTIAL_KEEP <<< "$(prof power partial_keep "eidolon-org.gnome.Calls* eidolon-sm.puri.Chatty*")"
     # Globs of thermal zone types.
@@ -109,7 +112,7 @@ settings() {
     local v
     ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
     int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
-    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ" "${PUSH_FROM[@]}"; do
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ" "$CPU_SLEEP_AFTER" "${PUSH_FROM[@]}"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
     [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
@@ -335,8 +338,9 @@ undo_sleep() {
     done
     UNDO=()
 }
-change() {  # FILE OLD NEW: write NEW now, OLD on the way back
-    put "$1" "$3" && UNDO+=("put $(printf '%q %q' "$1" "$2")")
+change() {  # FILE OLD NEW: write NEW now, OLD on the way back (noted first: a stop may come in between)
+    UNDO+=("put $(printf '%q %q' "$1" "$2")")
+    put "$1" "$3" || { unset 'UNDO[-1]'; return 1; }
 }
 
 # The filter in the Wi-Fi chip (eidolon-apf), only for the sleep: fewer frames wake the
@@ -730,6 +734,20 @@ zram() {
 }
 
 PLUG="" DARK_AT=0
+# Idle cores may lose their power (docs/POWER.md). Not in the first minutes: if the phone
+# hangs of it at every start, there is time to log in and turn it off.
+CORES=0
+cores_sleep() {
+    [ "$CPU_SLEEP" = on ] && [ "$CORES" = 0 ] && [ "$NOW" -ge "$CPU_SLEEP_AFTER" ] || return 0
+    CORES=1   # one try
+    local f="$SYS/$CPU_SLEEP_SWITCH"
+    if [ -z "$CPU_SLEEP_SWITCH" ] || ! rd "$f" || [ -z "$V" ]; then say "deep sleep of the cores: this kernel has no switch"; return 0; fi
+    [ "$V" != 0 ] || { say "deep sleep of the cores: on already"; return 0; }
+    change "$f" "$V" 0 || return 0
+    RT_UNDO+=("${UNDO[@]}"); UNDO=()
+    say "deep sleep of the cores: on"
+}
+
 daemon() {
     zram
     settings
@@ -759,9 +777,10 @@ daemon() {
     local rt="$PROC/sys/kernel/sched_util_clamp_min_rt_default"
     if rd "$rt" && [ "$V" != 0 ]; then change "$rt" "$V" 0; fi
     # The kernel boots with a "boost" floor at the top clock on the memory and
-    # cache buses, so they never slow down (docs/POWER.md).
+    # cache buses, so they never slow down, and at the top of the memory's
+    # priority levels (docs/POWER.md).
     local bus old
-    for bus in "$SYS"/devices/system/cpu/bus_dcvs/{DDR,LLCC}; do
+    for bus in "$SYS"/devices/system/cpu/bus_dcvs/{DDR,LLCC,DDRQOS}; do
         rd "$bus/boost_freq" || continue
         old="$V"
         if rd "$bus/hw_min_freq" && [ "$V" != "$old" ]; then change "$bus/boost_freq" "$old" "$V"; fi
@@ -780,6 +799,7 @@ daemon() {
         uptime_s
         hottest; cpu=$T; battery_temp; batt=$T
         replug
+        cores_sleep
         filter_off   # one left behind: no Wi-Fi on waking, or a killed daemon
         # The chip heats and cools in seconds: one step each time.
         if [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge "$CPU_HOT" ]; then [ "$cpu_level" -ge "$MAX_LEVEL" ] || cpu_level=$((cpu_level + 1))
@@ -859,6 +879,7 @@ status() {
         rd "$p/scaling_max_freq"; printf ', at most %s' "$V"
         rd "$p/cpuinfo_max_freq"; echo " of $V"
     done
+    cores
     if dark; then echo "screen: off"; else echo "screen: on"; fi
     uptime_s
     if awake_reason; then echo "awake: $WHY"; else echo "awake: nothing would stop a suspend (suspend is $SUSPEND in the profile)"; fi
@@ -936,16 +957,39 @@ milli() { # VALUE LIMIT: some drivers give mA and mV, most give uA and uV
 wakeups() { local i p; for i in "$SYS"/class/wakeup/*; do rd "$i/name" || continue; p="${V// /_}"; rd "$i/event_count" && echo "${i##*/} $p $V"; done | sort; }
 new_wakeups() { join "$1" "$2" 2>/dev/null | awk '$5 > $3 { print "  " $5 - $3, $2 " (" $1 ")" }' | sort -rn; }  # BEFORE AFTER
 
+idle_states() {  # a line for each core and idle state: its name, microseconds, entries
+    local d n t u
+    for d in "$SYS"/devices/system/cpu/cpu[0-9]*/cpuidle/state[0-9]*; do
+        rd "$d/name" && [ -n "$V" ] || continue
+        n="${V// /_}"; rd "$d/time"; t="${V:-0}"; rd "$d/usage"; u="${V:-0}"
+        echo "$d $n $t $u"
+    done
+}
+new_idle() {  # BEFORE AFTER SECONDS: the states' share of the cores that have them
+    awk -v s="$3" '
+        NR == FNR { t[$1] = $3; u[$1] = $4; next }
+        $1 in t { if (!($2 in c)) names[++n] = $2; c[$2]++; dt[$2] += $3 - t[$1]; du[$2] += $4 - u[$1] }
+        END { for (i = 1; i <= n; i++) { k = names[i]
+            printf "  %s, %d cores: %.1f %% of the time, %d times a second\n", k, c[k], dt[k] / 1e4 / s / c[k], du[k] / s + 0.5 } }' "$1" "$2"
+}
+cores() {  # is the deep sleep of the cores allowed
+    local g=""
+    rd "$SYS/devices/system/cpu/cpuidle/current_governor" && g=" (governor $V)"
+    if [ -z "$CPU_SLEEP_SWITCH" ] || ! rd "$SYS/$CPU_SLEEP_SWITCH"; then echo "cores asleep: no switch in this kernel$g"
+    elif [ "$V" = 0 ]; then echo "cores asleep: deep sleep allowed$g"
+    else echo "cores asleep: deep sleep off$g"; fi
+}
+
 measure() {  # SECONDS [NAME]
     local secs="${1:-60}" name="${2:-now}" p f n=0 t_sum=0 t_max=0 p_n=0 p_sum=0 b0 a0 s0 s1 w end i
     int "$secs" && [ "$secs" -ge 1 ] || die "measure: seconds"
     [ "${ZONES+set}" ] || settings
     local -a fsum=(); w="$(mktemp -d)" || return 1
     local pol=("$SYS"/devices/system/cpu/cpufreq/policy*)
-    wakeups > "$w/a"
+    wakeups > "$w/a"; idle_states > "$w/ia"
     s0=0; rd "$SYS/power/suspend_stats/success" && s0="$V"
     cpu_time; b0=$BUSY; a0=$ALL
-    uptime_s; end=$((NOW + secs))
+    uptime_s; local began=$NOW; end=$((NOW + secs))
     while :; do
         for i in "${!pol[@]}"; do rd "${pol[$i]}/scaling_cur_freq" && int "$V" && fsum[$i]=$((${fsum[$i]:-0} + V / 1000)); done
         hottest; t_sum=$((t_sum + T)); [ "$T" -le "$t_max" ] || t_max=$T
@@ -958,7 +1002,8 @@ measure() {  # SECONDS [NAME]
     done
     cpu_time
     s1=0; rd "$SYS/power/suspend_stats/success" && s1="$V"
-    wakeups > "$w/b"
+    wakeups > "$w/b"; idle_states > "$w/ib"
+    uptime_s; [ "$NOW" -gt "$began" ] || NOW=$((began + 1))
     echo "== $name: $secs s, $n samples"
     echo "screen: $(dark && echo off || echo on); power: $(external && echo 'external (the battery draw below says nothing)' || echo battery)"
     [ "$ALL" -gt "$a0" ] && echo "CPU load: $(((BUSY - b0) * 1000 / (ALL - a0)))/1000"
@@ -966,6 +1011,7 @@ measure() {  # SECONDS [NAME]
         rd "${pol[$i]}/scaling_governor"; p="$V"; rd "${pol[$i]}/scaling_max_freq"
         echo "${pol[$i]##*/}: average $((${fsum[$i]:-0} / n)) MHz, at most $((V / 1000)), $p"
     done
+    cores; new_idle "$w/ia" "$w/ib" "$((NOW - began))"
     echo "CPU/GPU: average $((t_sum / n)) C, highest $t_max C"
     battery_temp; echo "battery: $T C"
     if [ "$p_n" -gt 0 ]; then echo "battery draw: average $((p_sum / p_n)) mW"; else echo "battery draw: no reading"; fi

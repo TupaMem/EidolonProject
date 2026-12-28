@@ -731,14 +731,84 @@ exec(open("{self.p.t}/code").read())' "$@" """)
         self.end(d)
         self.assertEqual(self.p.get(rt), "1024")
 
+    SWITCH = "sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled"
+
+    def deep_cores(self, on: bool = True) -> subprocess.Popen:
+        if on:
+            self.p.put("profile/device.toml", DEVICE.read_text() + '\n[power]\ncpu_sleep = "on"\n')
+        d = self.daemon()
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        return d
+
+    def test_cores_sleep_deeply_while_it_runs_and_not_at_once(self) -> None:
+        self.p.put(self.SWITCH, 1)
+        self.p.put("proc/uptime", "60.00 1")
+        d = self.deep_cores()
+        time.sleep(0.3)
+        self.assertEqual(self.p.get(self.SWITCH), "1", "before there was time to log in")
+        self.p.put("proc/uptime", "200.00 1")
+        self.until(lambda: "deep sleep of the cores: on" in self.log(), "not switched")
+        self.assertEqual(self.p.get(self.SWITCH), "0")
+        self.end(d)
+        self.assertEqual(self.p.get(self.SWITCH), "1")
+
+    def test_cores_are_left_alone_unless_the_profile_asks(self) -> None:
+        self.p.put(self.SWITCH, 1)
+        d = self.deep_cores(False)
+        time.sleep(0.3)
+        self.assertEqual(self.p.get(self.SWITCH), "1")
+        self.end(d)
+
+    def test_a_kernel_without_the_switch_goes_on_as_before(self) -> None:
+        d = self.deep_cores()
+        self.until(lambda: "this kernel has no switch" in self.log(), "not said")
+        self.end(d)
+        self.assertFalse((self.p.t / self.SWITCH).exists())
+        self.assertEqual(self.log().count("no switch"), 1)
+
+    def test_a_switch_on_already_is_not_turned_off(self) -> None:
+        self.p.put(self.SWITCH, 0)
+        d = self.deep_cores()
+        self.until(lambda: "on already" in self.log(), "not said")
+        self.end(d)
+        self.assertEqual(self.p.get(self.SWITCH), "0")
+
+    def test_measure_shows_how_the_cores_slept(self) -> None:
+        cpu = "sys/devices/system/cpu"
+        self.p.put(self.SWITCH, 1)
+        self.p.put(f"{cpu}/cpuidle/current_governor", "qcom-cpu-lpm")
+        def states(wfi: int, deep: int, n: int) -> None:
+            for c in (0, 1):
+                for i, (name, us) in enumerate((("WFI", wfi), (f"cluster{c}-c4", deep))):
+                    self.p.put(f"{cpu}/cpu{c}/cpuidle/state{i}/name", name)
+                    self.p.put(f"{cpu}/cpu{c}/cpuidle/state{i}/time", us)
+                    self.p.put(f"{cpu}/cpu{c}/cpuidle/state{i}/usage", n)
+        states(0, 0, 0)
+        (self.p.t / "log").write_text("")
+        tmp = self.p.t / "tmp"
+        tmp.mkdir()
+        with subprocess.Popen(["bash", str(SCRIPT), "measure", "10"], env=self.p.env(TMPDIR=str(tmp)), stdout=subprocess.PIPE, text=True) as m:
+            self.until(lambda: sum(len(f.read_text().splitlines()) for f in tmp.glob("*/ia")) == 4, "not begun")
+            states(6_000_000, 3_000_000, 500)
+            self.p.put("proc/uptime", "1010.00 1")
+            out, _ = m.communicate(timeout=20)
+        self.assertIn("cores asleep: deep sleep off (governor qcom-cpu-lpm)", out)
+        self.assertIn("  WFI, 2 cores: 60.0 % of the time, 100 times a second", out)
+        self.assertIn("  cluster1-c4, 1 cores: 30.0 % of the time, 50 times a second", out)
+
     def test_memory_bus_is_not_pinned_at_top_while_it_runs(self) -> None:
         d = "sys/devices/system/cpu/bus_dcvs/DDR"
         self.p.put(f"{d}/boost_freq", 4761000)
         self.p.put(f"{d}/hw_min_freq", 547000)
+        qos = "sys/devices/system/cpu/bus_dcvs/DDRQOS"   # two levels, 0 and 1
+        self.p.put(f"{qos}/boost_freq", 1)
+        self.p.put(f"{qos}/hw_min_freq", 0)
         daemon = self.daemon()
         self.until(lambda: self.p.get(f"{d}/boost_freq") == "547000", "bus still pinned")
+        self.until(lambda: self.p.get(f"{qos}/boost_freq") == "0", "memory priority still pinned")
         self.end(daemon)
         self.assertEqual(self.p.get(f"{d}/boost_freq"), "4761000")
+        self.assertEqual(self.p.get(f"{qos}/boost_freq"), "1")
 
     def test_wifi_sleep_drops_usb_and_puts_it_back(self, push: str = "off") -> None:
         self.suspend_profile(f'suspend_push = "{push}"\n' if push == "on" else "")
