@@ -1161,6 +1161,9 @@ provision() {  # no setup wizard here; eidolon-power, not a timeout, turns the s
         # shellcheck disable=SC2086
         inside /system/bin/cmd settings put $s || true
     done
+    # LineageOS wakes only with the proximity sensor free, and here it said "blocked" each
+    # time (2026-12-28): the windows stayed black. When the screen is on is the phone's to say.
+    inside /system/bin/cmd settings --lineage put system proximity_on_wake 0 || true
     # No Bluetooth hardware in here: the app would crash and restart for ever.
     inside /system/bin/cmd package disable-user --user 0 com.android.bluetooth > /dev/null || true
     # With no launcher in the trimmed image Android stays on Settings' boot spinner, on a

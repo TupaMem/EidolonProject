@@ -209,6 +209,10 @@ class SettingsTests(ContainerCase):
             "settings put system font_scale 0.85", "uimode night yes", "uimode night yes", "settings put system font_scale 1.0",
             "window density reset -d 11", "window density reset -d 13"])
 
+    def test_android_wakes_whatever_the_proximity_sensor_says(self):
+        r = self.lib('inside() { shift; echo "$*"; }\nprovision\n')
+        self.assertIn("settings --lineage put system proximity_on_wake 0\n", r.stdout)
+
     def test_it_says_what_needs_a_restart(self):
         say = 'rm -f "$W/locale"; profile > /dev/null; rc_files; echo > "$W/locale"\n'
         r = self.lib(self.UP + say + "settings; change locale ru-RU; settings; change screen 720x1600; settings\n")
