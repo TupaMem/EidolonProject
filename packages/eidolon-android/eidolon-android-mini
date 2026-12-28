@@ -1250,7 +1250,7 @@ change() {  # KEY VALUE|default
     awake_lock -s || die "saved; Android is going to sleep and takes it with the next app"
     case "$1 $2" in
         "font default") inside /system/bin/cmd settings put system font_scale 1.0 ;;
-        "theme default") inside /system/bin/cmd uimode night no > /dev/null ;;
+        "theme default") inside /system/bin/cmd uimode night yes > /dev/null ;;
         dpi*) for n in $(cut -d' ' -f1 "$W/slots" 2>/dev/null); do
                 id="$(display_id "$n")"
                 [ -z "$id" ] || density "$id"

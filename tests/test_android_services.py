@@ -202,11 +202,11 @@ class SettingsTests(ContainerCase):
     def test_a_running_android_takes_dpi_font_and_theme_at_once(self):
         self.lib("profile; rc_files\n")
         (self.w / "slots").write_text("1 a.b\n3 c.d\n")
-        r = self.lib(self.UP + "change dpi 500; change font 85; change theme dark; change font default; change dpi default; change locale ru-RU\n")
+        r = self.lib(self.UP + "change dpi 500; change font 85; change theme dark; change theme default; change font default; change dpi default; change locale ru-RU\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.w / "calls").read_text().splitlines(), [
             "window density 500 -d 11", "window density 500 -d 13", "settings put system font_scale 0.85",
-            "settings put system font_scale 0.85", "uimode night yes", "settings put system font_scale 1.0",
+            "settings put system font_scale 0.85", "uimode night yes", "uimode night yes", "settings put system font_scale 1.0",
             "window density reset -d 11", "window density reset -d 13"])
 
     def test_it_says_what_needs_a_restart(self):
