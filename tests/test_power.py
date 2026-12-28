@@ -2,6 +2,7 @@
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -517,7 +518,7 @@ class PowerTests(unittest.TestCase):
         line = self.p.get("run/sleep.log").split("\t")
         self.assertAlmostEqual(int(line[0]), time.time(), delta=5)
         self.assertIn(line[1], ("1000", "1100"))
-        self.assertEqual(line[2:], ["110000", "170050", "5760000000", "1152000000", "-", "4000000", "3990000", "alarm"])
+        self.assertEqual(line[2:], ["110000", "170050", "5760000000", "1152000000", "-", "4000000", "3990000", "alarm", "0"])
         d.kill()
 
     def report(self, *lines: tuple, hours: str = "12") -> str:
@@ -543,6 +544,173 @@ class PowerTests(unittest.TestCase):
         rows = [" ".join(x.split()) for x in out.split("awake after it:\n")[1].splitlines()]
         self.assertEqual(rows, ["modem: network report 2 16 s", "refused 1 3 s", "alarm 1 0 s", "modem: call 1 0 s"])
         self.assertIn("no sleep in the last 1 h", self.report((now - 9000, 1, 1, 2, "-", "-", "-", 1, 1, "x"), hours="1"))
+
+    def test_report_says_how_often_the_modem_slept(self) -> None:
+        now, hz = int(time.time()), 19200000
+        path = self.fake(
+            mmcli='echo "modem.generic.state : registered"; echo "modem.generic.access-technologies.value[1] : lte"',
+            qmicli="""case "$*" in
+                *imsa*) printf "[qrtr://0] IMS registration:\\n\\t    Status: 'registering'\\n\\tTechnology: 'wwan'\\n" ;;
+                *slot*) printf "  Physical slot 1:\\n     Card status: present\\n     Slot status: active\\n    Logical slot: 1\\n           ICCID: 8970123\\n  Physical slot 2:\\n     Card status: absent\\n     Slot status: inactive\\n" ;; esac""")
+        old = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        os.environ["PATH"] = path
+        out = self.report(
+            (now - 900, 1000, 100000, 160000, 200 * hz, 0, "-", 1, 1, "alarm"),               # before there was a count
+            (now - 100, 1000, 200000, 260000, 192 * hz, 0, "-", 1, 1, "alarm", 480))
+        self.assertIn("modem asleep: 33 % of that\n  48.0 times a minute: 0.40 s asleep, 0.85 s awake each time\n", out)
+        self.assertTrue(out.endswith("modem, IMS: registering\nmodem, slots: 1: SIM present, active, 2: SIM absent, inactive\n"
+                                     "modem, network: registered, lte\n"), out)
+        self.assertNotIn("8970123", out)
+
+    def network(self, rest: int) -> str:
+        """A phone in the dark with Wi-Fi and mobile data that comes up 2 looks after it was asked for; returns the PATH."""
+        t = self.p.t
+        with open(t / "profile/device.toml", "a") as f:
+            f.write(f"\n[power]\nmobile_data_rest = {rest}\n")
+        self.p.put("sys/class/net/wlan0/operstate", "up")
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("gsm", "activated")
+        self.p.put("wifi", "4 (full)")
+        self.p.put("calls", "")
+        return self.fake(iw=":", mmcli=":", nmcli=f"""
+            case "$*" in
+                *show*--active) s="$(cat {t}/gsm)"; [ -z "$s" ] || echo "u-1:gsm:$s"; [ "$s" != activating ] || echo activated > {t}/gsm ;;
+                *GENERAL*) echo "GENERAL.IP4-CONNECTIVITY:$(cat {t}/wifi)"; echo "GENERAL.IP6-CONNECTIVITY:1 (none)" ;;
+                *down*) echo "$*" >> {t}/calls; echo > {t}/gsm ;;
+                *up*) echo "$*" >> {t}/calls; [ -e {t}/no-network ] || echo activating > {t}/gsm ;;
+            esac""")
+
+    def test_mobile_data_rests_in_the_dark_and_comes_back(self) -> None:
+        path, note = self.network(300), self.p.t / "run/mobile-data"
+        d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1")
+        self.until(lambda: self.p.get("run/level") == "0", "not started")
+        time.sleep(0.3)
+        self.assertEqual(self.p.get("calls"), "", "too early")
+        for how in ("light", "no Wi-Fi", "the daemon ends", "a new daemon"):
+            with self.subTest(how):
+                self.p.put("calls", "")
+                if how != "a new daemon":
+                    self.p.put("proc/uptime", "9000.00 1")
+                    self.until(lambda: "down uuid u-1" in self.p.get("calls") and note.exists(), "mobile data still on")
+                    self.assertEqual(self.p.get("gsm"), "")
+                if how == "light":
+                    self.p.put("sys/class/backlight/panel0/brightness", 500)
+                elif how == "no Wi-Fi":
+                    self.p.put("sys/class/net/wlan0/operstate", "down")
+                elif how == "the daemon ends":
+                    self.end(d)
+                    self.assertIn("up uuid u-1", self.p.get("calls"))
+                    # Killed for good this time, with nobody to ask for the data again.
+                    self.p.put("gsm", "")
+                    note.write_text("u-1\n")
+                    self.p.put("sys/class/net/wlan0/operstate", "up")
+                    self.p.put("sys/class/backlight/panel0/brightness", 500)
+                    continue
+                else:
+                    d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1")
+                self.until(lambda: "up uuid u-1" in self.p.get("calls"), "not asked for")
+                self.p.put("proc/uptime", "9100.00 1")   # the next look
+                self.until(lambda: self.p.get("gsm") == "activated", "not on its way")
+                self.p.put("proc/uptime", "9200.00 1")
+                self.until(lambda: not note.exists(), "not back")
+                # Light, then dark again: the next round.
+                self.p.put("sys/class/net/wlan0/operstate", "up")
+                self.p.put("sys/class/backlight/panel0/brightness", 500)
+                time.sleep(0.3)
+                self.p.put("proc/uptime", "1000.00 1")
+                time.sleep(0.3)
+                self.p.put("sys/class/backlight/panel0/brightness", 0)
+                time.sleep(0.3)
+        self.end(d)
+
+    def test_mobile_data_stays_when_wifi_leads_nowhere_and_by_default(self) -> None:
+        for rest, wifi in ((300, "2 (portal)"), (0, "4 (full)")):
+            with self.subTest(rest=rest):
+                path = self.network(rest)
+                self.p.put("wifi", wifi)
+                d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1")
+                self.until(lambda: self.p.get("run/level") == "0", "not started")
+                self.p.put("proc/uptime", "9000.00 1")
+                self.until(lambda: self.p.get("run/level") == "3", "not dark")
+                time.sleep(0.5)
+                self.assertEqual(self.p.get("calls"), "")
+                self.end(d)
+                self.p.put("profile/device.toml", DEVICE.read_text())
+                self.p.put("proc/uptime", "1000.00 1")
+                (self.p.t / "run/level").unlink()
+
+    def test_a_sleep_ends_when_mobile_data_is_needed_again(self) -> None:
+        self.network(300)
+        (self.p.t / "run").mkdir(exist_ok=True)
+        self.p.put("run/mobile-data", "u-1")   # it rests
+        self.p.put("gsm", "")
+        self.p.put("no-network", "")
+        path = self.fake(dmesg='echo "PM: suspend entry (s2idle)"; echo "qrtr_print_wakeup_reason: src[0x0:0x9] dst[0x1:0x1] [0 0] service[0x3]"')
+        d = self.asleep(True, PATH=path)
+        self.until(lambda: "woken: modem: network report" in self.log(), "not asleep")
+        self.p.put("calls", "")
+        self.p.put("sys/class/net/wlan0/operstate", "down")
+        self.p.put("proc/uptime", "1200.00 1")
+        self.until(lambda: "up uuid u-1" in self.p.get("calls"), "asleep without a network")
+        self.end(d)
+
+    MODEM = """
+import os, socket, struct, sys
+class Modem:   # what a QRTR socket and an IMS service answer
+    def __init__(self, *a): self.queue = []
+    def settimeout(self, t): pass
+    def getsockname(self): return (1, 0)
+    def sendto(self, data, to):
+        f = os.environ["IMS"]
+        if to == (1, 0xfffffffe):
+            assert data == struct.pack("<5I", 10, 0x12, 0, 0, 0)
+            servers = [(0x12, 1, 7, 9), (0x12, 1, 0, 40), (0, 0, 0, 0)]
+            self.queue += [(struct.pack("<5I", 4, *x), to) for x in servers]
+            return
+        assert to == (0, 40), to
+        kind, txn, message, size = struct.unpack("<BHHH", data[:7])
+        assert kind == 0 and size == len(data) - 7
+        ok, more = 0, b""
+        if message == 0x90: more = struct.pack("<BHB", 0x11, 1, 1) + struct.pack("<BHB", 0x19, 1, int(open(f).read()))
+        elif message == 0x8f:
+            tlv, n, value = struct.unpack("<BHB", data[7:])
+            assert (tlv, n) == (0x18, 1)
+            open(f, "w").write(str(value))
+        body = struct.pack("<BHHH", 2, 4, 0, 0) + more
+        self.queue.append((struct.pack("<BHHH", 4, 1, message, 0), to))   # an indication first
+        self.queue.append((struct.pack("<BHHH", 2, txn, message, len(body)) + body, to))
+    def recvfrom(self, n): return self.queue.pop(0)
+socket.AF_QIPCRTR = 42
+socket.socket = Modem
+sys.argv = sys.argv[2:]
+exec(compile(sys.stdin.read(), "ims", "exec"))
+"""
+
+    def test_ims_goes_off_by_the_profile_and_comes_back(self) -> None:
+        t = self.p.t
+        self.p.put("modem.py", self.MODEM)
+        self.p.put("ims", 1)
+        path = self.fake(python3=f'exec "{sys.executable}" "{t}/modem.py" "$@"', mmcli=":", iw=":")
+        env = {"PATH": path, "IMS": f"{t}/ims", "EIDOLON_POWER_NO_SUSPEND": "1"}
+        d = self.daemon(**env)
+        self.until(lambda: self.p.get("run/level") == "0", "not started")
+        time.sleep(0.5)
+        self.assertEqual(self.p.get("ims"), "1", "off without being asked")
+        self.end(d)
+        with open(t / "profile/device.toml", "a") as f:
+            f.write('\n[power]\nmodem_ims = "off"\n')
+        d = self.daemon(**env)
+        self.until(lambda: "IMS in the modem: off\n" in self.log(), "still on")
+        self.assertEqual(self.p.get("ims"), "0")
+        d.kill()
+        d.wait()
+        # Killed: the next one knows, also with the key back at "keep".
+        self.p.put("profile/device.toml", DEVICE.read_text())
+        d = self.daemon(**env)
+        self.until(lambda: self.p.get("ims") == "1", "not on again")
+        self.until(lambda: not (t / "run/ims-was-on").exists(), "not forgotten")
+        self.end(d)
 
     def test_a_stray_wakeup_costs_no_new_start(self) -> None:
         log = self.p.t / "dmesg"
@@ -665,6 +833,18 @@ class PowerTests(unittest.TestCase):
         for private in ("123456789012345", "98765432109876", "Cell"):
             self.assertNotIn(private, out)
         self.assertIn("IMS: (number) --imsa-get-ims-registration-status", out)
+
+    def test_modem_trial_without_ims(self) -> None:
+        path = self.trial_phone()
+        self.p.put("modem.py", self.MODEM)
+        self.p.put("ims", 1)
+        self.fake(python3=f'echo "ims $3" >> "{self.p.t}/calls"; exec "{sys.executable}" "{self.p.t}/modem.py" "$@"')
+        os.environ["IMS"] = f"{self.p.t}/ims"
+        self.addCleanup(os.environ.pop, "IMS")
+        out = self.trial(path, "1", "ims").communicate(timeout=60)[0]
+        self.assertIn("\nims       connected, lte", out)
+        self.assertEqual([x for x in self.p.get("calls").splitlines() if x.startswith("ims")], ["ims off", "ims on"])
+        self.assertEqual(self.p.get("ims"), "1")
 
     def test_modem_trial_ends_with_the_light_and_undoes_after_a_crash(self) -> None:
         path = self.trial_phone()
