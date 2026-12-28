@@ -116,7 +116,9 @@ class LevelTests(ContainerCase):
             self.assertIn(line, once)
             self.assertNotIn(line, each)
         self.assertNotIn("mount", each)
-        self.assertTrue(once.rstrip().endswith("setprop eidolon.apps 1"))
+        once, waits = once.split("on property:sys.cppreopt=requested\n")
+        self.assertIn("setprop sys.cppreopt finished\n", waits)   # else PackageManager waits 100 s
+        self.assertIn("setprop eidolon.apps 1\n", once)
         self.assertTrue(each.rstrip().endswith("start zygote"))
         code = ('running() { true; }; frp() { :; }; bpf_load() { :; }; inside() { shift; echo "$*"; }\n'
                 'touch "$W/isolated"\nprop() { case $1 in eidolon.framework) echo "$AGAIN" ;; *) echo 1 ;; esac; }\nframework\n')

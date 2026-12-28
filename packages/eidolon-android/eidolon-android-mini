@@ -544,6 +544,11 @@ END
     load_exports /data/system/environ/classpath
     setprop eidolon.apps 1
 
+# At a first boot, and here each one is, PackageManager asks for the files of the other
+# slot and waits 100 s for this answer. There are none.
+on property:sys.cppreopt=requested
+    setprop sys.cppreopt finished
+
 on property:eidolon.apps=1
     stop eidolon_binder_stub
     start eidolon_framework_stub

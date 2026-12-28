@@ -39,7 +39,7 @@ window, can send touches to Android.
 It is one container: the audio HAL and the Bluetooth chip each take one client,
 so apps and Arch have to share them. Arch's sound and Bluetooth
 ([SOUND.md](SOUND.md), [BLUETOOTH.md](BLUETOOTH.md)) need only the HAL level.
-Opening an app starts the apps level (up to 4 minutes, about 1 GB of RAM), and
+Opening an app starts the apps level (about a minute, about 1 GB of RAM), and
 `eidolon-power` stops it when no window has been open for `android_unload`
 seconds. That ends zygote and all its children, SurfaceFlinger and the keys;
 the drivers, the sound server and what Arch plays go on. `/data` and the

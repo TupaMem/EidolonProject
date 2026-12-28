@@ -16,7 +16,7 @@ arg = sys.argv[1]
 apk = arg.lower().endswith(".apk")
 name = os.path.basename(arg)
 if subprocess.run(["systemctl", "is-active", "-q", "eidolon-android-apps"], check=False).returncode:
-    notify("Starting Android, up to 4 minutes")
+    notify("Starting Android, about a minute")
 elif apk:
     notify(f"Installing {name}")
 try:
