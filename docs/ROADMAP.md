@@ -48,8 +48,9 @@ tried under Hyprland), `/sys/kernel/oplus_display/{min_fps,adfr_config}`
 1. `eidolon-refreshd` under Hyprland: 60 Hz when idle. Low risk.
 2. Identical frames: measure what still commits on an idle desktop; make
    `eidolon-android-window` drop frames equal to the last one.
-3. LTPO: find in the kernel source what `min_fps` and `adfr_config` do, then
-   try lower values. A wrong value can corrupt the picture until reboot.
+3. LTPO: `min_fps` read in the source, and `eidolon-boost` can lower it when idle
+   ([POWER.md](POWER.md#panel-rate)). Off until it is tried on the phone: a wrong
+   value can corrupt the picture until reboot.
 
 Done when: idle draw is lower by a measured amount and SPR, DPMS and touch
 still work.

@@ -35,6 +35,16 @@ connector = "DSI-1"
 size = "1440x3168"
 scale = 3
 
+[panel.rate]             # eidolon-boost, docs/POWER.md "Panel rate"
+lower_when_idle = "off"  # "on": let a still picture refresh at the idle rate. Not run on the phone yet
+file = "/sys/kernel/oplus_display/min_fps"
+idle = 10                # Hz
+busy = 120               # from a touch or a key to half a second after it
+# Only these are written: the rates that oplus,adfr-min-fps-mapping-table has in each of the panel's
+# modes with h-sync-skew 0 or 1 (dsi-panel-AA569-P-3-A0019-dsc-cmd.dtsi). For 120 the driver takes
+# the top of the 60 and 90 Hz modes.
+values = [120, 30, 10, 5, 1]
+
 [panel.spr]              # eidolon-ui (spr_dodge): DSPP sub-pixel rendering, set through the CRTC property SDE_SPR_INIT_CFG_V2
 # The panel runs "SPR in AP": without this the colours turn green after the first screen off (2026-12-21).
 config = 0x00281127      # DSPP0 + 0x15400 + 0x04, as the bootloader leaves it

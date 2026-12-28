@@ -184,7 +184,7 @@ Read from the code of this repository, LineageOS's kernel (the commit in
 | `lmkd` | end apps when memory runs out | `systemd-oomd` | works on a kernel with cgroup PSI |
 | Cached apps freezer, Doze | stop background apps | `eidolon-app` and systemd's freezer, by hand; the small Android as a whole by `eidolon-power daemon` | Arch apps not automatic yet |
 | zram | memory compressed instead of apps killed | `eidolon-power` sets it up when it starts: half the RAM, zstd | done |
-| SurfaceFlinger's idle refresh rate | fewer frames when nothing moves | `eidolon-refreshd` | written, never run on the phone |
+| SurfaceFlinger's idle refresh rate | fewer frames when nothing moves | `eidolon-refreshd`; [the panel's own rate](#panel-rate) by `eidolon-boost` | written, never run on the phone |
 | Charger HAL, `horae` while charging | charge slower when hot | the kernel's and the charger's own rules only | we do not touch charging |
 
 Ready-made tools, by what is known of them and not tried here: Intel's `thermald` is for Intel's CPUs, and
@@ -567,3 +567,44 @@ pressed, and 1.5 seconds after: the governors react only after frames are lost. 
 above the thermal caps (`max_pwrlevel`, `scaling_max_freq`). touch-shell grabs the touchscreen, so it reports fingers
 to `/run/eidolon-boost.sock` (a datagram with the milliseconds to hold; group `video`). Anything
 else may send the same, for animations that start without a touch.
+
+## Panel rate
+
+Off by default, never run on the phone. The panel can refresh a picture that stands
+still less often by itself, but only down to `/sys/kernel/oplus_display/min_fps`. After
+a start that is 120 and nobody lowered it. With `lower_when_idle = "on"` in
+`[panel.rate]` of the device profile `eidolon-boost` writes 10 half a second after the
+last touch or key, and 120 again at the next one. Read in LineageOS's driver
+(`oplus_adfr.c`) and the panel's device tree:
+
+- **The value is a floor.** Frames that come faster go out at their own rate: the driver
+  itself expects to measure 60 and 120 Hz while the minimum is lower. So a video or an
+  animation without a touch should not slow down.
+- **A write waits for the next frame**, then goes to the panel with it. That is why it
+  comes while a fling or an animation still draws. If nothing draws any more, the panel
+  stays at 120 until something does, a clock's next minute for example.
+- **Only modes with `h-sync-skew` 0 or 1 take it**: 60, 90 and one of the two 120 Hz
+  modes. In the other one (skew 2) the file always says 120 and a write does nothing.
+  The first in the device tree, 120 Hz with skew 0, is marked as preferred, and
+  `eidolon-desktop` asks Hyprland for the preferred one. Not seen: which one the phone
+  is in, as the bootloader may name another.
+- **Only the panel's own values.** The driver sends commands from the mode's table and
+  no others: it rounds up to the next entry, and takes the top one for a value outside.
+  `eidolon-boost` refuses what is not in `values`.
+- After the panel was off or changed its mode the driver is at 120 again, until the next
+  touch. Its guard for a hot or cold panel is not switched on in this panel's device tree.
+
+It is off because a wrong picture after these commands may stay until a restart, and
+the source cannot show how the panel takes them without Android's composer. What it
+saves is not known either. By hand, for one time:
+
+```sh
+echo 1 > /sys/kernel/oplus_display/test_te    # measure the panel's own rate (once)
+echo 10 > /sys/kernel/oplus_display/min_fps   # then move something, and wait
+cat /sys/kernel/oplus_display/min_fps /sys/kernel/oplus_display/test_te
+echo 120 > /sys/kernel/oplus_display/min_fps
+echo 0 > /sys/kernel/oplus_display/test_te    # it costs an interrupt for each refresh
+```
+
+`min_fps` still at 120 after the write means the other 120 Hz mode. To keep it: `"on"` in
+`/usr/lib/eidolon/profile/device.toml` and `systemctl restart eidolon-boost`.

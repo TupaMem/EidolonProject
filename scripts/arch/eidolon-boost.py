@@ -4,16 +4,22 @@
 The governors raise the clocks only after frames have been dropped. Sources: every evdev
 device with keys, and datagrams on /run/eidolon-boost.sock holding "MILLISECONDS" (touch-shell
 grabs the touchscreen, so it has to tell). Every floor expires by itself.
+
+It also tells the panel how rarely it may refresh a picture that stands still, if the
+device profile asks for it ([panel.rate], docs/POWER.md).
 """
-import glob, os, select, signal, socket, struct, sys, time
+import glob, os, select, signal, socket, struct, sys, time, tomllib
 
 KGSL = "/sys/class/kgsl/kgsl-3d0"
 CPUFREQ = "/sys/devices/system/cpu/cpufreq"
 SOCK = "/run/eidolon-boost.sock"
+PROFILE = "/usr/lib/eidolon/profile/device.toml"
 CPU_SHARE = 0.35  # of each cluster's top: enough for the drawer and window animations (measured)
 FLOOR_MHZ = 607
 AFTER = 1.5      # after a lift or a key: flings, animations and app launches still draw
 HELD = 30.0      # a finger that stays; bounds a lost release
+SETTLE = 0.5     # after the same, for the panel: its driver acts on the next frame, so
+                 # while flings and animations still bring some
 EVENT = struct.Struct("qqHHi")
 EV_KEY, BTN_TOUCH = 1, 330
 
@@ -57,6 +63,42 @@ class Cpu:
                 f.write(str(khz))
 
 
+class Panel:
+    """The lowest rate the panel may fall to by itself; frames that come faster are shown as they come."""
+
+    def __init__(self, file, idle, busy):
+        self.file, self.idle, self.busy = file, idle, busy
+        self.on = None
+
+    def set(self, on):
+        if on == self.on:
+            return
+        self.on = on
+        hz = str(self.busy if on else self.idle)
+        try:  # the driver resets it when the panel starts, so what it says counts
+            if read(self.file).strip() != hz:
+                with open(self.file, "w") as f:
+                    f.write(hz)
+        except OSError as e:  # the clocks matter more
+            print(f"panel rate: {e}", file=sys.stderr, flush=True)
+
+
+def panel(path=PROFILE):
+    """From the profile; None if it does not ask for it, or for a rate the panel's modes do not have."""
+    try:
+        with open(path, "rb") as f:
+            rate = tomllib.load(f).get("panel", {}).get("rate", {})
+        if rate.get("lower_when_idle") != "on":
+            return None
+        for hz in (rate["idle"], rate["busy"]):
+            if hz not in rate["values"]:
+                raise ValueError(f"{hz} is not one of {rate['values']}")
+        return Panel(rate["file"], rate["idle"], rate["busy"])
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        print(f"panel rate stays: {e!r}", file=sys.stderr, flush=True)
+        return None
+
+
 def on_events(data, deadlines, source, now):
     for _, _, kind, code, value in EVENT.iter_unpack(data):
         if kind == EV_KEY:
@@ -80,7 +122,10 @@ def has_keys(path):
 
 
 def main():
+    screen = panel()
     if sys.argv[1:] == ["off"]:  # the unit, after a crash
+        if screen:
+            screen.set(True)
         Cpu().set(False)
         return Gpu().set(False)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -110,8 +155,14 @@ def main():
             until = max(deadlines.values(), default=0)
             gpu.set(until > now)
             cpu.set(until > now)
+            wait = min(until - now, 1) if until > now else None
+            if screen:
+                moving = until - now - (AFTER - SETTLE)
+                screen.set(moving > 0)
+                if moving > 0:
+                    wait = min(wait, moving)
             # while boosted, look again soon: the thermal cap may move
-            ready, _, _ = select.select([sock, *devices], [], [], min(until - now, 1) if until > now else None)
+            ready, _, _ = select.select([sock, *devices], [], [], wait)
             now = time.monotonic()
             for r in ready:
                 if r is sock:
@@ -123,6 +174,8 @@ def main():
                     deadlines.pop(devices.pop(r), None)
                     os.close(r)
     finally:
+        if screen:
+            screen.set(True)
         gpu.set(False)
         cpu.set(False)
 
