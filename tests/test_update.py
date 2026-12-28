@@ -169,6 +169,13 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((self.t / "asked").read_text().splitlines(),
                          ["start --no-block eidolon-update@check.service", "start --no-block eidolon-update@install.service"])
 
+    def test_the_socket_starts_the_one_that_reads_it(self):
+        # systemd names the service of an Accept=yes socket after the socket
+        for sock in PKG.parent.glob("*/*.socket"):
+            if "Accept=yes" in sock.read_text():
+                service = sock.with_name(sock.stem + "@.service").read_text()
+                self.assertIn("StandardInput=socket", service, sock.name)
+
 
 if __name__ == "__main__":
     unittest.main()

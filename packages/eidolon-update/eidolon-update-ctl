@@ -1,6 +1,6 @@
 #!/bin/sh
 # What the desktop user may ask of eidolon-update, one word on the socket
-# eidolon-update.socket: "check" or "install". What gets installed is not theirs to
+# eidolon-update-ctl.socket: "check" or "install". What gets installed is not theirs to
 # say: it comes from Arch's mirrors and our own release. The answer is only that it
 # started; eidolon-update status tells the rest.
 IFS= read -r cmd || exit 1
