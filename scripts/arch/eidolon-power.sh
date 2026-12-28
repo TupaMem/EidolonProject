@@ -1030,7 +1030,9 @@ modem_says() {  # only read, a few words; nothing about the person, the SIM or t
         /Slot status:/ { out = out (out ? ", " : "") n ": SIM " c ", " $3 }
         END { print out }')"
     echo "modem, slots: ${l:-no answer}"
-    ! command -v mmcli > /dev/null || echo "modem, network: $(mm_network)"
+    command -v mmcli > /dev/null || return 0
+    l="$(mm_network)"; [ "$l" != ", " ] || l="no answer"
+    echo "modem, network: $l"
 }
 
 report() {  # HOURS
