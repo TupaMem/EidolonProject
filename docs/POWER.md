@@ -584,6 +584,38 @@ The first light thaws them. While a PC is connected over USB the phone does not
 suspend, so USB keeps working. A sleep inhibitor, a call and sound hold the apps
 awake as they do the phone; when one of them starts later, it thaws them. Apps that the shell starts inside the compositor's unit are not frozen.
 
+## Small wakeups
+
+A core goes into its deep state only when nothing wakes it for a while, and a cluster
+needs about 9 ms. So each of these costs little by itself, and all of them stand in the way of
+"Deep sleep of the cores". Changed on 2026-12-28 from the source; **none of it was run on
+the phone and no gain was measured.** `eidolon-power measure 60` before and after shows the
+times a second a core falls asleep.
+
+| What woke the phone | Now | What it costs |
+|---|---|---|
+| `eidolon-klog`: `dmesg -w`, `grep` and `awk` for each line, about 30 a second | reads `/dev/kmsg` every 5 s, all new lines at once | after a hang the last 5 s are missing in `/var/log/eidolon/kernel.log` |
+| journald: the same lines once more | `ReadKMsg=no`: the kernel log is not in the journal | `journalctl -k` is empty; `dmesg`, `kernel.log` and `eidolon-logs` have it |
+| the Wi-Fi firmware's log, about two messages a second to nobody | `gEnablefwlog=0` in the driver's file; the driver passes it on to the firmware (`cnss_set_fw_log_mode`) | no firmware log when Wi-Fi itself is to be debugged |
+| `eidolon-composer`: 10 looks a second for new Android windows | waits for the change of `eidolon.displays` | nothing known |
+| hyprphone: the system monitor's figures every 3 s, `mmcli` every 10 s | only while somebody shows them; on ModemManager's signals | the bare signal strength is up to 10 s late, as before |
+
+**Looking for a hang:** `dmesg -w` over SSH ([LIVE_MODE.md](LIVE_MODE.md)) has every line at once as
+before; it asks the kernel and neither of the two above. A hang loses nothing there.
+
+Back to the old way, each by itself:
+
+```sh
+# the kernel log every second (or: which seconds a hang may take)
+sudo systemctl edit eidolon-klog     # [Service] Environment=EIDOLON_KLOG_EVERY=1
+# the kernel log in the journal
+echo -e '[Journal]\nReadKMsg=yes' | sudo tee /etc/systemd/journald.conf.d/zz-kmsg.conf && sudo systemctl restart systemd-journald
+```
+
+The firmware's log is `driver_ini` in `[wifi]` of the profile. It is written when the root image
+is made, so it takes a new image. The composer is a binary of the release
+`android-tools`, so it takes `eidolon-android-fetch` too.
+
 ## Commands
 
 ```sh

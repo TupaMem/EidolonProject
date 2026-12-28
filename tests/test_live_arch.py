@@ -531,7 +531,7 @@ class MicroSystemTests(unittest.TestCase):
     def test_root_carries_them(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
         for want in ('"respawn /usr/local/bin/eidolon-klog"', '"once /usr/local/bin/eidolon-firstboot"',
-                     "eidolon-firstboot.service", "eidolon-klog.service", "Storage=volatile",
+                     "eidolon-firstboot.service", "eidolon-klog.service", "Storage=volatile", "ReadKMsg=no",
                      "usr/lib/eidolon/release.build", "IgnorePkg = linux-aarch64 linux-firmware",
                      "-zlz4hc,12 -C65536 -Eztailpacking",
                      "s/^#*PasswordAuthentication .*/PasswordAuthentication yes/"):
@@ -547,6 +547,20 @@ class MicroSystemTests(unittest.TestCase):
         for want in ('--stage2 "$REPO/ci/live/stage2/init"', "eidolon-firstboot --now", "eidolon-logs -",
                      "max-download-size", "--no-coproc", '--root "$ROOT"'):
             self.assertIn(want, arch)
+
+    def test_profile_sets_the_wifi_drivers_file(self) -> None:
+        s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
+        read = next(l for l in s.splitlines() if l.startswith("WIFI_INI="))
+        block = s[s.index('    if [ -n "$WIFI_INI" ]; then'):s.index('    if [ -n "$TURNIP_ZIP" ]; then')]
+        self.assertNotIn("'", block)   # it runs inside bash -c '...'
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "wlan/peach/WCNSS_qcom_cfg.ini"
+            ini.parent.mkdir(parents=True)
+            ini.write_text("# gEnablefwlog=1 is the default\ngEnablefwlog=1\ngEnablefwlogX=1\n gEnablefwlog = 2\nEND\n")
+            subprocess.run(["bash", "-euc", f"{read}\nfw={tmp}\n{block}"], check=True, capture_output=True, env={
+                **os.environ, "DEVICE_PROFILE": str(ROOT / "profiles/device/oneplus-dodge.toml"),
+                "SOC_PROFILE": str(ROOT / "profiles/soc/sm8750.toml")})
+            self.assertEqual(ini.read_text(), "gEnablefwlog=0\n# gEnablefwlog=1 is the default\ngEnablefwlogX=1\nEND\n")
 
     def test_monolithic_image_is_the_default(self) -> None:
         arch = (ROOT / "scripts/live/eidolon-live-arch.sh").read_text()

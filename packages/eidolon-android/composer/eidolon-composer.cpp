@@ -49,6 +49,7 @@ using ndk::ScopedAStatus;
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "eidolon-composer", __VA_ARGS__)
 #define ERR(...) __android_log_print(ANDROID_LOG_ERROR, "eidolon-composer", __VA_ARGS__)
 
+#include "property_watch.h"
 #include "window_link.h"
 
 static const char* kSock = "/mnt/eidolon/sock/display";
@@ -116,8 +117,22 @@ class Client : public c3::BnComposerClient {
         vsync_ = std::thread([this] { vsyncLoop(); });
     }
     ~Client() override {
-        stop_ = true;
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            stop_ = true;
+        }
+        wake_.notify_one();
         if (vsync_.joinable()) vsync_.join();
+    }
+
+    // A window may have come or gone: the thread that sends the ticks looks at
+    // eidolon.displays again.
+    void look() {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            look_ = true;
+        }
+        wake_.notify_one();
     }
 
     ScopedAStatus registerCallback(const std::shared_ptr<c3::IComposerCallback>& cb) override {
@@ -132,6 +147,7 @@ class Client : public c3::BnComposerClient {
         // registerCallback returns, so send the hotplug before returning.
         if (v >= 3) cb->onHotplugEvent(0, gc::DisplayHotplugEvent::CONNECTED);
         else cb->onHotplug(0, true);
+        look();
         return ScopedAStatus::ok();
     }
 
@@ -333,8 +349,8 @@ class Client : public c3::BnComposerClient {
     void vsyncLoop() {
         int64_t next = now_ns();
         while (!stop_) {
-            // Nobody asks for ticks (a still or dark screen): look for new windows
-            // ten times a second instead of waking at the panel's rate.
+            // Nobody asks for ticks (a still or dark screen): sleep until somebody
+            // does, or until a window comes or goes.
             {
                 std::unique_lock<std::mutex> l(mu_);
                 auto ticking = [this] {
@@ -342,12 +358,17 @@ class Client : public c3::BnComposerClient {
                         if (dp.vsync) return true;
                     return false;
                 };
-                if (!wake_.wait_for(l, std::chrono::milliseconds(100), ticking)) {
+                wake_.wait(l, [&] { return stop_ || look_ || ticking(); });
+                if (stop_) return;
+                if (look_ && cb_) {
+                    look_ = false;
                     auto cb = cb_;
                     l.unlock();
-                    if (cb) plug(cb);
+                    plug(cb);
                     continue;
                 }
+                look_ = false;  // no callback yet: registerCallback asks again
+                if (!ticking()) continue;
             }
             int64_t at, panel;
             window_.panel(&at, &panel);
@@ -364,7 +385,6 @@ class Client : public c3::BnComposerClient {
             }
             if (cb)
                 for (auto id : on) cb->onVsync(id, next, kVsync);
-            if (cb && ++tick_ % 12 == 0) plug(cb);
         }
     }
 
@@ -393,12 +413,12 @@ class Client : public c3::BnComposerClient {
     }
 
     static constexpr int kDisplays = 8;  // eidolon-android-window has as many windows
-    unsigned tick_ = 0;
     std::mutex mu_;
     std::condition_variable wake_;
     std::map<int64_t, Display> displays_;
     std::shared_ptr<c3::IComposerCallback> cb_;
     std::thread vsync_;
+    bool look_ = false;  // look() was called
     std::atomic<bool> stop_{false};
     int64_t next_layer_ = 0;
     Window window_{kSock};
@@ -406,7 +426,17 @@ class Client : public c3::BnComposerClient {
 
 class Composer : public c3::BnComposer {
   public:
-    Composer(int32_t w, int32_t h, int32_t dpi) : w_(w), h_(h), dpi_(dpi) {}
+    Composer(int32_t w, int32_t h, int32_t dpi) : w_(w), h_(h), dpi_(dpi) {
+        // It lives as long as the process does.
+        std::thread([this] {
+            watch_property("eidolon.displays", [this] {
+                mu_.lock();
+                auto c = client_.lock();
+                mu_.unlock();
+                if (c) c->look();
+            });
+        }).detach();
+    }
     ScopedAStatus createClient(std::shared_ptr<c3::IComposerClient>* out) override {
         std::lock_guard<std::mutex> l(mu_);
         auto c = client_.lock();
@@ -425,7 +455,7 @@ class Composer : public c3::BnComposer {
   private:
     int32_t w_, h_, dpi_;
     std::mutex mu_;
-    std::weak_ptr<c3::IComposerClient> client_;
+    std::weak_ptr<Client> client_;
 };
 
 int main(int argc, char** argv) {

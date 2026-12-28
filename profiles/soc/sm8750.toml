@@ -21,6 +21,10 @@ fake_connectors = ["Virtual-1", "Virtual-2"]
 
 [wifi]
 interface = "wlan0"
+# Settings of the driver's own file (WCNSS_qcom_cfg.ini), changed when the root image is made
+# (make_live_rootfs.sh). The firmware keeps its log to itself: about twice a second it woke
+# the processor for messages that nobody here reads (docs/POWER.md).
+driver_ini = ["gEnablefwlog=0"]
 
 # Bluetooth (eidolon-bt.py reads this one itself; docs/BLUETOOTH.md). The chip is
 # behind the vendor's HAL, which hal_bluetooth of eidolon-android's profile starts.

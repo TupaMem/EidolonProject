@@ -127,6 +127,100 @@ class VsyncTests(unittest.TestCase):
         self.assertEqual(out, ["108397", "108433", "108333", "108333", "900000"])
 
 
+# Stand-ins for Android's properties and callbacks around the composer's own loop.
+PROPERTIES = r"""
+#pragma once
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <stdint.h>
+#include <string.h>
+#define PROP_VALUE_MAX 92
+struct prop_info { uint32_t serial = 0; std::string v; };
+inline std::mutex pm; inline std::condition_variable pc;
+inline prop_info displays; inline uint32_t all = 7; inline bool exists = false; inline int waits = 0;
+inline const prop_info* __system_property_find(const char*) { std::lock_guard l(pm); return exists ? &displays : nullptr; }
+inline int __system_property_get(const char*, char* o) { std::lock_guard l(pm); strcpy(o, displays.v.c_str()); return 0; }
+inline bool __system_property_wait(const prop_info* p, uint32_t old, uint32_t* out, const timespec* t) {
+    std::unique_lock l(pm); waits++;
+    const uint32_t& s = p ? p->serial : all;
+    if (!pc.wait_for(l, std::chrono::seconds(t->tv_sec), [&] { return s != old; })) return false;
+    *out = s; return true;
+}
+inline void setprop(const char* v) { { std::lock_guard l(pm); displays.v = v; displays.serial += 2; all++; exists = true; } pc.notify_all(); }
+"""
+LOOP = r"""
+#include <atomic>
+#include <chrono>
+#include <map>
+#include <memory>
+#include <thread>
+#include <vector>
+#include <stdio.h>
+#include <stdlib.h>
+#define LOG(...)
+#define ERR(...)
+#include "property_watch.h"
+#include "window_link.h"
+namespace gc { enum class DisplayHotplugEvent { CONNECTED, DISCONNECTED }; }
+namespace c3 { struct IComposerCallback {
+    std::atomic<int> ticks{0}, plugs{0}, unplugs{0};
+    void onVsync(int64_t, int64_t, int32_t) { ticks++; }
+    void onHotplugEvent(int64_t, gc::DisplayHotplugEvent e) { (e == gc::DisplayHotplugEvent::CONNECTED ? plugs : unplugs)++; }
+}; }
+struct Display { int32_t width, height, dpi; uint32_t stride; std::map<int, int> a, b; int c; int d; bool vsync; };
+struct FakeWindow { void panel(int64_t* a, int64_t* p) { *a = *p = 0; } void forget(uint32_t) {} };
+struct Client {
+    Client() { displays_[0] = {}; vsync_ = std::thread([this] { vsyncLoop(); }); }
+    ~Client() DESTRUCTOR
+    LOOK
+    static constexpr int32_t kVsync = 8333333;
+    Display* find(int64_t d) { auto it = displays_.find(d); return it == displays_.end() ? nullptr : &it->second; }
+    void ticks(bool on) { { std::lock_guard<std::mutex> l(mu_); displays_[0].vsync = on; } wake_.notify_one(); }
+    BODY
+    static constexpr int kDisplays = 8;
+    std::mutex mu_; std::condition_variable wake_; std::map<int64_t, Display> displays_;
+    std::shared_ptr<c3::IComposerCallback> cb_; std::thread vsync_; bool look_ = false; std::atomic<bool> stop_{false};
+    FakeWindow window_;
+};
+int main() {
+    auto nap = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    auto cb = std::make_shared<c3::IComposerCallback>();
+    auto* c = new Client;
+    std::thread([&] { watch_property("eidolon.displays", [&] { c->look(); }); }).detach();
+    setprop("2"); nap(100);
+    printf("%d ", int(cb->plugs));                  // nobody to tell yet
+    { std::lock_guard<std::mutex> l(c->mu_); c->cb_ = cb; } c->look(); nap(50);
+    printf("%d ", int(cb->plugs));                  // the callback came: told of display 1
+    setprop("6"); nap(50); printf("%d ", int(cb->plugs));
+    int before = waits; nap(400); printf("%d ", waits - before);   // nothing happens: nobody wakes
+    c->ticks(true); nap(200); setprop("4"); nap(50);
+    printf("%d %d ", cb->ticks > 10, int(cb->unplugs));            // ticks go on, and a window that closes meanwhile
+    c->ticks(false); nap(50); int t = cb->ticks; nap(100); printf("%d ", cb->ticks - t);
+    { std::lock_guard<std::mutex> l(c->mu_); } delete c; printf("end"); fflush(stdout); _exit(0);
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("g++"), "no C++ compiler")
+class WindowsComeAndGoTests(unittest.TestCase):
+    def test_the_composer_sleeps_until_a_window_comes_or_goes(self):
+        src = (LINK.parent / "eidolon-composer.cpp").read_text()
+        def cut(a, b):
+            i = src.index(a)
+            return src[i:src.index(b, i)]
+        code = LOOP.replace("DESTRUCTOR", cut("~Client() override {", "    // A window may have come").split("override ", 1)[1])
+        code = code.replace("LOOK", cut("void look() {", "    ScopedAStatus registerCallback"))
+        code = code.replace("BODY", cut("void vsyncLoop() {", "    static constexpr int kDisplays"))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "sys").mkdir()
+            (Path(tmp) / "sys/system_properties.h").write_text(PROPERTIES)
+            (Path(tmp) / "t.cpp").write_text(code)
+            subprocess.run(["g++", "-std=c++17", "-Wall", "-pthread", f"-I{tmp}", f"-I{LINK.parent}", "-o", f"{tmp}/t", f"{tmp}/t.cpp"], check=True)
+            out = subprocess.run([f"{tmp}/t"], capture_output=True, text=True, timeout=20).stdout
+        self.assertEqual(out, "0 1 2 0 1 1 0 end")
+
+
 class CtlTests(unittest.TestCase):
     def ask(self, line):
         with tempfile.TemporaryDirectory() as tmp:

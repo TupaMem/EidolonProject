@@ -146,7 +146,9 @@ DEVICE_PROFILE="$REPO_DIR/profiles/device/${EIDOLON_DEVICE:-oneplus-dodge}.toml"
 [ -f "$DEVICE_PROFILE" ] || die "no $DEVICE_PROFILE"
 SOC_PROFILE="$REPO_DIR/profiles/soc/$(sed -n 's/^soc = "\([a-z0-9._-]*\)".*/\1/p' "$DEVICE_PROFILE" | head -n 1).toml"
 [ -f "$SOC_PROFILE" ] || die "no SoC profile for $DEVICE_PROFILE"
-export DEVICE_PROFILE SOC_PROFILE
+# [wifi] driver_ini: "NAME=VALUE" settings put into the Wi-Fi driver's own file.
+WIFI_INI="$(sed -n 's/^driver_ini = \[\([^]]*\)\].*/\1/p' "$DEVICE_PROFILE" "$SOC_PROFILE" | head -n 1 | tr -d '" ' | tr ',' '\n')"
+export DEVICE_PROFILE SOC_PROFILE WIFI_INI
 export RELEASE_BUILD EIDOLON_ROOT_TRIM EROFS_OPTS FIRSTBOOT_PKGS OLD_NAMES_ROOT
 export STAGING ARCH_TARBALL STOCK_DIR SSH_PUBKEY OUT TURNIP_ZIP MODULES_DIR EIDOLON_SETUP FIRMWARE_DIR ARCH_SCRIPTS QCOM_TOOLS EIDOLON_UI_BIN EIDOLON_LOCAL_PKGS
 
@@ -230,6 +232,15 @@ fakeroot -- bash -Eeuo pipefail -c '
         done < <(cd "$src" && find . -type f)
         echo "[+] firmware: $n files from ${src#"$STOCK_DIR/"}"
     done
+    # Our settings of the Wi-Fi driver, first in its file: it stops reading at "END".
+    if [ -n "$WIFI_INI" ]; then
+        while read -r f; do
+            for kv in $WIFI_INI; do
+                sed -i -e "1i $kv" -e "/^[[:space:]]*${kv%%=*}[[:space:]]*=/d" "$f"
+            done
+            echo "[+] Wi-Fi driver: $WIFI_INI in ${f#"$fw/"}"
+        done < <(find "$fw" -name WCNSS_qcom_cfg.ini -type f)
+    fi
 
     if [ -n "$TURNIP_ZIP" ]; then
         mkdir -p "$root/opt/eidolon-turnip"
@@ -426,7 +437,8 @@ MARK
     printf "[Unit]\nDescription=eidolon input boost for the GPU\nConditionPathExists=/sys/class/kgsl/kgsl-3d0/min_clock_mhz\nConditionPathExists=/usr/bin/python3\n\n[Service]\nExecStart=/usr/local/bin/eidolon-boost\nExecStopPost=/usr/local/bin/eidolon-boost off\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n" \
         > "$u/eidolon-boost.service"
     ln -sf ../eidolon-boost.service "$u/multi-user.target.wants/eidolon-boost.service"
-    printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n" > "$root/etc/systemd/journald.conf.d/eidolon.conf"
+    # Without the kernel log, which eidolon-klog keeps: journald woke up for each line.
+    printf "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\nReadKMsg=no\n" > "$root/etc/systemd/journald.conf.d/eidolon.conf"
     # Android-like resource control with upstream systemd: the user manager
     # gets MemoryHigh/MemoryMax; oomd watches its memory pressure and kills
     # the leaf cgroup (needs cgroup PSI; the stock kernel disables it via
