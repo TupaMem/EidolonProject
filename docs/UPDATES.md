@@ -29,9 +29,11 @@ never pushed cannot be compared.
 | `eidolon-update status` | JSON, without root or network |
 | `eidolon-update check` | looks at the three sources; pacman's own lists stay as they are |
 | `eidolon-update install` | updates; log in `/run/eidolon-update/log` |
+| `eidolon-update tools` | installs the compilers for a build of the shell's own programs; answers when done |
+| `eidolon-update tools-off` | removes them again, unless they were the owner's |
 
 The desktop user has no login session for polkit to ask, so, as with the small Android, a
 socket stands between (`/run/eidolon-update.sock`, group `video`; the command uses it by
 itself when it is not root). It takes the words
-`check` and `install` and nothing else: what is installed is not the asker's to choose.
+`check`, `install`, `tools` and `tools-off` and nothing else: what is installed is not the asker's to choose.
 What has to start again afterwards (`last.restart`: `android`, `session`) is told, not done.

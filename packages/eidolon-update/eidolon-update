@@ -4,6 +4,8 @@
     eidolon-update status    JSON: the release, our packages, what the last check found
     eidolon-update check     look for newer packages and a newer image
     eidolon-update install   update Arch and our packages in one go
+    eidolon-update tools     install the compilers for a build of the shell's own programs
+    eidolon-update tools-off remove them again, if "tools" put them in
 
 Three things have versions of their own (docs/UPDATES.md): Arch's packages (its
 mirrors), our packages (the release "eidolon-packages" on GitHub, checked against
@@ -48,6 +50,9 @@ IMAGE_PARTS = {
     "profile": ("profiles/",),
     "android": ("scripts/lib/android-images.sh", "scripts/host/eidolon-android-images.sh"),
 }
+# For hyprphone's keyboard, gestures and Hyprland plugin (rust brings gcc). The
+# installer takes the same ones (scripts/arch/eidolon-desktop.sh).
+TOOLS = ("rust", "pkgconf")
 # What runs on with its old files until it is started again.
 RESTART = {
     "android": ("eidolon-android", "eidolon-android-window", "eidolon-bluetooth"),
@@ -316,18 +321,42 @@ def install(state: State) -> None:
             state.put(step="android-tools")
             if subprocess.run([fetcher], stdout=log, stderr=log, check=False).returncode:
                 raise Failed("eidolon-android-fetch")
-        if LIVE.exists():   # the cache is RAM there
-            for f in CACHE.glob("*.pkg.tar.*"):
-                f.unlink(missing_ok=True)
+        clean_cache()
         print("done", file=log)
     state.put(last={"time": int(time.time()), "count": len(changed),
                     "restart": [k for k, names in RESTART.items() if set(names) & set(changed)]}, download=0)
 
 
+def tools(state: State) -> None:
+    """About 0.9 GB, and the root is in RAM: they are there only while something is built."""
+    if "rust" in installed():   # the owner's own
+        return
+    (RUN / "tools").touch()
+    # Without -y: a newer compiler alone would be a partial upgrade.
+    try:
+        run("pacman", "-S", "--needed", "--noconfirm", "--asdeps", *TOOLS)
+    finally:
+        clean_cache()
+
+
+def tools_off(state: State) -> None:
+    if not (RUN / "tools").exists():
+        return
+    if have := [n for n in TOOLS if n in installed()]:
+        run("pacman", "-Rs", "--noconfirm", *have)
+    (RUN / "tools").unlink()
+
+
+def clean_cache() -> None:
+    if LIVE.exists():   # the cache is RAM there
+        for f in CACHE.glob("*.pkg.tar.*"):
+            f.unlink(missing_ok=True)
+
+
 def ask(what: str) -> int:
     try:
         with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(30)
+            s.settimeout(1800 if what in ("tools", "tools-off") else 30)   # those answer when done
             s.connect("/run/eidolon-update.sock")
             s.sendall(f"{what}\n".encode())
             return 0 if s.recv(16).startswith(b"ok") else 1
@@ -341,7 +370,8 @@ def main() -> int:
     if what == "status":
         print(json.dumps(status()))
         return 0
-    if what not in ("check", "install"):
+    work = {"check": check, "install": install, "tools": tools, "tools-off": tools_off}
+    if what not in work:
         print(__doc__, file=sys.stderr)
         return 2
     if os.geteuid() and not ENV("EIDOLON_UPDATE_TEST"):
@@ -356,7 +386,7 @@ def main() -> int:
         state = State()
         state.put(busy=what, step="", failed="", runs=state.d.get("runs", 0) + 1)
         try:
-            {"check": check, "install": install}[what](state)
+            work[what](state)
         except (Failed, OSError, subprocess.SubprocessError) as e:
             print(f"eidolon-update: {e}", file=sys.stderr)
             state.put(failed=str(e) or type(e).__name__)

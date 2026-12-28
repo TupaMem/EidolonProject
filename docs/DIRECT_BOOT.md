@@ -292,13 +292,14 @@ the GPU node stayed root-only so Hyprland's Zink failed, and `/dev/input/event7`
 stayed root-only so the touchpanel was missing). `eidolon-desktop run`
 and `COMPOSITOR=` in `/etc/eidolon/desktop` remain the manual helper.
 The set **hyprland** is always offered (it names no `eidolon-*` package).
-After its packages (`hyprland`, the shell's repository packages, `base-devel`)
+After its packages (`hyprland`, the shell's repository packages)
 are installed, `eidolon-desktop setup hyprland` downloads hyprphone from
 `https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
 --no-packages --no-autologin --scale 3` as the account user. The install
 script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the
 hyprphone config, builds its on-screen keyboard, touch gestures and rescue
-picker with `cargo` (hence `rust` in the set) and clones the repository with
+picker with `cargo` and its Hyprland plugin with `g++` (`rust` and `pkgconf`
+are installed for the build only and removed after it: 0.9 GB of RAM) and clones the repository with
 `git` into `~/.local/share/hyprphone/source` for its updater (Settings > About >
 Shell Update, or `hyprphone-update`); the gesture daemon reads touches through
 the `input` group that `eidolon-desktop` gives the account, and its battery icon

@@ -1,6 +1,7 @@
 """packages/: Arch packages of the full OS, tested without a phone."""
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
@@ -959,8 +960,42 @@ screen off; screen on
                 z.writestr("apex_manifest.pb", b"\n\x0ecom.google.gms\x10\x01")
                 z.writestr("apex_payload.img", b"image")
             r = self.lib("apexes\n", env)
-            name, _, path, part = r.stdout.strip().split("\t")
+            name, file, path, part = r.stdout.strip().split("\t")
             self.assertEqual((name, path, part), ("com.google.gms", "/product/apex/gms.apex", "PRODUCT"), r.stderr)
+            self.assertEqual(file, str(d / "gms.apex"))   # mounted out of itself, no copy in RAM
+
+    @unittest.skipUnless(shutil.which("bsdtar"), "apexes() unpacks with bsdtar")
+    def test_an_apex_is_in_ram_once_at_most(self):
+        image = bytes(range(256)) * 64
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            env = self.android_root(t)
+            d = t / "android/rootfs/system/apex"
+            d.mkdir(parents=True, exist_ok=True)
+            inner = io.BytesIO()
+            with zipfile.ZipFile(inner, "w") as z:
+                z.writestr("apex_manifest.pb", b"\n\x03art\x10\x01", zipfile.ZIP_DEFLATED)
+                info = zipfile.ZipInfo("apex_payload.img")
+                info.extra = b"\x35\xd9\x05\x00\x00\x10\x00\x00\x00"   # zipalign's padding
+                z.writestr(info, image)
+            with zipfile.ZipFile(d / "x.capex", "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("apex_manifest.pb", b"\n\x03art\x10\x01")
+                z.writestr("original_apex", inner.getvalue())
+            old = t / "android/mini/apex/x.img"
+            old.parent.mkdir(parents=True, exist_ok=True)
+            old.touch()
+            r = self.lib('apexes\napex_payload "$W/apex/x.apex"\napex_payload "$R/system/apex/x.capex" || echo none\n', env)
+            line, at, none = r.stdout.splitlines()
+            unpacked = t / "android/mini/apex/x.apex"
+            self.assertEqual(line.split("\t"), ["art", str(unpacked), "/system/apex/x.capex", "SYSTEM"], r.stderr)
+            self.assertEqual(unpacked.read_bytes(), inner.getvalue())
+            self.assertFalse(old.exists())
+            offset, size = map(int, at.split())
+            self.assertEqual(unpacked.read_bytes()[offset:offset + size], image)
+            self.assertEqual(none, "none")
+        s = (self.PKG / "eidolon-android-mini").read_text()
+        self.assertNotIn("unzip -p", s)   # Android takes the copy that start made
+        self.assertIn("mount -o bind /mnt/eidolon/apex /data/apex/eidolon", s)
 
     def test_the_machines_own_settings_win(self):
         with tempfile.TemporaryDirectory() as temp:

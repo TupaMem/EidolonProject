@@ -588,16 +588,15 @@ class DesktopSetTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             pkgs = r.stdout.split()
             for want in ("hyprland", "quickshell", "matugen", "ttf-material-symbols-variable",
-                         "seatd", "uwsm", "base-devel", "qt6-5compat",
-                         # hyprphone's install.sh builds its keyboard, gestures and
-                         # rescue picker with cargo (git comes with the base set)
-                         "rust",
+                         "seatd", "uwsm", "qt6-5compat",
                          # the status bar battery icon (D-Bus starts upowerd on demand)
                          "upower",
                          # night light; screenshots and drawing on them
                          "hyprsunset", "grim", "swappy", "eidolon-aquamarine"):
                 self.assertIn(want, pkgs)
             self.assertNotIn("pipewire", pkgs)
+            # The compilers come only for hyprphone's build (eidolon-desktop).
+            self.assertFalse({"rust", "base-devel"} & set(pkgs))
             self.assertNotIn("eidolon-turnip-kgsl", pkgs)
 
     def test_desktop_sets_always_show(self) -> None:
@@ -720,6 +719,19 @@ class DesktopSetTests(unittest.TestCase):
         self.assertIn('chown -R "$user" "$src"', fn)
         self.assertLess(fn.index('chown -R "$user" "$src"'),
                         fn.index('runuser -u "$user" -- env HOME="$home" USER="$user"'))
+
+    def test_compilers_leave_after_the_shells_build(self) -> None:
+        src = self.DESKTOP.read_text()
+        fns = src[src.index("BUILD_TOOLS=("):src.index("# The shell is installed by hyprphone")]
+        for have, want in ((False, ["-S --needed --noconfirm --asdeps rust pkgconf", "-Rs --noconfirm rust pkgconf"]), (True, [])):
+            with tempfile.TemporaryDirectory() as d:
+                r = subprocess.run(["bash", "-euc", 'command() { [ "$2" != cargo ] || return "$NO"; builtin command "$@"; }\n'
+                                    'pacman() { echo "$*"; }\nrm() { :; }\ndie() { exit 1; }\n' + fns +
+                                    "build_tools >&3; build_tools_off >&3"], env={"PATH": os.environ["PATH"], "NO": "0" if have else "1"},
+                                   stdout=subprocess.PIPE, text=True, preexec_fn=lambda: os.dup2(1, 3), close_fds=False)
+            self.assertEqual([l for l in r.stdout.splitlines() if l.startswith("-")], want)
+        u = (ROOT / "packages/eidolon-update/eidolon-update").read_text()
+        self.assertIn('TOOLS = ("rust", "pkgconf")', u)   # the same ones
 
     def test_root_and_host_carry_it(self) -> None:
         s = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()

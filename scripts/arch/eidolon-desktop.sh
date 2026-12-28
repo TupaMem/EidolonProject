@@ -112,6 +112,29 @@ udev_refresh() {
     udevadm trigger --action=add --subsystem-match=backlight 2>/dev/null || true
 }
 
+# hyprphone builds its keyboard, gestures and Hyprland plugin here. The compilers
+# are about 0.9 GB, in RAM on a live root: they stay only if they were there
+# before. eidolon-update brings them back for a build after an update (TOOLS there).
+BUILD_TOOLS=(rust pkgconf)
+build_tools() {
+    local n
+    ! command -v cargo >/dev/null || return 0
+    echo "installing for the build: ${BUILD_TOOLS[*]}"
+    for n in 1 2 3; do
+        if pacman -S --needed --noconfirm --asdeps "${BUILD_TOOLS[@]}"; then
+            BUILD_TOOLS_ADDED=1
+            [ ! -e /etc/eidolon-live ] || rm -f /var/cache/pacman/pkg/*.pkg.tar.*
+            return 0
+        fi
+        sleep 5
+    done
+    die "cannot install ${BUILD_TOOLS[*]}"
+}
+build_tools_off() {
+    [ -n "${BUILD_TOOLS_ADDED:-}" ] || return 0
+    pacman -Rs --noconfirm "${BUILD_TOOLS[@]}" || echo "eidolon-desktop: the build tools stay: pacman could not remove them" >&2
+}
+
 # The shell is installed by hyprphone's own install.sh from GitHub, as the
 # desktop user. Its repository packages come with the hyprland set.
 hyprphone_setup() {
@@ -122,6 +145,7 @@ hyprphone_setup() {
     echo "hyprphone: $HYPRPHONE_URL"
     curl -fsSL --retry 3 --connect-timeout 15 -o "$tmp/hyprphone.tar.gz" "$HYPRPHONE_URL" ||
         die "cannot download hyprphone: $HYPRPHONE_URL"
+    build_tools
     tar -xzf "$tmp/hyprphone.tar.gz" -C "$tmp" || die "cannot unpack hyprphone"
     inst="$(find "$tmp" -maxdepth 3 -name install.sh -type f -print -quit)"
     [ -n "$inst" ] || die "no hyprphone install.sh in the archive"
@@ -133,14 +157,15 @@ hyprphone_setup() {
         home="$(getent passwd "$user" | cut -d: -f6)"
         # Unpacked as root; install.sh builds in the archive as the user and needs to write there.
         chown -R "$user" "$src"
-        runuser -u "$user" -- env HOME="$home" USER="$user" \
+        runuser -u "$user" -- env HOME="$home" USER="$user" CARGO_HOME="$src/.cargo-home" \
             bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE" ||
             die "hyprphone install failed for $user"
     else
         home="${HOME:-/root}"
-        HOME="$home" bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE" ||
+        HOME="$home" CARGO_HOME="$src/.cargo-home" bash "$src/install.sh" --yes --no-packages --no-autologin --scale "$PANEL_SCALE" ||
             die "hyprphone install failed"
     fi
+    build_tools_off
     [ -d "$home/.config/quickshell/nandoroid" ] && [ -f "$home/.config/hypr/hyprland.lua" ] ||
         die "hyprphone files are missing in $home"
     # quickshell's PipeWire client loads libpipewire-module-rt, which sets RLIMIT_RTTIME=0 on the shell;

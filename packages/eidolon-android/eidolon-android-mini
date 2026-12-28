@@ -253,8 +253,22 @@ apex_name() {  # MANIFEST FALLBACK: the module's name, apex_manifest.pb's first 
     case "$_n" in ""|*[!A-Za-z0-9._-]*) echo "$2" ;; *) echo "$_n" ;; esac
 }
 
-apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH<TAB>PARTITION
+apex_payload() {  # FILE: OFFSET SIZE of the file system in an .apex, which the zip stores as it is
+    # Found by its local header, which ends with its name.
+    _at="$(grep -abo -m1 apex_payload.img "$1" | head -n 1)"; _at="${_at%%:*}"
+    [ "${_at:-0}" -ge 30 ] || return 1
+    [ "$(od -An -tu2 -j$((_at - 22)) -N2 "$1" | tr -d ' ')" = 0 ] || return 1   # compressed
+    _x="$(od -An -tu2 -j$((_at - 2)) -N2 "$1")"; _s="$(od -An -tu4 -j$((_at - 8)) -N4 "$1")"
+    [ $((_s)) -gt 0 ] || return 1
+    echo "$((_at + 16 + _x)) $((_s))"
+}
+
+apexes() {  # list the APEXes: NAME<TAB>FILE<TAB>PATH<TAB>PARTITION
+    # FILE is the .apex itself: its file system is mounted out of it. Only a
+    # compressed one (.capex) is unpacked to RAM, once; Android gets that same copy.
     mkdir -p "$W/apex"
+    chmod 755 "$W/apex"   # system_server reads it
+    rm -f "$W"/apex/*.img "$W"/apex/*.img.sum   # of a version before 0.1-36
     for f in "$R"/system/apex/*/apex_manifest.pb; do
         [ -f "$f" ] || continue
         d="${f%/*}"
@@ -263,20 +277,22 @@ apexes() {  # extract every APEX payload to RAM and list NAME<TAB>IMAGE<TAB>PATH
     for f in "$R"/system/apex/*.apex "$R"/system/apex/*.capex "$R"/vendor/apex/*.apex "$R"/vendor/apex/*.capex "$R"/product/apex/*.apex; do
         [ -f "$f" ] || continue
         n="${f##*/}"; n="${n%.*}"
-        img="$W/apex/$n.img"
-        # The same name in another system is another module.
-        sum="$(cksum < "$f")"
-        if [ ! -s "$img" ] || [ "$(cat "$img.sum" 2>/dev/null)" != "$sum" ]; then
-            bsdtar -xOf "$f" apex_manifest.pb > "$W/apex/$n.pb" 2>/dev/null || true
-            case "$f" in
-                *.capex) bsdtar -xOf "$f" original_apex | bsdtar -xOf - apex_payload.img > "$img.part" ;;
-                *) bsdtar -xOf "$f" apex_payload.img > "$img.part" ;;
-            esac || { rm -f "$img.part"; echo "skip $n" >&2; continue; }
-            mv "$img.part" "$img"
-            echo "$sum" > "$img.sum"
-        fi
+        file="$f"
+        case "$f" in
+            *.capex)
+                file="$W/apex/$n.apex"
+                # The same name in another system is another module.
+                sum="$(cksum < "$f")"
+                if [ ! -s "$file" ] || [ "$(cat "$file.sum" 2>/dev/null)" != "$sum" ]; then
+                    bsdtar -xOf "$f" original_apex > "$file.part" || { rm -f "$file.part"; echo "skip $n" >&2; continue; }
+                    chmod 644 "$file.part"
+                    mv "$file.part" "$file"
+                    echo "$sum" > "$file.sum"
+                fi ;;
+        esac
+        bsdtar -xOf "$f" apex_manifest.pb > "$W/apex/$n.pb" 2>/dev/null || true
         case "$f" in "$R"/vendor/*) p=VENDOR ;; "$R"/product/*) p=PRODUCT ;; *) p=SYSTEM ;; esac
-        printf '%s\t%s\t%s\t%s\n' "$(apex_name "$W/apex/$n.pb" "$n")" "$img" "${f#"$R"}" "$p"
+        printf '%s\t%s\t%s\t%s\n' "$(apex_name "$W/apex/$n.pb" "$n")" "$file" "${f#"$R"}" "$p"
     done
 }
 
@@ -295,13 +311,14 @@ apex_rc() {  # loop devices for the APEXes, and the rc that mounts them
         echo "# written by eidolon-android-mini"
         echo "on early-init"
         echo "    mount tmpfs tmpfs /apex nodev nosuid mode=0755"
-        while IFS="$tab" read -r n img path part; do
+        while IFS="$tab" read -r n file path part; do
             if [ -d "$R$path" ]; then   # an APEX that is a plain directory
                 echo "    mkdir /apex/$n 0755"
                 echo "    mount none $path /apex/$n bind"
                 continue
             fi
-            d="$(losetup -f --show -r "$img")" || { echo "no loop device for $n" >&2; continue; }
+            at="$(apex_payload "$file")" || { echo "no file system in $n" >&2; continue; }
+            d="$(losetup -f --show -r -o "${at% *}" --sizelimit "${at#* }" "$file")" || { echo "no loop device for $n" >&2; continue; }
             echo "$d" >> "$W/loops"
             t="$(blkid -o value -s TYPE "$d" 2>/dev/null || true)"
             echo "    mkdir /apex/$n 0755"
@@ -313,7 +330,7 @@ apex_rc() {  # loop devices for the APEXes, and the rc that mounts them
     {
         echo '<?xml version="1.0" encoding="utf-8"?>'
         echo '<apex-info-list>'
-        while IFS="$tab" read -r n img path part; do
+        while IFS="$tab" read -r n file path part; do
             echo " <apex-info moduleName=\"$n\" modulePath=\"$path\" preinstalledModulePath=\"$path\" versionCode=\"0\" versionName=\"\" isFactory=\"true\" isActive=\"true\" lastUpdateMillis=\"0\" provideSharedApexLibs=\"false\" partition=\"$part\" />"
         done < "$W/apex.list"
         echo '</apex-info-list>'
@@ -435,20 +452,22 @@ END
     if [ -f "$W/apex.list" ]; then cp "$W/apex.list" "$W/rc/apex.list"; else : > "$W/rc/apex.list"; fi
     cat > "$W/rc/apex-active.sh" <<'END'
 export PATH=/system/bin
-umask 022   # system_server reads the unpacked ones
+umask 022
 mkdir -p /data/apex/eidolon
 chmod 755 /data/apex /data/apex/eidolon
+# The ones start unpacked, under a path that apexd accepts.
+mount -o bind /mnt/eidolon/apex /data/apex/eidolon
 # toybox losetup -f waits 5 s for a node that is missing: make them all first.
 IFS=: read -r _ step < /sys/block/loop1/dev
 i=0; while [ "$i" -lt 256 ]; do
     [ -b "/dev/block/loop$i" ] || mknod "/dev/block/loop$i" b 7 $((i * step))
     i=$((i + 1))
 done
-while read -r name img path part; do
-    [ "$img" != - ] || continue
+while read -r name file path part; do
+    [ "$file" != - ] || continue
     f="$path"
     case "$f" in
-        *.capex) f="/data/apex/eidolon/$name.apex"; unzip -p "$path" original_apex > "$f" ;;
+        *.capex) f="/data/apex/eidolon/${file##*/}" ;;
     esac
     # The payload is stored in the zip as it is: find it by its local header.
     at="$(grep -abo -m1 apex_payload.img "$f" | head -n 1)"; at="${at%%:*}"
@@ -681,7 +700,7 @@ start() {
     kill_rest   # of a container whose init ended by itself
     profile
     wait_files
-    say "extracting APEX payloads to RAM (once per boot)"
+    say "unpacking the compressed APEXes to RAM (once per boot)"
     apexes > "$W/apex.list"
     apex_rc
     PROPS_DEV="$(props_image)"
@@ -820,6 +839,9 @@ mount -t tmpfs -o mode=0755 mnt "$N/mnt"
 mkdir -p "$N/mnt/eidolon" "$N/mnt/eidolon/sock"
 # Where eidolon-android-window (Arch) listens for the frames of eidolon-composer.
 mount --bind "$LIVE/run/eidolon-android-sock" "$N/mnt/eidolon/sock"
+mkdir "$N/mnt/eidolon/apex"
+mount --bind "$W/apex" "$N/mnt/eidolon/apex"
+mount -o remount,bind,ro "$N/mnt/eidolon/apex"
 cp "$W/init.rc" "$TOOLS/eidolon-wait" "$N/mnt/eidolon/"
 for l in libeidolon-selabel.so libeidolon-netd.so; do [ ! -f "$TOOLS/$l" ] || cp "$TOOLS/$l" "$N/mnt/eidolon/"; done
 cp -r "$W/rc" "$N/mnt/eidolon/rc"

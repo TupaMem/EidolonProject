@@ -25,6 +25,8 @@ case "$1" in
         ls "$T/repo" 2>/dev/null | sed 's/^/repo: /'
         printf 'Packages (2) hyprland eidolon-android\nupgrading hyprland...\nupgrading eidolon-android...\n'
         sed -i -e 's/^hyprland .*/hyprland 0.58-1/' -e 's/^eidolon-android .*/eidolon-android 0.1-2/' "$T/installed" ;;
+    -S) echo "rust 1-1" >> "$T/installed"; echo "pkgconf 1-1" >> "$T/installed"; touch "$T/cache/rust.pkg.tar.xz" ;;
+    -Rs) sed -i -e '/^rust /d' -e '/^pkgconf /d' "$T/installed" ;;
 esac
 """
 
@@ -135,6 +137,21 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((d["last"]["count"], d["last"]["restart"]), (2, ["android", "session"]))
         os.utime(self.t / "user/wayland-1", (2e9, 2e9))   # a new session
         self.assertEqual(self.status()["last"]["restart"], ["android"])
+
+    def test_the_compilers_come_and_go(self):
+        before = (self.t / "installed").read_text()
+        self.assertEqual(self.go("tools-off").returncode, 0)
+        self.assertNotIn("-Rs", self.calls() if (self.t / "calls").exists() else "")
+        self.assertEqual(self.go("tools").returncode, 0)
+        self.assertIn("rust 1-1", (self.t / "installed").read_text())
+        self.assertEqual(list((self.t / "cache").iterdir()), [])
+        self.assertEqual(self.go("tools-off").returncode, 0)
+        self.assertEqual((self.t / "installed").read_text(), before)
+        # Rust that the owner installed stays.
+        (self.t / "installed").write_text(before + "rust 1-1\n")
+        self.go("tools")
+        self.go("tools-off")
+        self.assertIn("rust 1-1", (self.t / "installed").read_text())
 
     def test_a_wrong_file_is_not_installed(self):
         self.put_release("0" * 64)
