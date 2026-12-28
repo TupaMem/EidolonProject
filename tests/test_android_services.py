@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "packages/eidolon-android"
 
 
-class LevelTests(unittest.TestCase):
+class ContainerCase(unittest.TestCase):
+    """Runs eidolon-android-mini's functions on a made-up Android root."""
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -46,8 +47,11 @@ class LevelTests(unittest.TestCase):
         return subprocess.run(["sh", "-c", s + code], capture_output=True, text=True, env=dict(
             os.environ, EIDOLON_ANDROID_BASE=str(self.t / "android"), EIDOLON_ANDROID_PROFILES=str(self.t / "profiles"),
             EIDOLON_ANDROID_RC=str(PKG / "init.eidolon.rc"), EIDOLON_ANDROID_CONF=str(self.t / "android.conf"),
+            EIDOLON_ANDROID_USERCONF=str(self.t / "etc/android-settings"),
             EIDOLON_ANDROID_CGROUP=str(self.t / "cg"), **env))
 
+
+class LevelTests(ContainerCase):
     def test_hals_for_arch_start_with_the_drivers(self):
         r = self.lib("profile; rc_files\n")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -152,6 +156,71 @@ class LevelTests(unittest.TestCase):
                      '[ -z "$(born $app)" ] && echo ended; [ -n "$(born $hal)" ] && echo stays; kill $hal\n')
         if "skip" not in r.stdout:
             self.assertEqual(r.stdout.split(), ["ended", "stays"], r.stderr)
+
+
+class SettingsTests(ContainerCase):
+    """What the desktop user may set (docs/ANDROID_APPS.md, Settings)."""
+    UP = ('running() { true; }; booted() { true; }; frozen() { false; }; thaw() { :; }; awake_lock() { :; }\n'
+          'prop() { echo 1; }; display_id() { echo "1$1"; }; inside() { shift; echo "$*" >> "$W/calls"; }; : > "$W/apps"\n')
+
+    def conf(self):
+        f = self.t / "etc/android-settings"
+        return f.read_text() if f.exists() else ""
+
+    def test_only_checked_values_are_kept(self):
+        good = ("dpi 480", "font 115", "theme dark", "locale ru-RU", "locale zh-Hant-TW", "screen 1440x3168", "keep always", "keep 60")
+        bad = ("dpi 40", "dpi 0480", "dpi 48000", "font 1.2", "theme '$(id)'", "locale ../x", "locale ru_RU", "locale 'ru\ndpi=1'", "screen 1440",
+               "screen 1x1", "screen 1440x3168x2", "keep 1", "keep ''", "HALS thermal", "dpi_width 1", "PATH x")
+        for g in good:
+            self.assertEqual(self.lib(f"change {g}\n").returncode, 0, g)
+        kept = self.conf()
+        for b in bad:
+            self.assertNotEqual(self.lib(f"change {b}\n").returncode, 0, b)
+        self.assertEqual(self.conf(), kept)
+        self.assertEqual(sorted(kept.split()), ["dpi=480", "dpi_width=1080", "font=115", "keep=60", "locale=zh-Hant-TW", "screen=1440x3168", "theme=dark"])
+        self.lib("change dpi default\n")
+        self.assertNotIn("dpi", self.conf())
+
+    def test_a_file_changed_by_hand_is_not_run(self):
+        (self.t / "etc").mkdir()
+        (self.t / "etc/android-settings").write_text(f"dpi=$(touch {self.t}/ran)\nfont=9999\nscreen=1x1; id\ntheme=dark\n")
+        r = self.lib("settings\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.t / "ran").exists())
+        for line in ("font=", "theme=dark", "screen=", "dpi=", "dpi_default=420", "screen_default=1080x2400"):
+            self.assertIn(line, r.stdout.splitlines())
+
+    def test_more_pixels_keep_the_size_of_things(self):
+        self.lib("change dpi 315\n")
+        r = self.lib("change screen 1440x3168\nprofile > /dev/null; rc_files; settings\n")
+        self.assertIn("service eidolon_composer /data/local/tmp/eidolon-composer 1440x3168@560\n", (self.w / "init.rc").read_text(), r.stderr)
+        self.assertIn("dpi=420\n", r.stdout)   # 315 at 1080 wide
+        self.assertIn("dpi_default=560\n", r.stdout)
+
+    def test_a_running_android_takes_dpi_font_and_theme_at_once(self):
+        self.lib("profile; rc_files\n")
+        (self.w / "slots").write_text("1 a.b\n3 c.d\n")
+        r = self.lib(self.UP + "change dpi 500; change font 85; change theme dark; change font default; change dpi default; change locale ru-RU\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.w / "calls").read_text().splitlines(), [
+            "window density 500 -d 11", "window density 500 -d 13", "settings put system font_scale 0.85",
+            "settings put system font_scale 0.85", "uimode night yes", "settings put system font_scale 1.0",
+            "window density reset -d 11", "window density reset -d 13"])
+
+    def test_it_says_what_needs_a_restart(self):
+        say = 'rm -f "$W/locale"; profile > /dev/null; rc_files; echo > "$W/locale"\n'
+        r = self.lib(self.UP + say + "settings; change locale ru-RU; settings; change screen 720x1600; settings\n")
+        self.assertEqual(re.findall("^restart=(.*)$", r.stdout, re.M), ["", "apps", "container"], r.stderr)
+
+    def test_the_apps_stay_as_long_as_set(self):
+        self.lib("profile; rc_files\n")
+        go = self.UP + "apps_stop() { echo stopped; }; inside() { :; }; unload\n"
+        (self.w / "closed").touch()
+        self.assertIn("stopped", self.lib(go).stdout)
+        for keep, minutes, stopped in (("30", 20, False), ("30", 40, True), ("always", 900, False)):
+            self.assertEqual(self.lib(f"change keep {keep}\n").returncode, 0)
+            os.utime(self.w / "closed", (time.time() - minutes * 60,) * 2)
+            self.assertEqual("stopped" in self.lib(go).stdout, stopped, (keep, minutes))
 
 
 SINK = PKG / "aaudio-sink/eidolon-aaudio-sink.c"

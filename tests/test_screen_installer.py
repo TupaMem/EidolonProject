@@ -61,7 +61,7 @@ class InstallerBackEndTests(unittest.TestCase):
         self.assertIn("base", ids)
         src = {"EIDOLON_PKG_SRC": str(ROOT / "packages")}
         r = lib("packages_for base dev", src)
-        self.assertEqual(r.stdout.strip(), "sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils modemmanager libqmi libmbim bluez bluez-utils eidolon-rmnet eidolon-modemmanager chatty gnome-calls eidolon-bluetooth firefox eidolon-mobile-config-firefox eidolon-android eidolon-android-window base-devel")
+        self.assertEqual(r.stdout.strip(), "sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils modemmanager libqmi libmbim bluez bluez-utils eidolon-rmnet eidolon-modemmanager chatty gnome-calls eidolon-bluetooth firefox eidolon-mobile-config-firefox eidolon-android eidolon-android-window eidolon-update base-devel")
         for bad in ("nope", "../x", "a;b"):
             self.assertNotEqual(lib(f"packages_for '{bad}'", src).returncode, 0, bad)
 

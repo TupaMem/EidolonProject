@@ -1,0 +1,25 @@
+# Updates on the running phone: Arch's packages and ours, and word of a newer image
+# (docs/UPDATES.md). Not run on a phone yet.
+pkgname=eidolon-update
+pkgver=0.1
+pkgrel=1
+pkgdesc="Checks for and installs updates of the running system, for the desktop's settings"
+arch=(any)
+url="https://github.com/TupaMem/EidolonProject"
+# The project has no licence file yet; the owner picks one.
+license=(unknown)
+depends=(pacman python systemd)
+source=(eidolon-update eidolon-update-ctl eidolon-update.socket eidolon-update-ctl@.service eidolon-update@.service)
+sha256sums=('a631df0cb1842d5b58362213a64cfaa807a04f4843ecd77350cf48f12ba72505'
+            '42b9b9f6d3f5f753ff9ad5e289ebbf3ed98f17b980fecb1640d78cc1fcef396d'
+            '877682d181810d6a5ba1a0d8e6e25a6d249f1f137f3f1ac5ff8ce0df24048261'
+            'b3e8b49658f2e47ed23c9091808665e83ce386f9dfa42b79f2b3d288711bdbe9'
+            'fb087b66a0783fc53fd2f041ce7e762e41fdb82166831eac49d707b1b93bbbef')
+
+package() {
+    install -Dm755 eidolon-update "$pkgdir/usr/bin/eidolon-update"
+    install -Dm755 eidolon-update-ctl "$pkgdir/usr/lib/eidolon/eidolon-update-ctl"
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/system" eidolon-update.socket eidolon-update-ctl@.service eidolon-update@.service
+    install -d "$pkgdir/usr/lib/systemd/system/sockets.target.wants"
+    ln -s ../eidolon-update.socket "$pkgdir/usr/lib/systemd/system/sockets.target.wants/"
+}

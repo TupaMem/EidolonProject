@@ -1,8 +1,9 @@
 #!/bin/sh
 # What the desktop user may ask of the small Android, one line on the socket
 # eidolon-android-ctl.socket: "open PACKAGE", "size DISPLAY WIDTH HEIGHT",
-# "close DISPLAY", "left DISPLAY" (close it if its app is gone) or "install SIZE"
-# followed by SIZE bytes of an .apk. Nothing else gets to root.
+# "close DISPLAY", "left DISPLAY" (close it if its app is gone), "install SIZE"
+# followed by SIZE bytes of an .apk, "settings" (KEY=VALUE lines come back),
+# "set KEY VALUE" or "restart apps|container". Nothing else gets to root.
 M="${EIDOLON_ANDROID_MINI:-/usr/lib/eidolon/eidolon-android-mini}"
 # Without its apps level Android starts that first, which takes minutes.
 up() {
@@ -22,6 +23,11 @@ case "$cmd" in
             trap 'rm -f "$f"' EXIT
             head -c "$a" > "$f" && [ "$(stat -c %s "$f")" = "$a" ] && up && "$M" install "$f" >&2 && ok=1
         fi ;; esac ;;
+    settings) [ -z "$a$b$rest" ] && "$M" settings && ok=1 ;;
+    # Which values a setting takes, eidolon-android-mini knows.
+    set) case "$a" in dpi|font|theme|locale|screen|keep) case "$b$rest" in ''|*[!A-Za-z0-9-]*) ;;
+        *) [ "${#b}" -le 12 ] && [ -z "$rest" ] && "$M" set "$a" "$b" >&2 && ok=1 ;; esac ;; esac ;;
+    restart) case "$a$b$rest" in apps|container) "$M" restart "$a$b$rest" >&2 && ok=1 ;; esac ;;
     close|left) case "$a" in [1-7]) [ -z "$b" ] && "$M" "$cmd" "$a" >&2 && ok=1 ;; esac ;;
 esac
 # The window does not wait for the answer to a close: nobody may be there.

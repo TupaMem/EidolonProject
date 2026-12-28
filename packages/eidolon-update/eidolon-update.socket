@@ -1,0 +1,12 @@
+[Unit]
+Description=Updates: check and install, for the desktop user
+
+[Socket]
+ListenStream=/run/eidolon-update.sock
+SocketMode=0660
+# As the small Android's socket: the group of the desktop user.
+SocketGroup=video
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

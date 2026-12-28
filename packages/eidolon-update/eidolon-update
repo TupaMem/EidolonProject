@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""eidolon-update: what of this system can be brought up to date on the phone, and doing it.
+
+    eidolon-update status    JSON: the release, our packages, what the last check found
+    eidolon-update check     look for newer packages and a newer image
+    eidolon-update install   update Arch and our packages in one go
+
+Three things have versions of their own (docs/UPDATES.md): Arch's packages (its
+mirrors), our packages (the release "eidolon-packages" on GitHub, checked against
+its SHA256SUMS), and the image, which carries the kernel, the start-up and the
+scripts and is made on the PC. Here only packages change: nothing is written to
+the phone's partitions, and an image is only reported.
+
+check and install are root's work. Asked by the desktop user they are only started,
+over /run/eidolon-update.sock; status and /run/eidolon-update/log tell how it goes.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ENV = os.environ.get
+REPO = ENV("EIDOLON_GH_REPO", "TupaMem/EidolonProject")
+RELEASE_URL = ENV("EIDOLON_PKG_RELEASE", f"https://github.com/{REPO}/releases/download/eidolon-packages")
+API_URL = ENV("EIDOLON_GH_API", f"https://api.github.com/repos/{REPO}")
+RUN = Path(ENV("EIDOLON_UPDATE_RUN", "/run/eidolon-update"))
+RELEASE = Path(ENV("EIDOLON_RELEASE_FILE", "/etc/eidolon-release"))
+LIVE = Path(ENV("EIDOLON_LIVE_MARK", "/etc/eidolon-live"))   # there while the root is in RAM
+PKGS = Path(ENV("EIDOLON_LOCAL_PKGS", "/usr/lib/eidolon/pkgs"))   # as eidolon-build and the installer
+LOCAL_REPO = Path(ENV("EIDOLON_LOCAL_REPO", "/var/lib/eidolon/repo"))
+PACMAN_CONF = Path(ENV("EIDOLON_PACMAN_CONF", "/etc/pacman.conf"))
+PACMAN_DB = Path(ENV("EIDOLON_PACMAN_DB", "/var/lib/pacman"))
+CACHE = Path(ENV("EIDOLON_PACMAN_CACHE", "/var/cache/pacman/pkg"))
+
+# What of the repository only a new image brings, by path.
+IMAGE_PARTS = {
+    "kernel": ("ci/linux/",),
+    "boot": ("ci/live/", "ci/boot/", "scripts/live/"),
+    "tools": ("scripts/arch/",),
+    "profile": ("profiles/",),
+    "android": ("scripts/lib/android-images.sh", "scripts/host/eidolon-android-images.sh"),
+}
+# What runs on with its old files until it is started again.
+RESTART = {
+    "android": ("eidolon-android", "eidolon-android-window", "eidolon-bluetooth"),
+    "session": ("hyprland", "quickshell", "mesa", "eidolon-aquamarine", "eidolon-turnip-kgsl"),
+}
+def started(kind: str) -> float:
+    """When what RESTART names last started, 0 if it does not run."""
+    marks = {"android": Path(ENV("EIDOLON_ANDROID_BASE", "/run/eidolon/android")).glob("mini/main.pid"),
+             "session": Path(ENV("XDG_RUNTIME_DIR", "/run/user/0")).glob("wayland-[0-9]")}
+    return max((f.stat().st_mtime for f in marks[kind]), default=0)
+
+
+NAME = re.compile(r"^(eidolon-[a-z0-9-]+)-([0-9][A-Za-z0-9._+:]*-[0-9.]+)-(?:aarch64|any|x86_64)\.pkg\.tar\.[a-z0-9]+$")
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*cmd: str, check: bool = True) -> str:
+    r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    if check and r.returncode:
+        raise Failed((r.stderr.strip() or r.stdout.strip() or f"{cmd[0]} failed").splitlines()[-1])
+    return r.stdout
+
+
+def fetch(url: str, to: Path | None = None) -> bytes:
+    if not url.startswith("https://") and not ENV("EIDOLON_UPDATE_TEST"):
+        raise Failed(f"not an https address: {url}")
+    for wait in (2, 5, None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "eidolon-update"}), timeout=30) as r:
+                if to is None:
+                    return r.read()
+                with open(to, "wb") as f:
+                    while block := r.read(1 << 20):
+                        f.write(block)
+                return b""
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or wait is None:
+                raise
+        except OSError:
+            if wait is None:
+                raise
+        time.sleep(wait)
+    return b""
+
+
+def release() -> dict:
+    kv = {}
+    if RELEASE.exists():
+        kv = dict(line.split("=", 1) for line in RELEASE.read_text().splitlines() if "=" in line)
+    commit = kv.get("EIDOLON_ROOT_COMMIT") or kv.get("EIDOLON_IMAGE_COMMIT") or ""
+    return {
+        "commit": commit if re.match(r"^[0-9a-f]{7,40}(-dirty)?$", commit) else "",
+        "branch": kv.get("EIDOLON_ROOT_BRANCH", ""),
+        "built": kv.get("EIDOLON_ROOT_BUILT", ""),
+        "kernel": kv.get("EIDOLON_KERNEL", "") or os.uname().release,
+        "ram": LIVE.exists(),
+    }
+
+
+def installed() -> dict[str, str]:
+    return dict(line.split()[:2] for line in run("pacman", "-Q").splitlines())
+
+
+def newer(a: str, b: str) -> bool:
+    return int(run("vercmp", a, b)) > 0
+
+
+# ---- the state file -------------------------------------------------------
+class State:
+    def __init__(self) -> None:
+        self.file = RUN / "status.json"
+        try:
+            self.d = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            self.d = {}
+
+    def put(self, **kw: object) -> None:
+        self.d.update(kw)
+        tmp = self.file.with_suffix(".new")
+        tmp.write_text(json.dumps(self.d))
+        tmp.chmod(0o644)
+        tmp.replace(self.file)
+
+
+def at_work() -> bool:
+    """Whether a check or an install holds the lock: a state file can be left by one that was killed."""
+    try:
+        with open(RUN / "lock") as f:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def status() -> dict:
+    d = State().d
+    if not at_work():
+        d["busy"] = ""
+    d["release"] = release()
+    have = installed()
+    d["ours"] = [{"name": n, "have": v} for n, v in sorted(have.items()) if n.startswith("eidolon-")]
+    if last := d.get("last"):
+        last["restart"] = [k for k in last["restart"] if 0 < started(k) < last["time"]]
+    # What was put in since the check is no news any more.
+    for k in ("packages", "arch"):
+        d[k] = [p for p in d.get(k, []) if have.get(p["name"]) == p["have"]]
+    return d
+
+
+# ---- check ------------------------------------------------------------------
+def our_updates(have: dict[str, str]) -> list[dict]:
+    """The packages of the release that are newer than the installed ones."""
+    out = []
+    for line in fetch(f"{RELEASE_URL}/SHA256SUMS").decode().splitlines():
+        digest, _, file = line.partition(" ")
+        file = file.strip().lstrip("*")
+        m = NAME.match(file)
+        if not m or not re.fullmatch("[0-9a-f]{64}", digest):
+            continue
+        name, version = m.groups()
+        if name in have and newer(version, have[name]):
+            out.append({"name": name, "have": have[name], "new": version, "file": file, "sha256": digest})
+    return out
+
+
+def arch_updates() -> tuple[list[dict], int]:
+    """As checkupdates does it: package lists of its own, so that pacman's stay as they are."""
+    db = RUN / "db"
+    db.mkdir(exist_ok=True)
+    local = db / "local"
+    if not local.is_symlink():
+        local.symlink_to(PACMAN_DB / "local")
+    at = ("--dbpath", str(db), "--logfile", "/dev/null")
+    run("pacman", "-Sy", *at)
+    out = []
+    for line in run("pacman", "-Qu", *at, check=False).splitlines():
+        f = line.split()
+        if len(f) == 4 and not f[0].startswith("eidolon-"):   # a fifth word is "[ignored]"
+            out.append({"name": f[0], "have": f[1], "new": f[3]})
+    sizes = run("pacman", "-Sup", "--print-format", "%s", *at, check=False).split() if out else []
+    return out, sum(int(s) for s in sizes if s.isdigit())
+
+
+def image(commit: str) -> dict:
+    """What the repository has that this image has not. known: the commit is on GitHub."""
+    if not commit:
+        return {"known": False}
+    try:
+        d = json.loads(fetch(f"{API_URL}/compare/{commit.removesuffix('-dirty')}...main?per_page=100"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:   # an image made from work that was never pushed
+            return {"known": False}
+        raise
+    files = [f["filename"] for f in d.get("files", [])]
+    parts = [p for p, paths in IMAGE_PARTS.items() if any(f.startswith(paths) for f in files)]
+    log = [{"sha": c["sha"], "date": c["commit"]["committer"]["date"][:10], "subject": c["commit"]["message"].splitlines()[0]}
+           for c in d.get("commits", [])]
+    return {"known": True, "ahead": d.get("ahead_by", 0), "parts": parts, "commits": log[::-1][:20]}
+
+
+def check(state: State) -> None:
+    have = installed()
+    errors = []
+    found: dict = {}
+
+    def part(name: str, get) -> None:
+        state.put(step=name)
+        try:
+            found[name] = get()
+        except (Failed, OSError, ValueError, KeyError) as e:   # one source away: the others still count
+            errors.append({"part": name, "text": str(e)})
+
+    part("packages", lambda: our_updates(have))
+    part("image", lambda: image(release()["commit"]))
+    part("arch", arch_updates)
+    new = {k: found[k] for k in ("packages", "image") if k in found}
+    if "arch" in found:
+        new["arch"], new["download"] = found["arch"]
+    if len(errors) < 3:
+        new["checked"] = int(time.time())
+    state.put(errors=errors, **new)
+
+
+# ---- install ----------------------------------------------------------------
+def download(p: dict) -> None:
+    PKGS.mkdir(parents=True, exist_ok=True)
+    part = PKGS / f".{p['file']}.part"
+    try:
+        fetch(f"{RELEASE_URL}/{p['file']}", part)
+        if hashlib.sha256(part.read_bytes()).hexdigest() != p["sha256"]:
+            raise Failed(f"{p['file']} is not the file SHA256SUMS names")
+        for old in PKGS.glob("eidolon-*.pkg.tar.*"):
+            m = NAME.match(old.name)
+            if m and m.group(1) == p["name"]:
+                old.unlink()
+        part.replace(PKGS / p["file"])
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def local_repo(log) -> None:
+    """Our packages as pacman's repository [eidolon], as the installer sets it up."""
+    files = sorted(str(f) for f in PKGS.glob("*.pkg.tar.*") if not f.name.endswith(".sig"))
+    if not files:
+        return
+    LOCAL_REPO.mkdir(parents=True, exist_ok=True)
+    for f in LOCAL_REPO.iterdir():
+        f.unlink()
+    for f in files:
+        (LOCAL_REPO / Path(f).name).symlink_to(f)
+    subprocess.run(["repo-add", "-q", str(LOCAL_REPO / "eidolon.db.tar.gz"), *files], stdout=log, stderr=log, check=True)
+    conf = PACMAN_CONF.read_text()
+    if not re.search(r"^\[eidolon\]", conf, re.M):
+        PACMAN_CONF.write_text(conf + f"\n[eidolon]\nSigLevel = Optional TrustAll\nServer = file://{LOCAL_REPO}\n")
+
+
+def pacman(state: State, log) -> None:
+    """One transaction for Arch and ours: ours are built against today's Arch, and pacman
+    refuses a library that one of them still needs in its old version."""
+    p = subprocess.Popen(["pacman", "-Syu", "--noconfirm", "--noprogressbar"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "LC_ALL": "C"})
+    done = total = 0
+    last = ""
+    for line in p.stdout:
+        log.write(line)
+        log.flush()
+        line = line.strip()
+        last = line or last
+        if m := re.match(r"Packages \((\d+)\)", line):
+            total = int(m.group(1))
+            state.put(step="download", done=0, total=total)
+        elif re.match(r"(upgrading|installing|reinstalling|downgrading) ", line):
+            done += 1
+            state.put(step="install", done=done, total=max(done, total))
+    if p.wait():
+        raise Failed(last or "pacman failed")
+
+
+def install(state: State) -> None:
+    before = installed()
+    with open(RUN / "log", "w") as log:
+        os.chmod(RUN / "log", 0o644)
+        state.put(step="packages", done=0, total=0, errors=[])
+        ours = our_updates(before)
+        for i, p in enumerate(ours):
+            state.put(step="ours", done=i, total=len(ours), name=p["name"])
+            print(f"{p['name']} {p['have']} -> {p['new']}", file=log, flush=True)
+            download(p)
+        if ours:
+            local_repo(log)
+        state.put(step="keys", done=0, total=0, name="")
+        init = ENV("EIDOLON_PACMAN_INIT", "/usr/local/bin/eidolon-pacman-init")   # mirrors, keyring
+        if os.access(init, os.X_OK) and subprocess.run([init], stdout=log, stderr=log, check=False).returncode:
+            raise Failed("eidolon-pacman-init")
+        pacman(state, log)
+        after = installed()
+        changed = sorted(n for n, v in after.items() if before.get(n) != v)
+        fetcher = ENV("EIDOLON_ANDROID_FETCH", "/usr/local/bin/eidolon-android-fetch")
+        if "eidolon-android" in changed and os.access(fetcher, os.X_OK):
+            # The binaries that go with these scripts (android-tools.lock).
+            state.put(step="android-tools")
+            if subprocess.run([fetcher], stdout=log, stderr=log, check=False).returncode:
+                raise Failed("eidolon-android-fetch")
+        if LIVE.exists():   # the cache is RAM there
+            for f in CACHE.glob("*.pkg.tar.*"):
+                f.unlink(missing_ok=True)
+        print("done", file=log)
+    state.put(last={"time": int(time.time()), "count": len(changed),
+                    "restart": [k for k, names in RESTART.items() if set(names) & set(changed)]}, download=0)
+
+
+def ask(what: str) -> int:
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(30)
+            s.connect("/run/eidolon-update.sock")
+            s.sendall(f"{what}\n".encode())
+            return 0 if s.recv(16).startswith(b"ok") else 1
+    except OSError as e:
+        print(f"eidolon-update: {e}", file=sys.stderr)
+        return 1
+
+
+def main() -> int:
+    what = sys.argv[1] if len(sys.argv) == 2 else ""
+    if what == "status":
+        print(json.dumps(status()))
+        return 0
+    if what not in ("check", "install"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    if os.geteuid() and not ENV("EIDOLON_UPDATE_TEST"):
+        return ask(what)
+    RUN.mkdir(parents=True, exist_ok=True)
+    with open(RUN / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("eidolon-update: already at work", file=sys.stderr)
+            return 1
+        state = State()
+        state.put(busy=what, step="", failed="", runs=state.d.get("runs", 0) + 1)
+        try:
+            {"check": check, "install": install}[what](state)
+        except (Failed, OSError, subprocess.SubprocessError) as e:
+            print(f"eidolon-update: {e}", file=sys.stderr)
+            state.put(failed=str(e) or type(e).__name__)
+            return 1
+        finally:
+            state.put(busy="", step="", done=0, total=0, name="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

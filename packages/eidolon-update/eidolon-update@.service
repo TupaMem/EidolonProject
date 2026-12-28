@@ -1,0 +1,13 @@
+[Unit]
+Description=Updates: %i
+Documentation=https://github.com/TupaMem/EidolonProject
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/eidolon-update %i
+# What it found stays for the desktop to read.
+RuntimeDirectory=eidolon-update
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle

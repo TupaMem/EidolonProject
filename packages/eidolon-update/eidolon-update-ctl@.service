@@ -1,0 +1,8 @@
+[Unit]
+Description=Updates: one request of the desktop user
+
+[Service]
+ExecStart=/usr/lib/eidolon/eidolon-update-ctl
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal

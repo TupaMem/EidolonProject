@@ -207,6 +207,12 @@ for n in 1 1 2; do show_note "0|a.b|$n|null|10"; wait; done"""
         self.assertEqual(self.ask("size 1 1080 2293"), ("ok", "size 1 1080 2293"))
         self.assertEqual(self.ask("close 2"), ("ok", "close 2"))
         self.assertEqual(self.ask("left 2"), ("ok", "left 2"))
+        self.assertEqual(self.ask("settings"), ("ok", "settings"))
+        self.assertEqual(self.ask("set screen 1440x3168"), ("ok", "set screen 1440x3168"))
+        self.assertEqual(self.ask("set dpi default"), ("ok", "set dpi default"))
+        self.assertEqual(self.ask("restart apps"), ("ok", "restart apps"))
+        for bad in ("settings x", "set HALS x", "set dpi", "set dpi 1 2", "set theme $(id)", "set theme a;b", "set theme ../../etc/x", "restart", "restart sshd", "restart apps container"):
+            self.assertEqual(self.ask(bad), ("error", ""), bad)
         for bad in ("left 0", "left 1 2", "stop", "exec /system/bin/sh", "open -x", "open a;reboot", "open a b", "size 1 1 1", "size 1080 2293", "close 0", "close 1 2", "close $(id)",
                     "size 1", "size 1 1080 2000 3", "size $(id) 500 500", "size 8 500 500", "install /etc/passwd"):
             self.assertEqual(self.ask(bad), ("error", ""), bad)
