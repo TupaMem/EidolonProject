@@ -349,7 +349,9 @@ change() {  # FILE OLD NEW: write NEW now, OLD on the way back (noted first: a s
 FILTER="$RUN/wifi-filter" FILTER_FAILS=0
 filter_on() {
     [ "$WIFI_FILTER" = on ] && command -v eidolon-apf > /dev/null || return 0
-    local a=() p out
+    # IPv6 is off for the sleep (below): a server whose connection it cut sends again and
+    # again, and nobody here can answer (YouTube, every 4 to 25 s, 2026-12-28).
+    local a=(--no-ipv6) p out
     [ "$SUSPEND_PUSH" != on ] || for p in "${PUSH_FROM[@]}"; do a+=(--tcp-from "$p"); done
     echo "$WIFI" > "$FILTER"   # first: a daemon that dies here still finds it
     if out="$(timeout 10 eidolon-apf --interface "$WIFI" "${a[@]}" on 2>&1)"; then

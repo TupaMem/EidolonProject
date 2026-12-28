@@ -550,6 +550,8 @@ does it once Wi-Fi is back, also after it was killed itself.
 - **IPv6 and multicast** still go off for the sleep. The driver's source does not say
   whether the firmware shows the program every multicast frame, and on the phone only
   broadcasts were seen dropped.
+- **IPv6 is dropped whole** (`--no-ipv6`), as it is off for the sleep. An open YouTube tab
+  woke the phone every 4 to 25 s without that (2026-12-28): the server sent again and again.
 - **TCP from a push server's port only**: with `suspend_push = "on"`, name the ports in
   `suspend_push_from = [443]` (none by default). Then nothing else by TCP wakes the
   phone, SSH included; a magic packet does.

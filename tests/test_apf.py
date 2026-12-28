@@ -106,6 +106,11 @@ class ApfTests(unittest.TestCase):
         self.assertEqual(seen, len(self.WAKES) + len(self.SLEEPS))
         self.assertEqual(dropped, len(self.SLEEPS) + 1)   # and TCP from another port
 
+    def test_no_ipv6_where_it_is_off(self) -> None:
+        code = apf.program(IP, ipv6=False)
+        for name, frame in self.WAKES.items():
+            self.assertEqual(run(code, frame), not name.startswith("IPv6"), name)
+
     def test_only_the_push_servers_tcp(self) -> None:
         code = apf.program(IP, [2586, 5228])
         for port in (2586, 5228):

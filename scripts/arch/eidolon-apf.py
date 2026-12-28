@@ -3,7 +3,8 @@
 
     eidolon-apf info                  the chip's APF version and program space
     eidolon-apf on [--tcp-from PORT]  load the filter; with ports, the only TCP
-                                      let through is from those (a push server)
+                                      let through is from those (a push server);
+                                      with --no-ipv6 nothing by IPv6 is
     eidolon-apf off                   remove it
     eidolon-apf count                 frames the chip ran it on, and dropped
     eidolon-apf show [--tcp-from PORT]  print the program, load nothing
@@ -69,13 +70,13 @@ def count(at):
     return [(LI, 0), (LDDW, at), (ADD, 1), (STDW, at)]   # R1 = 0: the address is "at" alone
 
 
-def program(ipv4, tcp_from=()):
+def program(ipv4, tcp_from=(), ipv6=True):
     ip_len = (EXT, 13)   # R1 = the IPv4 header's length, from the interpreter's memory
     ours = int.from_bytes(socket.inet_aton(ipv4), "big")
     lines = count(SEEN) + [
         (LDH, 12),
         (JEQ, 0x888e, PASS), (JEQ, 0x0842, PASS),
-        (JEQ, 0x0806, "arp"), (JEQ, 0x0800, "ip4"), (JEQ, 0x86dd, "ip6"),
+        (JEQ, 0x0806, "arp"), (JEQ, 0x0800, "ip4"), (JEQ, 0x86dd, "ip6" if ipv6 else DROP),
         (JMP, DROP),
         ("arp",), (LDW, 38), (JEQ, ours, PASS), (JMP, DROP),
         ("ip4",), (LDB, 23), (JEQ, 17, "udp"), (LDB, 0), (JSET, 1, DROP),
@@ -168,9 +169,10 @@ def main():
     p.add_argument("what", choices=["info", "on", "off", "show", "count"])
     p.add_argument("--interface", default="wlan0")
     p.add_argument("--tcp-from", type=int, action="append", default=[], metavar="PORT")
+    p.add_argument("--no-ipv6", action="store_true")
     a = p.parse_args()
     if a.what == "show":
-        print(program(address(a.interface), a.tcp_from).hex())
+        print(program(address(a.interface), a.tcp_from, not a.no_ipv6).hex())
         return
     info = vendor(a.interface, attr(A_SUBCMD, GET))
     version, space = (struct.unpack("=I", info[k])[0] for k in (A_VERSION, A_SIZE))
@@ -183,7 +185,7 @@ def main():
     elif a.what == "off":
         vendor(a.interface, attr(A_SUBCMD, SET) + attr(A_SIZE, 0))
     else:
-        code = program(address(a.interface), a.tcp_from)
+        code = program(address(a.interface), a.tcp_from, not a.no_ipv6)
         if version < 4 or len(code) > space - 8:
             sys.exit(f"eidolon-apf: the chip has APF {version} with {space} bytes, the program needs {len(code)}")
         vendor(a.interface, attr(A_SUBCMD, SET) + attr(A_ID, 0) + attr(A_SIZE, len(code))

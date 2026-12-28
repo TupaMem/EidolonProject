@@ -859,21 +859,21 @@ exec(open("{self.p.t}/code").read())' "$@" """)
 
     def test_the_wifi_filter_is_there_for_the_sleep_only(self) -> None:
         d, asked = self.filtered('[ "$3" != count ] || echo "9 frames seen, 7 dropped"')
-        self.assertEqual(asked, ["--interface wlan0 on []", "--interface wlan0 count [mem]", "--interface wlan0 off [mem]"])
+        self.assertEqual(asked, ["--interface wlan0 --no-ipv6 on []", "--interface wlan0 count [mem]", "--interface wlan0 off [mem]"])
         self.assertIn("Wi-Fi filter: 9 frames seen, 7 dropped", self.log())
         self.assertFalse((self.p.t / "run/wifi-filter").exists())
         self.end(d)
 
     def test_a_filter_that_does_not_load_changes_nothing(self) -> None:
         d, asked = self.filtered('echo "eidolon-apf: no such command" >&2; exit 1')
-        self.assertEqual(asked, ["--interface wlan0 on []", "--interface wlan0 off []"])
+        self.assertEqual(asked, ["--interface wlan0 --no-ipv6 on []", "--interface wlan0 off []"])
         self.assertIn("no Wi-Fi filter for this sleep: eidolon-apf: no such command", self.log())
         self.assertFalse((self.p.t / "run/wifi-filter").exists())
         self.end(d)
 
     def test_tcp_only_from_the_push_server_when_asked(self) -> None:
         d, asked = self.filtered(":", 'suspend_push = "on"\nsuspend_push_from = [2586, 443]\n')
-        self.assertEqual(asked[0], "--interface wlan0 --tcp-from 2586 --tcp-from 443 on []")
+        self.assertEqual(asked[0], "--interface wlan0 --no-ipv6 --tcp-from 2586 --tcp-from 443 on []")
         self.end(d)
 
     def test_a_filter_left_behind_comes_out_when_wifi_is_back(self) -> None:
