@@ -30,11 +30,12 @@ Missing: phone suspend (off until the long trial passed), Android app sleep
    freezing it (frees the RAM too; costs a 3 minute start).
 5. Charging limits and heat while charging.
 
-Open, first: a registered modem sleeps 20-37 % of the time here against 94 %
+Open, first (Isaac, 2026-12-28): a registered modem sleeps 20-37 % of the time here against 94 %
 under the phone's Android, so the chip rarely powers down
-([POWER.md](POWER.md#the-modem-keeps-the-chip-awake-2026-12-27-open)). The test
-that tells the causes apart is written, `eidolon-power modem-trial`, and waits for
-its night on the phone.
+([POWER.md](POWER.md#the-modem-keeps-the-chip-awake-2026-12-27-open)). The likeliest
+cause, not proven, is IMS without Android's half of it. Two changes are written and off,
+`modem_ims` and `mobile_data_rest`; `eidolon-power report` shows what tells the causes apart,
+and `eidolon-power modem-trial` tries them in a night.
 
 Done when: a night on battery is measured and the phone wakes every time.
 

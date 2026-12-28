@@ -8,7 +8,7 @@
 #   eidolon-power alarm NAME TIME [CMD...]  run CMD at TIME, asleep or not ("off" takes it
 #                                back); TIME as in systemd.time: 07:30, 2026-12-26 07:30:00
 #   eidolon-power report [HOURS]  the sleeps of the last HOURS (12) in the dark: how long, how
-#                                deep, what woke the phone and what that cost
+#                                deep, what woke the phone and what that cost, the modem's state
 #   eidolon-power measure [SEC]  read-only: average load, clocks, heat and battery draw
 #   eidolon-power trial [SEC [LEVEL...]]  on battery, screen dark: measure without the
 #                                daemon, with it (at each dark LEVEL), without, SEC seconds each
@@ -101,6 +101,8 @@ settings() {
     STATS="$SYS/kernel/debug/$(prof power.stats dir none)"; STATS_HZ="$(prof power.stats hz 1)"
     STATS_MODEM="$(prof power.stats modem "")"; STATS_CHIP="$(prof power.stats chip "")"; STATS_CX="$(prof power.stats cx "")"
     PARTIAL_AFTER="$(prof power partial_sleep 0)"
+    # Mobile data off after so many seconds in the dark with Wi-Fi up; the modem without IMS.
+    DATA_REST="$(prof power mobile_data_rest 0)"; MODEM_IMS="$(prof power modem_ims keep)"
     # The kernel's switch (under /sys) that keeps idle cores from sleeping deeply.
     CPU_SLEEP="$(prof power cpu_sleep off)"; CPU_SLEEP_SWITCH="$(prof power cpu_sleep_switch "")"
     CPU_SLEEP_AFTER="$(prof power cpu_sleep_after 180)"
@@ -112,7 +114,7 @@ settings() {
     local v
     ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
     int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
-    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ" "$CPU_SLEEP_AFTER" "${PUSH_FROM[@]}"; do
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$DATA_REST" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ" "$CPU_SLEEP_AFTER" "${PUSH_FROM[@]}"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
     [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
@@ -233,6 +235,106 @@ modem_quiet() {  # on|off
     [ "$1" != on ] || db=100
     command -v mmcli > /dev/null || return 0
     timeout 5 mmcli -m any --signal-setup-thresholds="rssi-threshold=$db" > /dev/null 2>&1 || true
+}
+# Mobile data beside Wi-Fi costs the modem sleep for nothing: it was asleep 20 % of the time with it, 37 %
+# without (docs/POWER.md). So it may rest in the dark (mobile_data_rest). The modem stays registered:
+# calls and messages come. Only ModemManager's own link goes, never the IPA interface under it.
+DATA_OFF="" DATA_TRY=0 DATA_TRIES=0 DATA_AT=0 DATA_NOTE="$RUN/mobile-data"
+wifi_up() { [ -n "$WIFI" ] && rd "$SYS/class/net/$WIFI/operstate" && [ "$V" = up ]; }
+data_state() { timeout 10 nmcli -t -f UUID,TYPE,STATE connection show --active 2>/dev/null | sed -n 's/:gsm:/ /p' | head -n 1; }  # "UUID activated", or nothing
+data_rest() {  # once for each time in the dark
+    [ "$DATA_AT" != done ] || return 0
+    local id
+    DATA_AT=done
+    # Wi-Fi without the internet behind it is no replacement.
+    timeout 10 nmcli -t -f GENERAL.IP4-CONNECTIVITY,GENERAL.IP6-CONNECTIVITY device show "$WIFI" 2>/dev/null | grep -q ':4 ' || return 0
+    id="$(data_state)"
+    case "$id" in *" activated") id="${id% *}" ;; *) return 0 ;; esac
+    # Noted first, for a daemon that starts after this one was killed.
+    echo "$id" > "$DATA_NOTE" || return 0
+    DATA_OFF="$id"; DATA_TRY=0; DATA_TRIES=0
+    if timeout 30 nmcli connection down uuid "$id" > /dev/null 2>&1; then say "mobile data rests, Wi-Fi is up"
+    else say "mobile data: could not disconnect"; fi
+}
+data_back() {  # a try every 15 s until it is up; NetworkManager works on it meanwhile
+    [ -n "$DATA_OFF" ] || return 0
+    [ "$NOW" -ge "$DATA_TRY" ] || return 0
+    DATA_TRY=$((NOW + 15))
+    case "$(data_state)" in
+        "$DATA_OFF activated") say "mobile data is back"; DATA_OFF=""; rm -f "$DATA_NOTE"; return ;;
+        "$DATA_OFF "*) return ;;
+    esac
+    # Its first try also gives the connection back to NetworkManager, which then goes on by itself.
+    if [ "$DATA_TRIES" -ge 20 ]; then say "mobile data did not come back; NetworkManager goes on"; DATA_OFF=""; rm -f "$DATA_NOTE"; return; fi
+    DATA_TRIES=$((DATA_TRIES + 1))
+    timeout 10 nmcli --wait 0 connection up uuid "$DATA_OFF" > /dev/null 2>&1 || true
+}
+
+# IMS (calls and messages over LTE) in the modem, by QMI: service 0x12, "Get" 0x90 and "Set IMS Services
+# Enabled Setting" 0x8f, as libqmi's qmi-service-ims.json has them; its qmicli can only read them.
+# Android has programs that serve the modem's IMS, here nobody does (docs/POWER.md).
+IMS_NOTE="$RUN/ims-was-on"; IMS_OFF=0; IMS_TRY=0; IMS_TRIES=0
+ims() {  # on|off; fails if the modem refuses, 3: it was that way already
+    timeout 20 python3 -I - "$1" "$MODEM_NODE" << 'PY'
+import socket, struct, sys
+want, node = sys.argv[1] == "on", int(sys.argv[2])
+s = socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM)
+s.settimeout(5)
+s.sendto(struct.pack("<5I", 10, 0x12, 0, 0, 0), (s.getsockname()[0], 0xfffffffe))   # QRTR_TYPE_NEW_LOOKUP
+port = None
+while True:
+    data, _ = s.recvfrom(4096)
+    kind, _, _, at, number = struct.unpack("<5I", data[:20])
+    if kind == 4 and at == node and number:          # QRTR_TYPE_NEW_SERVER
+        port = number if port is None else port
+    elif kind == 4 and not at and not number:        # the end of the list
+        break
+if port is None:
+    sys.exit("the modem has no IMS service")
+def ask(txn, message, tlvs=b""):
+    s.sendto(struct.pack("<BHHH", 0, txn, message, len(tlvs)) + tlvs, (node, port))
+    while True:
+        data, source = s.recvfrom(4096)
+        if source != (node, port) or struct.unpack("<BHH", data[:5]) != (2, txn, message):
+            continue                                 # an indication
+        out, i = {}, 7
+        while i + 3 <= len(data):
+            kind, size = struct.unpack_from("<BH", data, i)
+            out[kind] = data[i + 3:i + 3 + size]
+            i += 3 + size
+        result, error = struct.unpack("<HH", out[2])
+        if result:
+            sys.exit(f"QMI error {error}")
+        return out
+now = ask(1, 0x90).get(0x19)                         # IMS Registration Service Enabled
+if not now:
+    sys.exit("the modem does not say whether IMS is on")
+if bool(now[0]) == want:
+    sys.exit(3)
+ask(2, 0x8f, struct.pack("<BHB", 0x18, 1, want))     # IMS Service Enabled
+if bool(ask(3, 0x90).get(0x19, now)[0]) != want:
+    sys.exit("the modem kept it as it was")
+PY
+}
+ims_follow() {  # the modem as the profile wants it; it may still be starting
+    if [ "$MODEM_IMS" = off ]; then [ "$IMS_OFF" = 0 ] || return 0; else [ -e "$IMS_NOTE" ] || return 0; fi
+    [ "$NOW" -ge "$IMS_TRY" ] && [ "$IMS_TRIES" -lt 10 ] || return 0
+    IMS_TRY=$((NOW + 60)); IMS_TRIES=$((IMS_TRIES + 1))
+    if [ "$MODEM_IMS" != off ]; then ims_back; return; fi
+    local out rc old=0
+    [ ! -e "$IMS_NOTE" ] || old=1
+    : > "$IMS_NOTE"   # before the change: a killed daemon must not forget it
+    out="$(ims off 2>&1)"; rc=$?
+    case "$rc" in
+        0) IMS_OFF=1; say "IMS in the modem: off" ;;
+        3) IMS_OFF=1; [ "$old" = 1 ] || rm -f "$IMS_NOTE"; say "IMS in the modem: off already" ;;
+        *) say "IMS in the modem: ${out##*$'\n'}" ;;
+    esac
+}
+ims_back() {  # on again, only if it was us who switched it off
+    [ -e "$IMS_NOTE" ] || return 0
+    ims on > /dev/null 2>&1
+    case $? in 0|3) rm -f "$IMS_NOTE"; IMS_OFF=0; say "IMS in the modem: on again" ;; *) say "IMS in the modem: could not switch it on again; a restart of the phone does"; return 1 ;; esac
 }
 wifi_stay() {  # Wi-Fi keeps its connection asleep. Without a wake trigger the kernel leaves the
     # network on the way to sleep, and the driver's wake locks for that call the sleep off.
@@ -514,20 +616,23 @@ awake_reason() {  # why the phone must not sleep now, in $WHY; fails if nothing 
 
 # The journal: a line for each try to sleep, in RAM. Tabs between, "-" for what cannot be read:
 # clock, uptime the screen went dark at, uptime before and after (1/100 s), asleep meanwhile
-# (ticks: modem, chip, cx), charge counter before and after, reason.
+# (ticks: modem, chip, cx), charge counter before and after, reason, how often the modem slept.
 debugfs() { [ -d "$STATS" ] || [ "$STATS" = "$SYS/kernel/debug/none" ] || mount -t debugfs debugfs "$SYS/kernel/debug" 2>/dev/null; }
-ticks() {  # FILE in $STATS: how long that part has slept since the start of the phone, in $V
-    local l; V="-"
+ticks() {  # FILE in $STATS: how long that part has slept since the start of the phone, in $V, and how often, in $N
+    local l; V="-"; N="-"
     [ -n "$1" ] || return 0
-    while IFS= read -r l; do case "$l" in "Accumulated Duration: "*) V="${l##* }"; int "$V" || V="-" ;; esac; done 2>/dev/null < "$STATS/$1"
+    while IFS= read -r l; do case "$l" in
+        "Accumulated Duration: "*) V="${l##* }"; int "$V" || V="-" ;;
+        "Count: "*) N="${l##* }"; int "$N" || N="-" ;;
+    esac; done 2>/dev/null < "$STATS/$1"
     return 0
 }
-counters() {  # now, in $COUNT: uptime, modem, chip, cx, charge
-    local up m c x
+counters() {  # now, in $COUNT: uptime, modem, chip, cx, charge, and how often the modem slept
+    local up m c x n N
     rd "$PROC/uptime"; up="${V%% *}"; up="${up/./}"; int "$up" || up=0
-    ticks "$STATS_MODEM"; m=$V; ticks "$STATS_CHIP"; c=$V; ticks "$STATS_CX"; x=$V
+    ticks "$STATS_MODEM"; m=$V; n=$N; ticks "$STATS_CHIP"; c=$V; ticks "$STATS_CX"; x=$V
     if ! battery || ! rd "$B/charge_counter" || ! int "$V"; then V="-"; fi
-    COUNT="$up $m $c $x $V"
+    COUNT="$up $m $c $x $V $n"
 }
 since() { if [ "$1" = - ] || [ "$2" = - ]; then V="-"; else V=$(($2 - $1)); fi; }  # BEFORE AFTER
 JOURNAL="$RUN/sleep.log"
@@ -536,7 +641,8 @@ journal() {  # BEFORE AFTER REASON
     read -ra a <<< "$1"; read -ra b <<< "$2"
     printf -v out '%(%s)T\t%s\t%s\t%s' -1 "$DARK_AT" "${a[0]}" "${b[0]}"
     for i in 1 2 3; do since "${a[$i]}" "${b[$i]}"; out+=$'\t'$V; done
-    printf '%s\t%s\t%s\t%s\n' "$out" "${a[4]}" "${b[4]}" "$3" >> "$JOURNAL"
+    since "${a[5]:--}" "${b[5]:--}"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$out" "${a[4]}" "${b[4]}" "$3" "$V" >> "$JOURNAL"
 }
 journal_trim() {  # a night of stray wakeups is about 5000 lines, 500 kB
     [ -e "$JOURNAL" ] && [ "$(wc -l < "$JOURNAL")" -gt 12000 ] || return 0
@@ -561,6 +667,7 @@ sleep_now() {
         if [ "$strays" -gt 0 ]; then
             uptime_s
             ! awake_reason || break
+            [ -z "$DATA_OFF" ] || wifi_up || break   # mobile data is needed again
             if external; then [ "$cable" = 1 ] || break; else [ "$cable" = 0 ] || break; fi
         fi
         modem_packets
@@ -768,6 +875,8 @@ daemon() {
         UNDO=("${RT_UNDO[@]}"); undo_sleep
         apply 0
         [ "$saving" = 0 ] || { wifi_save off; modem_quiet off; }
+        [ -z "$DATA_OFF" ] || timeout 10 nmcli --wait 0 connection up uuid "$DATA_OFF" > /dev/null 2>&1 || true
+        ims_back || true
         [ -z "$APID" ] || kill "$APID" 2>/dev/null
         ! android_frozen || timeout 30 "$ANDROID" thaw > /dev/null 2>&1 || true
         [ "$ATOLD" = 0 ] || timeout 30 "$ANDROID" screen on > /dev/null 2>&1 || true
@@ -796,12 +905,14 @@ daemon() {
     done
     watch_events
     watch_power
+    ! rd "$DATA_NOTE" || DATA_OFF="$V"   # of a daemon that ended
     say "limits from CPU/GPU $CPU_HOT C and battery $BATT_HOT C, dark level $DARK_LEVEL, suspend $SUSPEND, ${#ZONES[@]} zones"
     while :; do
         uptime_s
         hottest; cpu=$T; battery_temp; batt=$T
         replug
         cores_sleep
+        ims_follow
         filter_off   # one left behind: no Wi-Fi on waking, or a killed daemon
         # The chip heats and cools in seconds: one step each time.
         if [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge "$CPU_HOT" ]; then [ "$cpu_level" -ge "$MAX_LEVEL" ] || cpu_level=$((cpu_level + 1))
@@ -813,12 +924,23 @@ daemon() {
             elif [ "$batt" -le "$BATT_COOL" ] && [ "$batt_level" -gt 0 ]; then batt_level=$((batt_level - 1)); batt_at=$NOW; fi
         fi
         if dark; then
-            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; DARK_AT=$NOW; sleep_at=$((NOW + SUSPEND_AFTER)); last_why=""; }
+            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; DARK_AT=$NOW; DATA_AT=$((NOW + DATA_REST)); sleep_at=$((NOW + SUSPEND_AFTER)); last_why=""; }
         else is_dark=0; fi
         # A call or a message: time for whoever tells of it.
         if [ "$HEARD" = 1 ]; then
             HEARD=0
             [ "$sleep_at" -ge $((NOW + WAKE_STAY)) ] || sleep_at=$((NOW + WAKE_STAY))
+            # A picture message is fetched over mobile data.
+            [ -z "$DATA_OFF" ] || { DATA_AT=$((NOW + DATA_REST)); DATA_TRY=0; }
+        fi
+        if [ "$is_dark" = 1 ] && [ "$DATA_REST" -gt 0 ] && wifi_up; then
+            if [ "$DATA_AT" = done ]; then :
+            elif [ -n "$DATA_OFF" ]; then data_back   # after a message
+            elif [ "$NOW" -ge "$DATA_AT" ]; then data_rest; fi
+        elif [ -n "$DATA_OFF" ]; then
+            # Not asleep again before the network had a chance.
+            [ "$DATA_TRIES" -gt 0 ] || [ "$sleep_at" -ge $((NOW + 30)) ] || sleep_at=$((NOW + 30))
+            data_back
         fi
         if [ "$is_dark" = 0 ]; then partial_out
         elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - dark_at)) -ge "$PARTIAL_AFTER" ]; then partial_in
@@ -887,8 +1009,32 @@ status() {
     if awake_reason; then echo "awake: $WHY"; else echo "awake: nothing would stop a suspend (suspend is $SUSPEND in the profile)"; fi
 }
 
+# How often the modem falls asleep tells what keeps it awake: hundreds of short looks at the network
+# are paging, a few long stretches a connection or a search (docs/POWER.md).
+rhythm() {  # ASLEEP COUNT SECONDS, the first in ticks
+    awk -v a="$1" -v n="$2" -v s="$3" -v hz="$STATS_HZ" 'BEGIN {
+        a /= hz; if (s <= 0) exit
+        if (a > s) a = s
+        printf "modem: asleep %d %% of %d s", 100 * a / s + 0.5, s
+        if (n > 0) printf ", %.1f times a minute: %.2f s asleep, %.2f s awake each time", 60 * n / s, a / n, (s - a) / n
+        print "" }'
+}
+modem_says() {  # only read, a few words; nothing about the person, the SIM or the cell
+    command -v qmicli > /dev/null || return 0
+    local l
+    l="$(timeout 10 qmicli -d "qrtr://$MODEM_NODE" --imsa-get-ims-registration-status 2>/dev/null | sed -n "s/^[[:space:]]*Status: '\(.*\)'.*/\1/p" | head -n 1)"
+    echo "modem, IMS: ${l:-no answer}"
+    l="$(timeout 10 qmicli -d "qrtr://$MODEM_NODE" --uim-get-slot-status 2>/dev/null | awk '
+        /Physical slot [0-9]+:/ { n = $3; sub(/:/, "", n) }
+        /Card status:/ { c = $3 }
+        /Slot status:/ { out = out (out ? ", " : "") n ": SIM " c ", " $3 }
+        END { print out }')"
+    echo "modem, slots: ${l:-no answer}"
+    ! command -v mmcli > /dev/null || echo "modem, network: $(mm_network)"
+}
+
 report() {  # HOURS
-    local hours="${1:-12}" l a b
+    local hours="${1:-12}" l a b c
     int "$hours" && [ "$hours" -ge 1 ] || die "report: hours"
     settings
     [ -s "$JOURNAL" ] || { echo "no sleep since the start of the phone"; return; }
@@ -907,6 +1053,7 @@ report() {  # HOURS
             else {
                 sleeps++; asleep += slept
                 for (i = 5; i <= 7; i++) if ($i != "-") { got[i] += $i; of[i] += slept }
+                if (NF > 10 && $11 != "-" && $5 != "-") { looks += $11; m_got += $5; m_of += slept }
             }
             if (!(why in times)) order[++kinds] = why
             times[why]++
@@ -923,7 +1070,8 @@ report() {  # HOURS
             used()
             print "FROM", int(first), int(last)
             printf "in the dark: %s, asleep %s (%d %%) in %d sleeps, %d refused\n", t(span), t(asleep), span ? 100 * asleep / span + 0.5 : 0, sleeps, refused
-            part("modem", 5); part("whole chip", 6); part("cx rail", 7)
+            part("modem", 5); if (looks) printf "RHYTHM %d %d %d\n", m_got, looks, m_of
+            part("whole chip", 6); part("cx rail", 7)
             if (q_time > 0) printf "battery: %.0f mAh in %s, %.0f mA on average\n", uah / 1000, t(q_time), uah / 1000 / (q_time / 3600)
             if (charged) print "(the time on a charger is not in the battery figure)"
             print "woken by, times, awake after it:"
@@ -932,9 +1080,11 @@ report() {  # HOURS
         }' "$JOURNAL" | while IFS= read -r l; do
         case "$l" in
             "FROM "*) read -r _ a b <<< "$l"; printf 'from %(%F %H:%M)T to %(%F %H:%M)T\n' "$a" "$b" ;;
+            "RHYTHM "*) read -r _ a b c <<< "$l"; l="$(rhythm "$a" "$b" "$c")"; echo "  ${l#*, }" ;;
             *) echo "$l" ;;
         esac
     done
+    modem_says
 }
 
 alarm() {  # NAME TIME|off [CMD...]
@@ -989,6 +1139,7 @@ measure() {  # SECONDS [NAME]
     local -a fsum=(); w="$(mktemp -d)" || return 1
     local pol=("$SYS"/devices/system/cpu/cpufreq/policy*)
     wakeups > "$w/a"; idle_states > "$w/ia"
+    local m0 n0 N; ticks "$STATS_MODEM"; m0=$V; n0=$N
     s0=0; rd "$SYS/power/suspend_stats/success" && s0="$V"
     cpu_time; b0=$BUSY; a0=$ALL
     uptime_s; local began=$NOW; end=$((NOW + secs))
@@ -1005,6 +1156,7 @@ measure() {  # SECONDS [NAME]
     cpu_time
     s1=0; rd "$SYS/power/suspend_stats/success" && s1="$V"
     wakeups > "$w/b"; idle_states > "$w/ib"
+    ticks "$STATS_MODEM"; if [ "$V" = - ] || [ "$m0" = - ]; then m0=""; else m0=$((V - m0)); n0=$((N - n0)); fi
     uptime_s; [ "$NOW" -gt "$began" ] || NOW=$((began + 1))
     echo "== $name: $secs s, $n samples"
     echo "screen: $(dark && echo off || echo on); power: $(external && echo 'external (the battery draw below says nothing)' || echo battery)"
@@ -1018,6 +1170,8 @@ measure() {  # SECONDS [NAME]
     battery_temp; echo "battery: $T C"
     if [ "$p_n" -gt 0 ]; then echo "battery draw: average $((p_sum / p_n)) mW"; else echo "battery draw: no reading"; fi
     echo "suspends: $((s1 - s0))"
+    [ -z "$m0" ] || rhythm "$m0" "$n0" "$((NOW - began))"
+    modem_says
     echo "most wakeup events:"
     new_wakeups "$w/a" "$w/b" | head -n 5
     rm -rf -- "$w"
@@ -1352,7 +1506,7 @@ modem_trial() {  # [MIN [PHASE...]], or undo
     [ $# -eq 0 ] || shift
     [ $# -gt 0 ] || set -- as-is lte 3g no-data reports as-is
     int "$mins" && [ "$mins" -ge 1 ] || die "modem-trial: minutes"
-    for p in "$@"; do case "$p" in as-is|lte|3g|no-data|reports|wda) ;; *) die "modem-trial: phases are as-is, lte, 3g, no-data, reports and wda" ;; esac; done
+    for p in "$@"; do case "$p" in as-is|lte|3g|no-data|reports|ims|wda) ;; *) die "modem-trial: phases are as-is, lte, 3g, no-data, reports, ims and wda" ;; esac; done
     [ -w "$SYS/power/state" ] || die "modem-trial: only as root (sudo)"
     command -v mmcli > /dev/null || die "modem-trial: no mmcli (package modemmanager)"
     settings; mkdir -p "$RUN"
@@ -1413,6 +1567,10 @@ modem_trial() {  # [MIN [PHASE...]], or undo
                 [ -n "$data" ] || { echo "no-data: mobile data is not connected anyway, skipped"; continue; }
                 later "timeout 90 nmcli connection up uuid $data"; timeout 60 nmcli connection down uuid "$data" > /dev/null; i=registered ;;
             reports) later "modem_quiet on"; modem_quiet off ;;
+            ims)
+                later "ims on || [ \$? = 3 ]"
+                ims off || { echo "ims: off already, or the modem refused; skipped"; undo_to "$keep"; continue; }
+                sleep "${EIDOLON_POWER_SETTLE:-20}" ;;
             wda)
                 later "wda off"
                 wda on || { echo "wda: the kernel refused, skipped"; undo_to "$keep"; continue; }

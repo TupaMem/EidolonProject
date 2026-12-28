@@ -94,6 +94,7 @@ asleep, each with one change, which is taken back before the next.
 | `3g` | 2G and 3G alone | IMS or LTE |
 | `no-data` | mobile data disconnected | the data channel: try `wda` |
 | `reports` | signal reports on, which the daemon turns off in the dark | (worse here: turning them off helps) |
+| `ims` | IMS off in the modem; **only when named**, calls may not come through meanwhile | IMS that nobody serves |
 | `wda` | the kernel's power save of the data channel; **only when named** | that is the fix |
 
 - The table at the end has a line for each phase: the network it had, how long the
@@ -121,6 +122,74 @@ gone, so it is not part of the night. `no-data` shows how much it can gain at mo
 
 A 10-minute reading of `charge_counter` is too coarse to compare phases (it gave
 48, 12, 36 and 24 mA); compare the sleep counters.
+
+#### What is left of the ideas (2026-12-28)
+
+Isaac on 2026-12-28: the modem sleeps 32 % here against 94 % under Android, and that is
+the largest reserve left (his figure, the conditions were not written down). What
+Android's programs, their start scripts, the kernel and libqmi say about each idea.
+**No source proves what keeps the modem awake**; the order is by what fits the
+measurements above.
+
+| Idea | For | Against | What to do about it |
+| --- | --- | --- | --- |
+| 1. IMS without its other half | it exists only while registered, with and without data and ModemManager, as measured. The modem asks a program on the phone for the connection IMS needs (QMI service `IMSDCM`); on Android that is `ims-dataservice-daemon`, here nobody | no source says that the modem stays awake for want of an answer; on a OnePlus 6T it asked once and no more | `modem_ims = "off"`, trial phase `ims` |
+| 2. Mobile data beside Wi-Fi | measured: 20 % with it, 37 % without | under Android it was connected as well, at 94 %. So this saves something and is not the cause | `mobile_data_rest`, trial phase `no-data` |
+| 3. A second SIM slot that looks for a network | the firmware is set up for two SIMs (`dsds`), Android's radio program decides about the second | nothing seen that differs from Android; libqmi has no documented switch | the slots' state in `report` and `measure` |
+| 4. The data channel's power save (WDA) | `netmgrd` switches it on, nobody here | acts only while data is connected, so idea 2 gives as much, without kernel code that never ran here | trial phase `wda`, no key |
+| 5. The search for 5G | | the settings are Android's own copy, and Android sleeps 94 % with them in the same place | trial phase `lte`, no key |
+
+Dropped: Android's start scripts do nothing about the modem's power (they copy carrier
+files). IPA's votes, the thermal, time, diagnostics and location programs work with a
+disabled modem as well, and that one slept 100 %.
+
+**On at once:** only the readings. `report` and `measure` say how often the modem falls
+asleep, whether IMS is registered, and the state of the SIM slots:
+
+```
+modem asleep: 32 % of that
+  12.0 times a minute: 1.60 s asleep, 3.40 s awake each time
+modem, IMS: registering
+modem, slots: 1: SIM present, active, 2: SIM absent, inactive
+modem, network: connected, lte
+```
+
+(Invented figures.) An idle LTE phone looks for a call every 0.3 to 2.6 s, by the network's
+choice, and needs some hundredths of a second for it. So, as a reading of ours and not from the modem's
+documents:
+
+- 20 to 200 times a minute, awake for most of a second each: the usual looks, but
+  something drags each of them out;
+- a few times a minute, awake for 5 s and more: a connection that is made or kept again and
+  again (IMS, data) or a search for a network;
+- thousands: something polls.
+- `IMS: registered`: idea 1 is out. `registering` each time one looks: it is the first to try.
+  `not-registered` says little.
+
+**Off, each behind a key** in `[power]` of `profiles/soc/sm8750.toml` (a device profile wins). Neither
+ran on the phone, only against stand-ins:
+
+- `mobile_data_rest = 300`: after 300 s of dark, with Wi-Fi up and the internet behind it,
+  the daemon disconnects mobile data (`nmcli connection down`). Calls and messages stay, the modem is
+  still registered. Data comes back with the light, when Wi-Fi is lost (that wakes the phone), after a
+  message (a picture message is fetched over it) and when the daemon ends. *Risk:* if it
+  does not come back, there is no internet away from Wi-Fi; the daemon asks 20 times, 15 s apart, then
+  NetworkManager goes on by itself. Each time, ModemManager's own link (`qmapmux`) goes and is made anew, perhaps dozens of
+  times a day. On 2026-12-27 it was disconnected by hand once, and connected again after a restart of ModemManager. `rmnet_ipa0` stays up. By hand:
+  `sudo nmcli connection up eidolon-mobile`.
+- `modem_ims = "off"`: the daemon switches IMS off in the modem ("Set IMS Services Enabled
+  Setting", as libqmi 1.38 documents it) and on again when it ends. *Risk:* no calls or messages over
+  LTE. They go over 2G and 3G, so in a place or with an operator without those **no call comes through**.
+  Make a call and send a message in both directions before relying on it. If the modem crashes and starts again, IMS may be on until
+  the daemon restarts. Back: `"keep"` and `sudo systemctl restart eidolon-power`; a restart of the phone does it
+  too, as the modem's memory is a copy in RAM.
+
+To try one without a new image, change the copy in `/usr/lib/eidolon/profile/soc.toml` and
+restart `eidolon-power`. One at a time, and compare `report` after a night.
+
+Not written: an answer to the modem's `IMSDCM` requests in place of Android's program, which would be
+the real cure if idea 1 holds. postmarketOS has such a program (`81voltd`); it is not in Arch, and its source could not
+be read here. It is worth the work once `modem_ims = "off"` has shown the gain.
 
 #### How to repeat it
 
@@ -387,13 +456,15 @@ eidolon-power report 24
 
 The daemon writes down every sleep and every refused try: how long it was, what
 ended it, how long the modem, the whole chip (`aosd`) and its main supply
-(`cxsd`) slept meanwhile (`qcom_stats`), and the battery's charge counter.
+(`cxsd`) slept meanwhile (`qcom_stats`), how often the modem did, and the battery's charge
+counter.
 `report` adds them up, for example (invented figures):
 
 ```
 from 2026-12-28 00:10 to 2026-12-28 08:05
 in the dark: 7 h 55 min, asleep 7 h 36 min (96 %) in 61 sleeps, 2 refused
 modem asleep: 21 % of that
+  47.0 times a minute: 0.27 s asleep, 1.01 s awake each time
 whole chip asleep: 20 % of that
 cx rail asleep: 20 % of that
 battery: 760 mAh in 7 h 55 min, 96 mA on average
