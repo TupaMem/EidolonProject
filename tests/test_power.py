@@ -772,6 +772,53 @@ exec(open("{self.p.t}/code").read())' "$@" """)
     def test_wifi_sleep_wakes_for_tcp_only_when_asked(self) -> None:
         self.test_wifi_sleep_drops_usb_and_puts_it_back(push="on")
 
+    def filtered(self, apf: str, extra: str = "") -> tuple[subprocess.Popen, list[str]]:
+        """One sleep over Wi-Fi with this eidolon-apf: what it was asked, and the state written."""
+        t = self.p.t
+        self.suspend_profile(extra)
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        self.p.put("sys/class/net/wlan0/operstate", "up")
+        self.p.put("sys/class/net/wlan0/phy80211/name", "phy0")
+        path = self.fake(iw=":", **{"eidolon-apf": f'echo "$* [$(cat "{t}/sys/power/state")]" >> "{t}/apf"; {apf}'})
+        d = self.daemon(PATH=path)
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1100.00 1")
+        self.until(lambda: "awake" in self.log(), "not awake")
+        self.assertEqual(self.p.get("sys/power/state"), "mem")
+        return d, self.p.get("apf").splitlines()
+
+    def test_the_wifi_filter_is_there_for_the_sleep_only(self) -> None:
+        d, asked = self.filtered('[ "$3" != count ] || echo "9 frames seen, 7 dropped"')
+        self.assertEqual(asked, ["--interface wlan0 on []", "--interface wlan0 count [mem]", "--interface wlan0 off [mem]"])
+        self.assertIn("Wi-Fi filter: 9 frames seen, 7 dropped", self.log())
+        self.assertFalse((self.p.t / "run/wifi-filter").exists())
+        self.end(d)
+
+    def test_a_filter_that_does_not_load_changes_nothing(self) -> None:
+        d, asked = self.filtered('echo "eidolon-apf: no such command" >&2; exit 1')
+        self.assertEqual(asked, ["--interface wlan0 on []", "--interface wlan0 off []"])
+        self.assertIn("no Wi-Fi filter for this sleep: eidolon-apf: no such command", self.log())
+        self.assertFalse((self.p.t / "run/wifi-filter").exists())
+        self.end(d)
+
+    def test_tcp_only_from_the_push_server_when_asked(self) -> None:
+        d, asked = self.filtered(":", 'suspend_push = "on"\nsuspend_push_from = [2586, 443]\n')
+        self.assertEqual(asked[0], "--interface wlan0 --tcp-from 2586 --tcp-from 443 on []")
+        self.end(d)
+
+    def test_a_filter_left_behind_comes_out_when_wifi_is_back(self) -> None:
+        apf = self.p.t / "apf"
+        self.p.put("run/wifi-filter", "wlan0")
+        self.p.put("sys/class/net/wlan0/operstate", "down")
+        d = self.daemon(PATH=self.fake(**{"eidolon-apf": f'echo "$3" >> "{apf}"'}))
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        time.sleep(0.3)
+        self.assertFalse(apf.exists(), "asked without Wi-Fi")
+        self.p.put("sys/class/net/wlan0/operstate", "up")
+        self.until(lambda: not (self.p.t / "run/wifi-filter").exists(), "still there")
+        self.assertEqual(self.p.get("apf").split(), ["count", "off"])
+        self.end(d)
+
     def test_a_download_goes_on_and_the_modem_is_quiet_in_the_dark(self) -> None:
         self.p.put("profile/device.toml", DEVICE.read_text() + "\n[power]\npartial_sleep = 30\n")
         user = "sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"

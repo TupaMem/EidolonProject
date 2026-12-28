@@ -375,7 +375,8 @@ phone then sleeps again. For the sleep the daemon:
 - takes the USB gadget down and the port's role to `none`: as a PC's device the
   controller refuses every suspend. A PC loses the USB link until the wake. With
   something plugged into the phone (role `host`) it stays awake;
-- turns IPv6 and multicast on `wlan0` off: they woke it every few seconds.
+- turns IPv6 and multicast on `wlan0` off: they woke it every few seconds;
+- loads [the filter in the Wi-Fi chip](#a-filter-in-the-wi-fi-chip).
 
 All of it is put back after the wake. Tried on 2026-12-23 by hand: 81 s asleep
 until the packet came. Not measured: the battery draw in this sleep, a sleep of
@@ -460,8 +461,9 @@ nothing arrives over Wi-Fi meanwhile. With `suspend_push = "on"` (off by default
 wakes the phone for any TCP packet sent to it, so a push arrives and the phone
 sleeps again 20 s later. Every chatty connection wakes it too: tried on sm8750
 on 2026-12-27, with a push server that pinged every 15 or 45 s it slept a sixth
-to a quarter of the time. The chip cannot be told a port: it woke for packets
-from ports outside its pattern. Not over mobile data.
+to a quarter of the time. A wake pattern cannot name a port: it woke for packets
+from ports outside its own. The filter can, with `suspend_push_from`
+([below](#a-filter-in-the-wi-fi-chip), not tried). Not over mobile data.
 
 Freezing all of it (before 2026-12-26) let Android's watchdog kill
 `system_server` after 8 minutes; the daemon puts the watchdog off before the
@@ -487,10 +489,30 @@ chip drops frames that would wake a sleeping phone for nothing (broadcast,
 multicast, ARP for others, pings) and can let TCP through only from a push
 server's ports. The program is checked against hardware/google/apf's
 interpreter. On a OnePlus 13 (APF 6000, 2048 bytes) it ran in sleep and dropped
-broadcasts. How many wakeups that saves is not measured, and the daemon does not
-load it. Pings prove nothing there: the firmware answers them itself in sleep
+broadcasts. Pings prove nothing there: the firmware answers them itself in sleep
 (`gEnableIcmpOffload=1`). Awake, the driver gates it on the screen state
 (`gConfigureAPFperScreenState`), which only Android's framework reports to it.
+
+`eidolon-power` loads it before each sleep over Wi-Fi and takes it out after
+(`wifi_filter = "on"` in `[power]`; since 2026-12-28, the daemon with it not run on
+the phone). It says in its log what the chip saw and dropped: `Wi-Fi filter: 9 frames
+seen, 7 dropped`. Without the tool, with a chip that does not take the program or without
+an IPv4 address the phone sleeps as before, and the log has the reason. The driver
+takes the filter out only while Wi-Fi is connected; if it is gone on waking, the daemon
+does it once Wi-Fi is back, also after it was killed itself.
+
+- **Magic packets** pass on any UDP port (six bytes of `FF`; Steam's search has four).
+- **IPv6 and multicast** still go off for the sleep. The driver's source does not say
+  whether the firmware shows the program every multicast frame, and on the phone only
+  broadcasts were seen dropped.
+- **TCP from a push server's port only**: with `suspend_push = "on"`, name the ports in
+  `suspend_push_from = [443]` (none by default). Then nothing else by TCP wakes the
+  phone, SSH included; a magic packet does.
+- **Unicast** wakes the phone without `suspend_push` too, by the source
+  (`pmo_configure_wow_sta` sets a pattern of our MAC, and
+  `__wlan_hdd_cfg80211_suspend_wlan` never reads the patterns `iw` sets). So the filter's
+  ports are the only way to tell one TCP sender from another, and `suspend_push` itself
+  mostly means 20 s awake instead of 3.
 
 ```sh
 eidolon-apf info                   # the chip's APF version and space

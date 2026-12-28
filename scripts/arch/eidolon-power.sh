@@ -88,7 +88,8 @@ settings() {
     [ "${EIDOLON_POWER_NO_SUSPEND:-0}" != 1 ] || SUSPEND=off
     SUSPEND_AFTER="$(prof power suspend_after 60)"
     SUSPEND_WIFI="$(prof power suspend_wifi off)"
-    SUSPEND_PUSH="$(prof power suspend_push off)"
+    SUSPEND_PUSH="$(prof power suspend_push off)"; read -ra PUSH_FROM <<< "$(prof power suspend_push_from "")"
+    WIFI_FILTER="$(prof power wifi_filter off)"
     SUSPEND_STATE="$(prof power suspend_state s2idle)"
     # Seconds awake after a wakeup: somebody may want the phone, nobody does.
     WAKE_STAY="$(prof power wake_stay 20)"; WAKE_STRAY="$(prof power wake_stray 3)"
@@ -108,7 +109,7 @@ settings() {
     local v
     ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
     int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
-    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ"; do
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ" "${PUSH_FROM[@]}"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
     [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
@@ -338,6 +339,38 @@ change() {  # FILE OLD NEW: write NEW now, OLD on the way back
     put "$1" "$3" && UNDO+=("put $(printf '%q %q' "$1" "$2")")
 }
 
+# The filter in the Wi-Fi chip (eidolon-apf), only for the sleep: fewer frames wake the
+# phone. No sleep depends on it: without the tool, the chip's support or an address,
+# the phone sleeps as it does without a filter.
+FILTER="$RUN/wifi-filter" FILTER_FAILS=0
+filter_on() {
+    [ "$WIFI_FILTER" = on ] && command -v eidolon-apf > /dev/null || return 0
+    local a=() p out
+    [ "$SUSPEND_PUSH" != on ] || for p in "${PUSH_FROM[@]}"; do a+=(--tcp-from "$p"); done
+    echo "$WIFI" > "$FILTER"   # first: a daemon that dies here still finds it
+    if out="$(timeout 10 eidolon-apf --interface "$WIFI" "${a[@]}" on 2>&1)"; then
+        FILTER_FAILS=0; UNDO+=("filter_off"); return 0
+    fi
+    # Half loaded is possible; an "off" that fails too found nothing to remove.
+    timeout 10 eidolon-apf --interface "$WIFI" off > /dev/null 2>&1
+    rm -f "$FILTER"
+    out="${out##*$'\n'}"
+    [ "$out" = "${FILTER_SAID:-}" ] || say "no Wi-Fi filter for this sleep: $out"
+    FILTER_SAID="$out"
+}
+filter_off() {  # the daemon calls it again while the file is there
+    local w="" n
+    rd "$FILTER" && [ -n "$V" ] || return 0
+    w="$V"
+    # The driver takes a filter only while it is connected.
+    rd "$SYS/class/net/$w/operstate" && [ "$V" = up ] || return 0
+    n="$(timeout 10 eidolon-apf --interface "$w" count 2>/dev/null)" && say "Wi-Fi filter: $n"
+    if timeout 10 eidolon-apf --interface "$w" off > /dev/null 2>&1; then FILTER_FAILS=0; rm -f "$FILTER"; return 0; fi
+    FILTER_FAILS=$((FILTER_FAILS + 1))
+    [ "$FILTER_FAILS" -lt 5 ] || { say "the Wi-Fi filter does not come out: eidolon-apf off"; FILTER_FAILS=0; rm -f "$FILTER"; }
+    return 0
+}
+
 # What a sleep needs, until undo_sleep.
 sleep_prepare() {
     local f v mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
@@ -358,6 +391,7 @@ sleep_prepare() {
         ! timeout 10 iw phy "$V" wowlan enable magic-packet 2>/dev/null; then
         say "no wake by Wi-Fi: not sleeping"; return 1
     fi
+    filter_on
     # USB: as a PC's device the controller refuses to suspend (dwc3, -16). The
     # gadget goes first and comes back last.
     for f in "$SYS"/kernel/config/usb_gadget/*/UDC; do
@@ -367,7 +401,8 @@ sleep_prepare() {
     for f in "$SYS"/class/usb_role/*/role; do
         rd "$f" && [ "$V" = device ] && change "$f" device none
     done
-    # Multicast of the network (mDNS, IPv6) woke it every few seconds.
+    # Multicast of the network (mDNS, IPv6) woke it every few seconds. With the filter too:
+    # that it drops all of it is not shown, by the driver's source or on the phone.
     rd "$v6" && [ "$V" = 0 ] && change "$v6" 0 1
     if rd "$SYS/class/net/$WIFI/flags" && (((V & 0x1000) != 0)) && command -v ip > /dev/null; then
         timeout 10 ip link set "$WIFI" multicast off && UNDO+=("ip link set $(printf %q "$WIFI") multicast on")
@@ -745,6 +780,7 @@ daemon() {
         uptime_s
         hottest; cpu=$T; battery_temp; batt=$T
         replug
+        filter_off   # one left behind: no Wi-Fi on waking, or a killed daemon
         # The chip heats and cools in seconds: one step each time.
         if [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge "$CPU_HOT" ]; then [ "$cpu_level" -ge "$MAX_LEVEL" ] || cpu_level=$((cpu_level + 1))
         elif [ "$cpu" -le "$CPU_COOL" ] && [ "$cpu_level" -gt 0 ]; then cpu_level=$((cpu_level - 1)); fi

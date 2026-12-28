@@ -11,7 +11,7 @@
 The chip runs the program on every frame and wakes the phone only for what it
 passes (Android's APF, loaded by qcacld's vendor command). It passes what keeps
 the phone reachable: EAPOL, ARP for our address, IPv6 neighbor solicitations,
-DHCP, wake-on-LAN and unicast. Other broadcast and multicast, pings and other
+DHCP, wake-on-LAN (a magic packet to any UDP port) and unicast. Other broadcast and multicast, pings and other
 ethertypes are dropped. See docs/POWER.md.
 
 The program counts in the last 8 bytes of its memory. Those can only be read
@@ -24,7 +24,7 @@ import struct
 import subprocess
 import sys
 
-LDB, LDH, LDW, LDHX, LDBX, JMP, JEQ, JNE, JSET, EXT = 1, 2, 3, 5, 4, 14, 15, 16, 19, 21
+LDB, LDH, LDW, LDBX, LDHX, LDWX, JMP, JEQ, JNE, JSET, EXT = 1, 2, 3, 4, 5, 6, 14, 15, 16, 19, 21
 ADD, LI, LDDW, STDW = 7, 13, 22, 23
 SEEN, DROPPED = -4, -8   # the counters, from the end of the chip's memory
 PASS, DROP = "pass", "drop"
@@ -87,7 +87,9 @@ def program(ipv4, tcp_from=()):
         (JMP, PASS),
         ("icmp",), ip_len, (LDBX, 14), (JEQ, 8, DROP), (JMP, PASS),
         ("udp",), ip_len, (LDHX, 16), (JEQ, 68, PASS), (JEQ, 9, PASS), (JEQ, 7, PASS),
-        (LDB, 0), (JSET, 1, DROP), (JMP, PASS),
+        (LDB, 0), (JSET, 1, "group"), (JMP, PASS),
+        # A magic packet to any other port: six bytes of ff (Steam's search begins with four).
+        ("group",), (LDWX, 22), (JNE, 0xffffffff, DROP), (LDHX, 26), (JNE, 0xffff, DROP), (JMP, PASS),
         ("ip6",), (LDB, 20), (JNE, 58, "ip6other"), (LDB, 54), (JEQ, 135, PASS),
         ("ip6other",), (LDB, 0), (JSET, 1, DROP), (JMP, PASS),
     ]

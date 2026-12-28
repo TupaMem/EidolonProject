@@ -22,9 +22,9 @@ def run(code: bytes, frame: bytes, memory=None) -> bool:
         op, r, width = byte >> 3, byte & 1, (0, 1, 2, 4)[byte >> 1 & 3]
         imm = int.from_bytes(code[pc + 1:pc + 1 + width], "big")
         pc += 1 + width
-        if op in (apf.LDB, apf.LDH, apf.LDW, apf.LDBX, apf.LDHX):
-            at = imm + (reg[1] if op in (apf.LDBX, apf.LDHX) else 0)
-            size = {apf.LDB: 1, apf.LDBX: 1, apf.LDH: 2, apf.LDHX: 2, apf.LDW: 4}[op]
+        if op in (apf.LDB, apf.LDH, apf.LDW, apf.LDBX, apf.LDHX, apf.LDWX):
+            at = imm + (reg[1] if op in (apf.LDBX, apf.LDHX, apf.LDWX) else 0)
+            size = {apf.LDB: 1, apf.LDBX: 1, apf.LDH: 2, apf.LDHX: 2, apf.LDW: 4, apf.LDWX: 4}[op]
             if at + size > len(frame):
                 return True   # a frame too short is let through
             reg[r] = int.from_bytes(frame[at:at + size], "big")
@@ -78,13 +78,15 @@ class ApfTests(unittest.TestCase):
         "EAPOL": eth(ME, 0x888e, b""), "wake-on-LAN frame": eth(ALL, 0x0842, b""),
         "ARP for us": arp(IP), "TCP to us": ip4(ME, 6, ports(443, 50000)),
         "UDP to us": ip4(ME, 17, ports(53, 40000)), "DHCP": ip4(ALL, 17, ports(67, 68)),
-        "wake-on-LAN UDP": ip4(ALL, 17, ports(4000, 9)), "IPv6 solicitation": ip6(GROUP, 58, 135),
+        "wake-on-LAN UDP": ip4(ALL, 17, ports(4000, 9)),
+        "magic packet to another port": ip4(ALL, 17, ports(4000, 40000) + bytes(4) + b"\xff" * 6 + ME * 16), "IPv6 solicitation": ip6(GROUP, 58, 135),
         "IPv6 to us": ip6(ME, 6, 0),
     }
     SLEEPS = {
         "ARP for another": arp("192.168.1.5"), "ping": ip4(ME, 1, b"\x08"),
         "mDNS": ip4(GROUP, 17, ports(5353, 5353)), "SSDP": ip4(GROUP, 17, ports(5000, 1900)),
-        "broadcast UDP": ip4(ALL, 17, ports(137, 137)), "IPv6 multicast": ip6(GROUP, 17, 0),
+        "broadcast UDP": ip4(ALL, 17, ports(137, 137)),
+        "Steam's search": ip4(ALL, 17, ports(27036, 27036) + bytes(4) + b"\xff\xff\xff\xff\x21\x4c\x5f\xa0"), "IPv6 multicast": ip6(GROUP, 17, 0),
         "router advertisement to all": ip6(GROUP, 58, 134), "another ethertype": eth(ME, 0x88cc, b""),
     }
 
