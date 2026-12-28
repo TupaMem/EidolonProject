@@ -541,7 +541,8 @@ class PowerTests(unittest.TestCase):
         self.assertIn("modem asleep: 81 % of that\nwhole chip asleep: 87 % of that\n", out)
         self.assertNotIn("cx rail", out)
         self.assertIn("battery: 80 mAh in 66 min 40 s, 72 mA on average\n", out)
-        rows = [" ".join(x.split()) for x in out.split("awake after it:\n")[1].splitlines()]
+        # Then what the modem says of itself: also here, if the PC has the programs that ask it.
+        rows = [" ".join(x.split()) for x in out.split("awake after it:\n")[1].splitlines() if x.startswith(" ")]
         self.assertEqual(rows, ["modem: network report 2 16 s", "refused 1 3 s", "alarm 1 0 s", "modem: call 1 0 s"])
         self.assertIn("no sleep in the last 1 h", self.report((now - 9000, 1, 1, 2, "-", "-", "-", 1, 1, "x"), hours="1"))
 
