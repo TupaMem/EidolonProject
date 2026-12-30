@@ -135,6 +135,20 @@ The second slot is empty and "active".
 Powered off (`sim2`), and with LTE alone, the modem slept as before (47 % and 43 %);
 on 2G it slept 94 %, as under Android. So the cause is on LTE only.
 
+| Phase, 10 minutes each, dark, Wi-Fi on | modem asleep |
+|---|---|
+| as-is (LTE, mobile data connected) | 42-47 % |
+| `no-data` | 47 % |
+| `lte` (LTE alone) | 43 % |
+| `3g` (the network gave 2G) | **94 %** |
+| `sim2` | 47 % |
+
+**Not measured yet:** `csvoice` and `datacentric`. The modem takes both (read back
+and restored), but only without a "change duration" in the message. To run:
+`sudo eidolon-power modem-trial 10 csvoice datacentric as-is`.
+If neither helps: Android's IMS services in the container, or 2G in the dark
+while Wi-Fi is up.
+
 #### What is left of the ideas (2026-12-28)
 
 Isaac on 2026-12-28: the modem sleeps 32 % here against 94 % under Android, and that is
