@@ -394,6 +394,8 @@ session() {
     for e in /dev/input/event*; do [ -e "$e" ] && chgrp input "$e" && chmod 0660 "$e" || true; done
     # udevd missed the backlight add event after boot (2026-12-21): the panel light stayed root:root 0644.
     for b in /sys/class/backlight/*; do [ -e "$b/brightness" ] && chgrp video "$b/brightness" && chmod 0660 "$b/brightness" || true; done
+    # The flashlight likewise: its udev rule had not run (2026-12-30).
+    for b in /sys/class/leds/led:torch_* /sys/class/leds/led:switch_*; do [ -e "$b/brightness" ] && chgrp video "$b/brightness" && chmod 0660 "$b/brightness" || true; done
     # SPR (docs/DISPLAY_SPR.md): the CRTC property goes on before Hyprland's first commit. An older binary
     # takes "--spr" as a device and waits; the timeout ends it.
     ui=/usr/lib/eidolon/eidolon-ui; [ -x "$ui" ] || ui=/usr/local/bin/eidolon-ui

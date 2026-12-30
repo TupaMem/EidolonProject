@@ -655,6 +655,8 @@ class DesktopSetTests(unittest.TestCase):
         self.assertNotIn("pacman_retry", src)
         self.assertIn("hyprphone_setup \"$user\"", src)
         self.assertIn("udev_refresh() {", src)
+        session = src[src.index("session() {"):src.index("\nbacklight() {")]
+        self.assertIn("/sys/class/leds/led:torch_* /sys/class/leds/led:switch_*", session)
         self.assertIn("udevadm control --reload-rules", src)
         self.assertIn("udevadm trigger --action=add --sysname-match=kgsl-3d0", src)
         self.assertIn("udevadm trigger --action=add --subsystem-match=dma_heap", src)
