@@ -75,7 +75,7 @@ that profile's boot engine (for the OnePlus 13,
 `scripts/live/eidolon-live-arch.sh`). The engine takes the newest successful
 `live-lineage.yml` run, checks every download, builds the Arch root on the
 PC with your SSH key, builds the boot image, `fastboot boot`s it and opens
-SSH. It asks before it shares the PC's internet with the phone or opens a
+SSH. It asks before it shares the PC's internet with the phone and, once, before it opens a
 firewall port. `./install.sh --help` lists its switches: `--device NAME`,
 `--kernel lineage|rebuilt|RUN_ID`, `--run RUN_ID`, `--build-only`.
 

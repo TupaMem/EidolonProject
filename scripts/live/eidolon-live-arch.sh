@@ -604,25 +604,32 @@ show_progress() {
             state="sending the root: $((tx / 1048576)) of $((ROOT_SIZE / 1048576)) MiB (${got}%)"
         else
             state="USB network up on $iface; waiting for the phone to ask for the root"
-            [ $((now - ${iface_at:-now})) -lt 40 ] ||
+            if [ $((now - ${iface_at:-now})) -ge 40 ]; then
                 state="$state (nothing yet: a firewall on this PC may block port $PORT)"
+                # the rule may be gone since: ask again, once
+                [ ! -e "$UFW_MARK" ] || { rm -f "$UFW_MARK"; open_firewall; }
+            fi
         fi
     fi
     say "+${el}s: $state"
 }
-# A firewall on this PC drops the phone's request for the root. UFW gets
-# one narrow rule (this adapter, this port) after a yes, taken away again
-# on exit; for firewalld the command is printed.
-UFW_RULE=""
+# A firewall on this PC drops the phone's request for the root. UFW gets one
+# narrow rule (from the phone's cable network, to this address and port) after a
+# yes, and keeps it. Reading UFW's rules needs root, so a file remembers it: no
+# question and no password the next time. For firewalld the command is printed.
+UFW_MARK="$HOME/.cache/eidolon/ufw-$PORT"
 open_firewall() {
     if command -v ufw >/dev/null && systemctl is-active --quiet ufw 2>/dev/null; then
-        local ans=""
-        echo "[?] UFW is on and blocks the phone. Allow TCP port $PORT in on $iface only, until this script ends? [Y/n]" >&2
+        local ans="" rule="allow from $PHONE_NET to $PC_ADDR port $PORT proto tcp"
+        [ ! -e "$UFW_MARK" ] || { say "UFW: port $PORT is open for the phone (sudo ufw delete $rule closes it)"; return 0; }
+        echo "[?] UFW is on and blocks the phone. Allow TCP port $PORT for the phone's cable network ($PHONE_NET), from now on? Asked once. [Y/n]" >&2
         read -r ans < /dev/tty || ans=n
-        case "$ans" in [nN]*) say "not changed; the phone cannot fetch the root until port $PORT is allowed on $iface" ;; *)
-            UFW_RULE="allow in on $iface to $PC_ADDR port $PORT proto tcp"
+        case "$ans" in [nN]*) say "not changed; the phone cannot fetch the root until port $PORT is allowed from $PHONE_NET" ;; *)
             # shellcheck disable=SC2086
-            sudo ufw $UFW_RULE >/dev/null && say "UFW: $UFW_RULE" ;;
+            if sudo ufw $rule >/dev/null; then
+                mkdir -p "${UFW_MARK%/*}"; : > "$UFW_MARK"
+                say "UFW: $rule"
+            fi ;;
         esac
     elif command -v firewall-cmd >/dev/null && systemctl is-active --quiet firewalld 2>/dev/null; then
         say "firewalld is on; if the phone never asks for the root: sudo firewall-cmd --zone=trusted --add-interface=$iface"
@@ -736,8 +743,6 @@ cleanup() {
         say "the phone did not answer; its last logs are in $LOGS/latest.tar.gz"
     fi
     pkill -P "$SERVE" 2>/dev/null || true; kill "$SERVE" 2>/dev/null || true
-    # shellcheck disable=SC2086
-    [ -z "$UFW_RULE" ] || sudo ufw delete $UFW_RULE >/dev/null 2>&1 || true
     # shellcheck disable=SC2086
     [ -z "$UFW_ROUTE" ] || sudo ufw delete $UFW_ROUTE >/dev/null 2>&1 || true
     case "$NAT_TOOL" in

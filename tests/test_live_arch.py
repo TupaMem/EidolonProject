@@ -803,6 +803,24 @@ class DlkmLoaderTests(unittest.TestCase):
         subprocess.run(["sh", "-n", str(LOADER)], check=True)
 
 
+class FirewallTests(unittest.TestCase):
+    def test_ufw_is_asked_once_and_the_rule_stays(self):
+        s = SCRIPT.read_text()
+        body = s[s.index("open_firewall() {"):s.index("# This PC's internet for the phone")]
+        self.assertIn("read -r ans < /dev/tty", body)
+        with tempfile.TemporaryDirectory() as t:
+            run = ("set -Eeuo pipefail\nsay() { echo \"$*\"; }; systemctl() { :; }; ufw() { :; }\n"
+                   f"sudo() {{ echo \"SUDO $*\" >&3; }}\nexec 3>>{t}/log\n"
+                   "PHONE_NET=172.16.42.0/24 PC_ADDR=172.16.42.2 PORT=8000 UFW_MARK=" + t + "/c/ufw-8000\n"
+                   + body.replace("/dev/tty", t + "/tty") + "\nopen_firewall\n")
+            for answer, calls in (("n", 0), ("", 1), ("", 1)):
+                Path(t, "tty").write_text(answer + "\n")
+                subprocess.run(["bash", "-c", run], check=True, capture_output=True)
+                log = Path(t, "log").read_text().splitlines()
+                self.assertEqual(log, ["SUDO ufw allow from 172.16.42.0/24 to 172.16.42.2 port 8000 proto tcp"] * calls)
+        self.assertNotIn("ufw delete $UFW_RULE", s)
+
+
 class InternetShareTests(unittest.TestCase):
     def test_asked_first_and_put_back_on_exit(self):
         s = SCRIPT.read_text()
