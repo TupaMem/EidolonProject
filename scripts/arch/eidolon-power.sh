@@ -1508,7 +1508,7 @@ modem_trial() {  # [MIN [PHASE...]], or undo
     [ $# -eq 0 ] || shift
     [ $# -gt 0 ] || set -- as-is lte 3g no-data reports as-is
     int "$mins" && [ "$mins" -ge 1 ] || die "modem-trial: minutes"
-    for p in "$@"; do case "$p" in as-is|lte|3g|no-data|reports|ims|wda) ;; *) die "modem-trial: phases are as-is, lte, 3g, no-data, reports, ims and wda" ;; esac; done
+    for p in "$@"; do case "$p" in as-is|lte|3g|no-data|reports|ims|sim2|wda) ;; *) die "modem-trial: phases are as-is, lte, 3g, no-data, reports, ims, sim2 and wda" ;; esac; done
     [ -w "$SYS/power/state" ] || die "modem-trial: only as root (sudo)"
     command -v mmcli > /dev/null || die "modem-trial: no mmcli (package modemmanager)"
     settings; mkdir -p "$RUN"
@@ -1516,10 +1516,10 @@ modem_trial() {  # [MIN [PHASE...]], or undo
     if [ -d /run/systemd/system ] && [ "${EIDOLON_POWER_TRIAL:-}" != here ]; then
         ! systemctl -q is-active eidolon-modem-trial.service || die "modem-trial: one is running already"
         rm -f "$TRIAL_LOG"   # "append": systemd would empty a "truncate" file again for the undo at the end
-        systemd-run --quiet --collect --unit=eidolon-modem-trial --setenv=EIDOLON_POWER_TRIAL=here --setenv=EIDOLON_POWER_PROFILE="$PROFILE" \
+        systemd-run --quiet --collect --unit=eidolon-modem-trial --setenv=EIDOLON_POWER_TRIAL=here --setenv=EIDOLON_POWER_PROFILE="$PROFILE" --setenv=EIDOLON_POWER_UNPLUG="${EIDOLON_POWER_UNPLUG:-1800}" \
             -p StandardOutput="append:$TRIAL_LOG" -p TimeoutStopSec=300 -p ExecStopPost="/usr/bin/bash $SELF modem-trial undo" \
             /usr/bin/bash "$SELF" modem-trial "$mins" "$@" || die "modem-trial: not started"
-        echo "Pull the cable and switch the screen off with the power key within 5 minutes; the test then takes about $(($# * (mins + 2))) minutes."
+        echo "Pull the cable and switch the screen off with the power key within $((${EIDOLON_POWER_UNPLUG:-1800} / 60)) minutes; the test then takes about $(($# * (mins + 2))) minutes."
         echo "It ends when the screen comes on. The log: $TRIAL_LOG (in RAM)"
         return
     fi
@@ -1542,8 +1542,8 @@ modem_trial() {  # [MIN [PHASE...]], or undo
     trap back EXIT; trap 'stop="it was stopped"; exit 1' TERM INT HUP
     echo "the modem's modes now: $modes"
     modem_snapshot
-    echo "trial: waiting up to 5 minutes for the cable to be pulled and the screen to be switched off"
-    for ((i = 0; i < ${EIDOLON_POWER_UNPLUG:-300}; i++)); do ! external && dark && break; sleep 1; done
+    echo "trial: waiting up to $((${EIDOLON_POWER_UNPLUG:-1800} / 60)) minutes for the cable to be pulled and the screen to be switched off"
+    for ((i = 0; i < ${EIDOLON_POWER_UNPLUG:-1800}; i++)); do ! external && dark && break; sleep 1; done
     if external || ! dark; then stop="the cable is in or the screen is on"; return 1; fi
     if [ -d /run/systemd/system ] && systemctl -q is-active eidolon-power.service; then
         later "systemctl start eidolon-power.service"; systemctl stop eidolon-power.service
@@ -1572,6 +1572,10 @@ modem_trial() {  # [MIN [PHASE...]], or undo
             ims)
                 later "ims on || [ \$? = 3 ]"
                 ims off || { echo "ims: off already, or the modem refused; skipped"; undo_to "$keep"; continue; }
+                sleep "${EIDOLON_POWER_SETTLE:-20}" ;;
+            sim2)   # the empty second SIM slot, which the modem counts as active
+                later "qmicli -d qrtr://$MODEM_NODE --uim-sim-power-on=2"
+                timeout 15 qmicli -d "qrtr://$MODEM_NODE" --uim-sim-power-off=2 || { echo "sim2: the modem refused; skipped"; undo_to "$keep"; continue; }
                 sleep "${EIDOLON_POWER_SETTLE:-20}" ;;
             wda)
                 later "wda off"

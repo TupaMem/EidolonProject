@@ -95,6 +95,7 @@ asleep, each with one change, which is taken back before the next.
 | `no-data` | mobile data disconnected | the data channel: try `wda` |
 | `reports` | signal reports on, which the daemon turns off in the dark | (worse here: turning them off helps) |
 | `ims` | IMS off in the modem; **only when named**, calls may not come through meanwhile | IMS that nobody serves |
+| `sim2` | the empty second SIM slot powered off; **only when named** | the modem looks after an empty slot |
 | `wda` | the kernel's power save of the data channel; **only when named** | that is the fix |
 
 - The table at the end has a line for each phase: the network it had, how long the
@@ -122,6 +123,13 @@ gone, so it is not part of the night. `no-data` shows how much it can gain at mo
 
 A 10-minute reading of `charge_counter` is too coarse to compare phases (it gave
 48, 12, 36 and 24 mA); compare the sleep counters.
+
+#### Result of 2026-12-31 (LTE, MTS)
+
+The modem slept 47 % of the sleep both with mobile data connected and disconnected,
+so idea 2 is not the cause. IMS cannot be read or switched: the modem answers
+`InvalidOperation` to the three questions, so `modem_ims = "off"` does nothing here.
+The second slot is empty and "active".
 
 #### What is left of the ideas (2026-12-28)
 

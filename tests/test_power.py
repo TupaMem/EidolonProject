@@ -835,6 +835,14 @@ exec(compile(sys.stdin.read(), "ims", "exec"))
             self.assertNotIn(private, out)
         self.assertIn("IMS: (number) --imsa-get-ims-registration-status", out)
 
+    def test_modem_trial_without_the_second_slot(self) -> None:
+        path = self.trial_phone()
+        self.fake(qmicli=f'echo "qmicli $3" >> "{self.p.t}/calls"')
+        out = self.trial(path, "1", "sim2").communicate(timeout=60)[0]
+        self.assertIn("\nsim2      connected, lte", out)
+        self.assertEqual([x for x in self.p.get("calls").splitlines() if "sim-power" in x],
+                         ["qmicli --uim-sim-power-off=2", "qmicli --uim-sim-power-on=2"])
+
     def test_modem_trial_without_ims(self) -> None:
         path = self.trial_phone()
         self.p.put("modem.py", self.MODEM)
