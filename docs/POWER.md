@@ -96,6 +96,8 @@ asleep, each with one change, which is taken back before the next.
 | `reports` | signal reports on, which the daemon turns off in the dark | (worse here: turning them off helps) |
 | `ims` | IMS off in the modem; **only when named**, calls may not come through meanwhile | IMS that nobody serves |
 | `sim2` | the empty second SIM slot powered off; **only when named** | the modem looks after an empty slot |
+| `csvoice` | voice domain "CS only": no calls over LTE; **only when named** | the modem waits for IMS |
+| `datacentric` | usage "data centric"; **only when named** | the same |
 | `wda` | the kernel's power save of the data channel; **only when named** | that is the fix |
 
 - The table at the end has a line for each phase: the network it had, how long the
@@ -130,6 +132,8 @@ The modem slept 47 % of the sleep both with mobile data connected and disconnect
 so idea 2 is not the cause. IMS cannot be read or switched: the modem answers
 `InvalidOperation` to the three questions, so `modem_ims = "off"` does nothing here.
 The second slot is empty and "active".
+Powered off (`sim2`), and with LTE alone, the modem slept as before (47 % and 43 %);
+on 2G it slept 94 %, as under Android. So the cause is on LTE only.
 
 #### What is left of the ideas (2026-12-28)
 

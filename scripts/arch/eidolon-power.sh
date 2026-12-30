@@ -480,6 +480,55 @@ filter_off() {  # the daemon calls it again while the file is there
 }
 
 # What a sleep needs, until undo_sleep.
+nas_pref() {  # voice|usage [VALUE]: the modem's own preference; prints it, or sets it until the modem restarts
+    timeout 20 python3 -I - "$MODEM_NODE" "$@" << 'PY'
+import socket, struct, sys
+node, name = int(sys.argv[1]), sys.argv[2]
+# NAS "System Selection Preference" as libqmi documents it: the TLV to set and the one that is read
+put, got = {"voice": (0x23, 0x20), "usage": (0x21, 0x1f)}[name]
+s = socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM)
+s.settimeout(5)
+s.sendto(struct.pack("<5I", 10, 3, 0, 0, 0), (s.getsockname()[0], 0xfffffffe))   # QRTR_TYPE_NEW_LOOKUP of NAS
+port = None
+while True:
+    data, _ = s.recvfrom(4096)
+    kind, _, _, at, number = struct.unpack("<5I", data[:20])
+    if kind == 4 and at == node and number:          # QRTR_TYPE_NEW_SERVER
+        port = number if port is None else port
+    elif kind == 4 and not at and not number:        # the end of the list
+        break
+if port is None:
+    sys.exit("the modem has no network service")
+def ask(txn, message, tlvs=b""):
+    s.sendto(struct.pack("<BHHH", 0, txn, message, len(tlvs)) + tlvs, (node, port))
+    while True:
+        data, source = s.recvfrom(4096)
+        if source != (node, port) or struct.unpack("<BHH", data[:5]) != (2, txn, message):
+            continue                                 # an indication
+        out, i = {}, 7
+        while i + 3 <= len(data):
+            kind, size = struct.unpack_from("<BH", data, i)
+            out[kind] = data[i + 3:i + 3 + size]
+            i += 3 + size
+        result, error = struct.unpack("<HH", out[2])
+        if result:
+            sys.exit(f"QMI error {error}")
+        return out
+def read(txn):
+    value = ask(txn, 0x34).get(got)
+    if not value:
+        sys.exit("the modem does not say")
+    return struct.unpack("<I", value)[0]
+now = read(1)
+if len(sys.argv) == 3:
+    print(now)
+else:
+    want = int(sys.argv[3])
+    ask(2, 0x33, struct.pack("<BHB", 0x17, 1, 0) + struct.pack("<BHI", put, 4, want))   # until a power cycle
+    if read(3) != want:
+        sys.exit("the modem kept it as it was")
+PY
+}
 sleep_prepare() {
     local f v mem v6="$PROC/sys/net/ipv6/conf/$WIFI/disable_ipv6"
     # One state for every sleep, the one Android uses on this chip: the modem and the Wi-Fi
@@ -1508,7 +1557,7 @@ modem_trial() {  # [MIN [PHASE...]], or undo
     [ $# -eq 0 ] || shift
     [ $# -gt 0 ] || set -- as-is lte 3g no-data reports as-is
     int "$mins" && [ "$mins" -ge 1 ] || die "modem-trial: minutes"
-    for p in "$@"; do case "$p" in as-is|lte|3g|no-data|reports|ims|sim2|wda) ;; *) die "modem-trial: phases are as-is, lte, 3g, no-data, reports, ims, sim2 and wda" ;; esac; done
+    for p in "$@"; do case "$p" in as-is|lte|3g|no-data|reports|ims|sim2|csvoice|datacentric|wda) ;; *) die "modem-trial: phases are as-is, lte, 3g, no-data, reports, ims, sim2, csvoice, datacentric and wda" ;; esac; done
     [ -w "$SYS/power/state" ] || die "modem-trial: only as root (sudo)"
     command -v mmcli > /dev/null || die "modem-trial: no mmcli (package modemmanager)"
     settings; mkdir -p "$RUN"
@@ -1577,15 +1626,20 @@ modem_trial() {  # [MIN [PHASE...]], or undo
                 later "qmicli -d qrtr://$MODEM_NODE --uim-sim-power-on=2"
                 timeout 15 qmicli -d "qrtr://$MODEM_NODE" --uim-sim-power-off=2 || { echo "sim2: the modem refused; skipped"; undo_to "$keep"; continue; }
                 sleep "${EIDOLON_POWER_SETTLE:-20}" ;;
+            csvoice|datacentric)   # no calls over LTE (CS only), or data before voice
+                if [ "$p" = csvoice ]; then set -- voice 0; else set -- usage 2; fi
+                V="$(nas_pref "$1")" && [ "$V" != "$2" ] || { echo "$p: the modem does not say, or is that way already; skipped"; continue; }
+                later "nas_pref $1 $V"
+                nas_pref "$@" || { echo "$p: the modem refused; skipped"; undo_to "$keep"; continue; } ;;
             wda)
                 later "wda off"
                 wda on || { echo "wda: the kernel refused, skipped"; undo_to "$keep"; continue; }
                 sleep "${EIDOLON_POWER_STEP:-3}"; dmesg | grep 'WDA Service' | tail -n 1 ;;
         esac
-        case "$p" in lte|3g|no-data) mm_wait "$i" ;; esac
+        case "$p" in lte|3g|no-data|csvoice|datacentric) mm_wait "$i" ;; esac
         trial_phase "$p" || return 1
         undo_to "$keep"
-        case "$p" in lte|3g|no-data) mm_wait "$want" ;; esac
+        case "$p" in lte|3g|no-data|csvoice|datacentric) mm_wait "$want" ;; esac
     done
 }
 

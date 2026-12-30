@@ -843,6 +843,15 @@ exec(compile(sys.stdin.read(), "ims", "exec"))
         self.assertEqual([x for x in self.p.get("calls").splitlines() if "sim-power" in x],
                          ["qmicli --uim-sim-power-off=2", "qmicli --uim-sim-power-on=2"])
 
+    def test_modem_trial_changes_the_voice_and_usage_preference_and_puts_them_back(self) -> None:
+        path = self.trial_phone()
+        self.fake(python3=f'shift 3; echo "nas $*" >> "{self.p.t}/calls"; [ $# = 2 ] || case "$1" in voice) echo 3 ;; usage) echo 1 ;; esac')
+        out = self.trial(path, "1", "csvoice", "datacentric").communicate(timeout=60)[0]
+        self.assertIn("\ncsvoice   connected, lte", out)
+        self.assertIn("\ndatacentric connected, lte", out)
+        self.assertEqual([x for x in self.p.get("calls").splitlines() if x.startswith("nas")],
+                         ["nas voice", "nas voice 0", "nas voice 3", "nas usage", "nas usage 2", "nas usage 1"])
+
     def test_modem_trial_without_ims(self) -> None:
         path = self.trial_phone()
         self.p.put("modem.py", self.MODEM)
