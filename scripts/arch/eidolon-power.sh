@@ -480,7 +480,7 @@ filter_off() {  # the daemon calls it again while the file is there
 }
 
 # What a sleep needs, until undo_sleep.
-nas_pref() {  # voice|usage [VALUE]: the modem's own preference; prints it, or sets it until the modem restarts
+nas_pref() {  # voice|usage [VALUE]: the modem's own preference; prints it, or sets it (the modem keeps it in its storage, a copy in RAM here)
     timeout 20 python3 -I - "$MODEM_NODE" "$@" << 'PY'
 import socket, struct, sys
 node, name = int(sys.argv[1]), sys.argv[2]
@@ -524,7 +524,7 @@ if len(sys.argv) == 3:
     print(now)
 else:
     want = int(sys.argv[3])
-    ask(2, 0x33, struct.pack("<BHB", 0x17, 1, 0) + struct.pack("<BHI", put, 4, want))   # until a power cycle
+    ask(2, 0x33, struct.pack("<BHI", put, 4, want))   # no "change duration": with "power cycle" this modem kept the old value
     if read(3) != want:
         sys.exit("the modem kept it as it was")
 PY
