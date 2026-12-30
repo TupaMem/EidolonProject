@@ -7,8 +7,8 @@
 #   eidolon-desktop files ROOT   (on the PC, building the root) the system files:
 #                             libinput quirk for the touch panel, udev rules
 #                             that switch off connectors that are never a
-#                             screen and open the GPU's dma-buf heap and
-#                             backlight to the video group
+#                             screen and open the GPU's dma-buf heap, backlight
+#                             and flashlight to the video group
 #   eidolon-desktop setup [SET]  (installer, as root, after the install) seatd,
 #                             groups seat, video, input and audio for the
 #                             account of the account screen, linger and the
@@ -57,6 +57,9 @@ PANEL_SCALE="3"
 # profile: the dma-buf heap Turnip on KGSL allocates shared buffers from
 # (a compositor and its clients run as a user, the heap is root-only).
 GPU_HEAP="system"
+# profile: (soc sm8750, leds-qti-flash) the flashlight: the current of each LED and the
+# switches that light them. For the video group, which the desktop user is in.
+TORCH_LEDS="led:torch_*|led:switch_*"
 # profile: hyprphone's archive with its install.sh and shell config.
 HYPRPHONE_URL="${EIDOLON_HYPRPHONE_URL:-https://github.com/TupaMem/hyprphone/archive/refs/heads/main.tar.gz}"
 CONF="${EIDOLON_DESKTOP_CONF:-/etc/eidolon/desktop}"
@@ -87,6 +90,7 @@ files() {
         "SUBSYSTEM==\"dma_heap\", KERNEL==\"$GPU_HEAP|qcom,system|qcom,display\", GROUP=\"video\", MODE=\"0660\"
 KERNEL==\"kgsl-3d0\", MODE=\"0666\"
 KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\"
+SUBSYSTEM==\"leds\", ACTION==\"add\", KERNEL==\"$TORCH_LEDS\", RUN+=\"/usr/bin/chgrp video /sys/class/leds/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/leds/%k/brightness\"
 " \
         "ACTION==\"add\", SUBSYSTEM==\"backlight\", RUN+=\"/usr/bin/chgrp video /sys/class/backlight/%k/brightness\", RUN+=\"/usr/bin/chmod 0660 /sys/class/backlight/%k/brightness\", RUN+=\"/usr/local/bin/eidolon-desktop backlight\"
 " \
@@ -110,6 +114,7 @@ udev_refresh() {
     udevadm trigger --action=add --subsystem-match=dma_heap 2>/dev/null || true
     udevadm trigger --action=add --subsystem-match=input 2>/dev/null || true
     udevadm trigger --action=add --subsystem-match=backlight 2>/dev/null || true
+    udevadm trigger --action=add --subsystem-match=leds 2>/dev/null || true
 }
 
 # hyprphone builds its keyboard, gestures and Hyprland plugin here. The compilers

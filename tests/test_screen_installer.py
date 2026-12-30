@@ -631,13 +631,15 @@ class DesktopSetTests(unittest.TestCase):
             self.assertIn('ACTION=="add", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/bin/chmod 0660 '
                           '/sys/class/backlight/%k/brightness", RUN+="/usr/local/bin/eidolon-desktop backlight"', r)
+            self.assertIn('SUBSYSTEM=="leds", ACTION=="add", KERNEL=="led:torch_*|led:switch_*", RUN+="/usr/bin/chgrp video '
+                          '/sys/class/leds/%k/brightness"', r)
             # brightness 0 emits a change event; the backlight rule must not run then
             self.assertNotIn('\nSUBSYSTEM=="backlight"', r)
             self.assertFalse((Path(d) / "etc/systemd/system/eidolon-desktop.service").exists())
             self.assertFalse((Path(d) / "etc/systemd/user").exists())
             self.assertIn("exec foot", (Path(d) / "usr/share/eidolon/sway.conf").read_text())
         src = self.DESKTOP.read_text()
-        self.assertEqual(src.count("# profile:"), 6)
+        self.assertEqual(src.count("# profile:"), 7)
         self.assertNotIn("cat > \"$root/etc/systemd/user", src)
         self.assertNotIn("Description=Wayland desktop on the phone screen", src)
         self.assertNotIn("default.target.wants/$comp.service", src)
@@ -708,6 +710,7 @@ class DesktopSetTests(unittest.TestCase):
                 "trigger --action=add --subsystem-match=dma_heap",
                 "trigger --action=add --subsystem-match=input",
                 "trigger --action=add --subsystem-match=backlight",
+                "trigger --action=add --subsystem-match=leds",
             ])
 
     def test_hyprphone_tree_belongs_to_the_desktop_user_before_its_installer(self) -> None:

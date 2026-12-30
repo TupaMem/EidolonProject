@@ -1,7 +1,8 @@
 # The phone's sensors on D-Bus as every desktop expects them
 # (net.hadess.SensorProxy): iio-sensor-proxy with libssc, which asks the sensor
 # DSP itself over QRTR, beside Android's own sensor service. docs/SENSORS.md.
-# Arch's iio-sensor-proxy is built without libssc, and libssc is not in Arch.
+# Arch Linux ARM has both, but without the light sensor's vendor type and with
+# samples that wake a sleeping phone; the patches here change that.
 # Not run on the phone yet.
 pkgname=eidolon-sensors
 pkgver=3.9
@@ -28,7 +29,7 @@ sha256sums=('SKIP'
             '573f6db33dbf3b7052a5d1cf76f56397635e6400430d0c5fa882116149256fc4'
             'a073c456274f9f9cfab96232514ff05ac48c3723ec0f6bf6b8df3389640f5dc4'
             '31af910470d71b1806bc5ba0eb1ddc236d9a8ded85cee63c15dd16300d7f9245'
-            '07b65b8846624d61601ff61912b950882199748ff4b8f78d52eb013d3ff391b0'
+            '53ef30778fc1fe5a5c31050254a9303b2d5c3b7f3d57dc9cee198c1d8b7125de'
             '170e9723146037609b617ad975dad9dc3d3be2683c68c6b8a67cecb19fd80927')
 options=(!debug)
 

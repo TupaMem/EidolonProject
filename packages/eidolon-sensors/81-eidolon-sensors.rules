@@ -3,6 +3,8 @@
 ACTION=="remove", GOTO="eidolon_sensors_end"
 SUBSYSTEM!="misc", GOTO="eidolon_sensors_end"
 KERNEL!="fastrpc-adsp*|fastrpc-sdsp*", GOTO="eidolon_sensors_end"
+# The node is new after a crash of the DSP, and Android's sensor daemon must open it too.
+MODE="0666"
 ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-proximity"
 IMPORT{program}="/usr/lib/eidolon/sensors/eidolon-sensors udev"
 LABEL="eidolon_sensors_end"
