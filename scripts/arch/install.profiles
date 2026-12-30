@@ -10,7 +10,7 @@
 # builds it during the install (eidolon-build). The base set also downloads
 # the small Android's binaries from the android-tools release
 # (eidolon-android-fetch): its Android apps and the Bluetooth HAL run in there.
-base	1	Основа: система, звук, связь и Bluetooth, Firefox, Android-приложения	sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils modemmanager libqmi libmbim bluez bluez-utils eidolon-rmnet eidolon-modemmanager chatty gnome-calls eidolon-bluetooth firefox eidolon-mobile-config-firefox eidolon-android eidolon-android-window eidolon-update	Basics: system, sound, phone and Bluetooth, Firefox, Android apps	pkgs
+base	1	Основа: система, звук, связь и Bluetooth, Firefox, Android-приложения	sudo nano htop curl git eidolon-turnip-kgsl pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils modemmanager libqmi libmbim bluez bluez-utils eidolon-rmnet eidolon-modemmanager chatty gnome-calls eidolon-bluetooth eidolon-sensors firefox eidolon-mobile-config-firefox eidolon-android eidolon-android-window eidolon-update	Basics: system, sound, phone and Bluetooth, Firefox, Android apps	pkgs
 dev	0	Разработка: base-devel	base-devel	Development: base-devel	pkgs
 remote	0	Экран на ПК: управление и видео (Hyprland)	wayvnc wf-recorder	Screen on your PC: control and video (Hyprland)	pkgs
 screen	0	Терминал: cage и foot на весь экран	cage foot ttf-dejavu	Terminal: cage and foot on the whole screen	desktop

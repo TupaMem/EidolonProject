@@ -35,6 +35,15 @@ connector = "DSI-1"
 size = "1440x3168"
 scale = 3
 
+[sensors]                # eidolon-sensors, docs/SENSORS.md
+# Rows of x, y, z: the sensor DSP's axes (Android's) to iio-sensor-proxy's. Seen on another OnePlus 13
+# by omamobile (2026-10-21): without it upright reads as upside down. It is also the default.
+accel_matrix = "-1, 0, 0; 0, -1, 0; 0, 0, 1"
+# Where the DSP publishes the light: data type and place of the lux in it; the first one there is
+# taken. This phone has no "ambient_light" (omamobile); "wise_rgb" is OPlus's own name for it on
+# the 13R, with the same sensor chip (tcs3720), "rgb" on the Pad Pro. Not seen on this phone yet.
+light = ["ambient_light:0", "wise_rgb:9", "rgb:9"]
+
 [panel.rate]             # eidolon-boost, docs/POWER.md "Panel rate"
 lower_when_idle = "off"  # "on": let a still picture refresh at the idle rate. Not run on the phone yet
 file = "/sys/kernel/oplus_display/min_fps"

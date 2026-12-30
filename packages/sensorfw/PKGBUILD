@@ -2,7 +2,8 @@
 # the daemon and plugins, then the hybris adaptors with the binder backend,
 # which reads the vendor's AIDL android.hardware.sensors.ISensors/default
 # over /dev/binder (linked into the Android container by eidolon-android).
-# This project ships no code of it. NOT TESTED ON A PHONE YET.
+# This project ships no code of it. NOT TESTED ON A PHONE YET, and not in any
+# set: eidolon-sensors took its place (docs/SENSORS.md, "Why not Android's HAL").
 pkgname=sensorfw
 pkgver=0.15.2
 pkgrel=1

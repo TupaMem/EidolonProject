@@ -1,0 +1,6 @@
+// Upstream lets only a user at a seat claim a sensor, and the desktop here has
+// no seat session. "input" is the group that may read the touchscreen.
+polkit.addRule(function(action, subject) {
+    if (action.id == "net.hadess.SensorProxy.claim-sensor" && subject.isInGroup("input"))
+        return polkit.Result.YES;
+});

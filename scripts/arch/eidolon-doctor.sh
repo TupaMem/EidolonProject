@@ -111,6 +111,10 @@ elif bt="$(timeout 5 bluetoothctl show 2>/dev/null)" && [ -n "$bt" ]; then
     row bluetooth ok "$(printf '%s\n' "$bt" | sed -n 's/.*Powered: yes.*/on/p;s/.*Powered: no.*/off/p'), connected: $(timeout 5 bluetoothctl devices Connected 2>/dev/null | grep -c '^Device')"
 else row bluetooth fail "the chip runs, but BlueZ shows no adapter ($(unit bluetooth))"; fi
 
+if [ ! -e /usr/bin/eidolon-sensors ]; then row sensors none "eidolon-sensors not installed (docs/SENSORS.md)"
+elif s="$(eidolon-sensors status 2>/dev/null)"; then row sensors ok "$s"
+else row sensors none "no answer ($(unit eidolon-sensors)): journalctl -b -u eidolon-sensors"; fi
+
 hot=""; hv=0
 for z in /sys/class/thermal/thermal_zone*; do
     t="$(rd "$z/temp")"; case "$t" in ''|*[!0-9-]*) continue ;; esac
