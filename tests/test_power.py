@@ -656,6 +656,128 @@ class PowerTests(unittest.TestCase):
         self.until(lambda: "up uuid u-1" in self.p.get("calls"), "asleep without a network")
         self.end(d)
 
+    def wifi(self, busy: str = "[64, 40]", hold: int = 30) -> str:
+        """A phone with the screen on, on battery, and a quiet Wi-Fi; `ps` holds what the chip was told. Returns the PATH."""
+        t = self.p.t
+        with open(t / "profile/device.toml", "a") as f:
+            f.write(f"\n[power]\nwifi_busy = {busy}\nwifi_full = {hold}\n")
+        self.p.put("sys/class/net/wlan0/operstate", "up")
+        self.p.put("sys/class/net/wlan0/carrier_changes", 2)
+        self.p.put("ps", "")
+        self.traffic(0, 0)
+        return self.fake(mmcli=":", iw=f'case "$*" in *"set power_save"*) echo "$5" > {t}/ps; echo "$5" >> {t}/calls ;; *"get power_save") echo "Power save: $(cat {t}/ps)" ;; esac')
+
+    def traffic(self, kib: int, packets: int) -> None:
+        for way in ("rx", "tx"):
+            self.p.put(f"sys/class/net/wlan0/statistics/{way}_bytes", 10**9 + kib * 512)
+            self.p.put(f"sys/class/net/wlan0/statistics/{way}_packets", 10**6 + packets // 2)
+
+    def at(self, second: int) -> None:
+        self.p.put("proc/uptime", f"{second}.00 1")
+
+    def test_wifi_saves_power_in_the_light_but_not_while_loading(self) -> None:
+        path = self.wifi()
+        d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1")
+        self.until(lambda: self.p.get("ps") == "off", "no full speed at the start")
+        self.at(1031)
+        self.until(lambda: self.p.get("ps") == "on", "no power save when nothing loads")
+        # A little is no reason: 60 KiB and 30 packets a second.
+        self.traffic(600, 300)
+        self.at(1041)
+        time.sleep(0.4)
+        self.assertEqual(self.p.get("ps"), "on")
+        for what, kib, packets in (("a download", 600 + 700, 300), ("a call", 1300, 300 + 500)):
+            with self.subTest(what):
+                now = int(float(self.p.get("proc/uptime").split()[0]))
+                self.traffic(kib, packets)
+                self.at(now + 10)
+                self.until(lambda: self.p.get("ps") == "off", "slow")
+                self.at(now + 35)
+                time.sleep(0.3)
+                self.assertEqual(self.p.get("ps"), "off", "too early")
+                self.at(now + 41)
+                self.until(lambda: self.p.get("ps") == "on", "stays at full speed")
+        # The counters start again at 0 with the driver.
+        self.traffic(-10**6, -10**6)
+        self.at(2000)
+        time.sleep(0.3)
+        self.assertEqual(self.p.get("ps"), "on")
+        self.end(d)
+        self.assertEqual(self.p.get("ps"), "off", "left behind")
+
+    def test_wifi_full_speed_whatever_the_traffic(self) -> None:
+        path = self.wifi()
+        d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1")
+        self.until(lambda: self.p.get("ps") == "off", "not started")
+        self.at(1031)
+        self.until(lambda: self.p.get("ps") == "on", "no power save")
+        now = 1031
+        asker = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (asker.kill(), asker.wait()))
+        (self.p.t / f"proc/{asker.pid}").mkdir()
+        ways = {
+            "a charger": (lambda: self.p.put("sys/class/power_supply/usb/online", 1), lambda: self.p.put("sys/class/power_supply/usb/online", 0)),
+            "pacman": (lambda: self.p.put("db.lck", ""), lambda: (self.p.t / "db.lck").unlink()),
+            "who asked": (lambda: self.p.put("run/wifi-full", asker.pid), lambda: (self.p.t / f"proc/{asker.pid}").rmdir()),
+            # NetworkManager switched it off meanwhile, and the chip has to be told again.
+            "a new connection": (lambda: (self.p.put("ps", "off"), self.p.put("sys/class/net/wlan0/carrier_changes", 4)), lambda: None),
+        }
+        for what, (start, end) in ways.items():
+            with self.subTest(what):
+                start()
+                now += 10
+                self.at(now)
+                self.until(lambda: self.p.get("ps") == "off", "slow")
+                end()
+                time.sleep(0.2)
+                now += 31
+                self.at(now)
+                self.until(lambda: self.p.get("ps") == "on", "stays at full speed")
+        self.end(d)
+
+    def test_wifi_saves_in_the_dark_as_before(self) -> None:
+        path = self.wifi()
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1")
+        self.until(lambda: self.p.get("ps") == "off", "not started")
+        self.at(1011)
+        self.until(lambda: self.p.get("ps") == "on", "no power save in the dark")
+        self.traffic(10**5, 10**5)
+        self.at(1100)
+        time.sleep(0.3)
+        self.assertEqual(self.p.get("ps"), "on", "the dark has its own rule")
+        # NetworkManager connects anew and switches it off.
+        self.p.put("ps", "off")
+        self.p.put("sys/class/net/wlan0/carrier_changes", 4)
+        self.until(lambda: self.p.get("ps") == "on", "off for the rest of the night")
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        self.until(lambda: self.p.get("ps") == "off", "slow when the light comes")
+        self.end(d)
+
+    def test_wifi_stays_at_full_speed_without_the_key(self) -> None:
+        path = self.wifi()
+        with open(self.p.t / "profile/device.toml", "a") as f:
+            f.write('wifi_save_lit = "off"\n')
+        d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1")
+        self.until(lambda: self.p.get("run/level") == "0", "not started")
+        self.at(1100)
+        time.sleep(0.4)
+        self.assertEqual(self.p.get("ps"), "")
+        self.end(d)
+
+    def test_a_download_does_not_wait_for_the_end_of_the_nap(self) -> None:
+        path = self.wifi(hold=0)
+        path = self.fake(udevadm="exec sleep 60")
+        d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1", EIDOLON_POWER_NO_UDEV="0", EIDOLON_POWER_TICK="")
+        self.until(lambda: self.p.get("ps") == "on", "no power save")
+        time.sleep(0.5)   # now in its nap of 10 s
+        start = time.monotonic()
+        self.traffic(5000, 0)
+        self.at(1003)
+        self.until(lambda: self.p.get("ps") == "off", "slow")
+        self.assertLess(time.monotonic() - start, 6)
+        d.kill()
+
     MODEM = """
 import os, socket, struct, sys
 class Modem:   # what a QRTR socket and an IMS service answer

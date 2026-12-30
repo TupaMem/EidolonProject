@@ -69,6 +69,10 @@ suspend_wifi = "on"      # with Wi-Fi up: a magic packet wakes it, a cable does 
 cpu_sleep = "off"
 cpu_sleep_after = 180    # s after the start of the phone
 cpu_sleep_switch = "devices/system/cpu/qcom_lpm/parameters/sleep_disabled"   # under /sys; 1 at boot (qcom-lpm.c)
+# The Wi-Fi chip saves power with the screen on too, but not while something is loading (docs/POWER.md).
+wifi_save_lit = "on"
+wifi_busy = [64, 40]     # KiB or packets a second, both ways: from here on full speed
+wifi_full = 30           # s at full speed after that, after the light and after a new connection
 wifi_filter = "on"       # eidolon-apf in the Wi-Fi chip for each sleep over Wi-Fi
 suspend_state = "s2idle" # as LineageOS sets it (init.kernel.post_boot-sun_default_6_2.sh)
 # Both off: they take something from the network, and neither ran on the phone (docs/POWER.md, "The modem keeps the chip awake").

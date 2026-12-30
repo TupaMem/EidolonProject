@@ -90,6 +90,9 @@ settings() {
     SUSPEND_WIFI="$(prof power suspend_wifi off)"
     SUSPEND_PUSH="$(prof power suspend_push off)"; read -ra PUSH_FROM <<< "$(prof power suspend_push_from "")"
     WIFI_FILTER="$(prof power wifi_filter off)"
+    # Power save of the Wi-Fi chip with the screen on: KiB and packets a second that end it, and for how long.
+    WIFI_LIT="$(prof power wifi_save_lit off)"; read -r BUSY_KIB BUSY_PACKETS _ <<< "$(prof power wifi_busy "64 40")"
+    WIFI_FULL="$(prof power wifi_full 30)"
     SUSPEND_STATE="$(prof power suspend_state s2idle)"
     # Seconds awake after a wakeup: somebody may want the phone, nobody does.
     WAKE_STAY="$(prof power wake_stay 20)"; WAKE_STRAY="$(prof power wake_stray 3)"
@@ -114,7 +117,7 @@ settings() {
     local v
     ANDROID_UNLOAD="${EIDOLON_POWER_ANDROID_UNLOAD:-$(prof power android_unload 600)}"
     int "$ANDROID_UNLOAD" || die "[power] android_unload in $PROFILE is not a number"
-    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$DATA_REST" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ" "$CPU_SLEEP_AFTER" "${PUSH_FROM[@]}"; do
+    for v in "$CPU_HOT" "$CPU_COOL" "$BATT_HOT" "$BATT_COOL" "$DARK_LEVEL" "$DARK_AFTER" "$SUSPEND_AFTER" "$ANDROID_AFTER" "$PARTIAL_AFTER" "$DATA_REST" "$WAKE_STAY" "$WAKE_STRAY" "$MODEM_NODE" "$STATS_HZ" "$CPU_SLEEP_AFTER" "$BUSY_KIB" "$BUSY_PACKETS" "$WIFI_FULL" "${PUSH_FROM[@]}"; do
         int "$v" || die "profile: '$v' in [power] is not a number"
     done
     [ "$CPU_COOL" -le "$CPU_HOT" ] && [ "$BATT_COOL" -le "$BATT_HOT" ] || die "profile: a cool value is above its hot one"
@@ -223,9 +226,45 @@ apply() {  # LEVEL: 0 is no limit
     echo "$1" > "$RUN/level"
 }
 
+WIFI_PS=""   # what the daemon asked for last; empty: somebody else may have changed it
 wifi_save() {  # on|off
+    WIFI_PS="$1"
     [ -n "$WIFI" ] && [ -d "$SYS/class/net/$WIFI" ] && command -v iw > /dev/null || return 0
     timeout 10 iw dev "$WIFI" set power_save "$1" 2>/dev/null || true
+}
+
+wifi_state() {  # for a person
+    [ -n "$WIFI" ] && [ -d "$SYS/class/net/$WIFI" ] && command -v iw > /dev/null || return 0
+    local l; l="$(timeout 10 iw dev "$WIFI" get power_save 2>/dev/null)" && [ -n "$l" ] || return 0
+    echo "Wi-Fi power save now: ${l##*: }"
+}
+# With the screen on the chip saves power while little goes over Wi-Fi: the driver's counters are read, which
+# are plain numbers in memory (hdd_get_stats), so a look costs no radio and no fork (docs/POWER.md).
+WIFI_LOOK=3   # s
+LINK="" LOOK_AT=0 LOOK_B=0 LOOK_P=0 FULL_TO=0 WATCH=0
+wifi_link() {  # a new connection since the last look. NetworkManager switches power save off for each (wifi.powersave = 2).
+    [ -n "$WIFI" ] && rd "$SYS/class/net/$WIFI/carrier_changes" && [ "$V" != "$LINK" ] || return 1
+    LINK="$V"
+}
+wifi_busy() {  # more than a little went over Wi-Fi since the last look, at least 2 s ago
+    local d="$SYS/class/net/$WIFI/statistics" f b=0 p=0 s old_b=$LOOK_B old_p=$LOOK_P
+    s=$((NOW - LOOK_AT)); [ "$s" -ge 2 ] && wifi_up || return 1
+    for f in rx_bytes tx_bytes; do rd "$d/$f" && int "$V" && b=$((b + V)); done
+    for f in rx_packets tx_packets; do rd "$d/$f" && int "$V" && p=$((p + V)); done
+    LOOK_AT=$NOW; LOOK_B=$b; LOOK_P=$p
+    # A counter that went back: the driver was loaded anew.
+    [ $(((b - old_b) / 1024)) -ge $((BUSY_KIB * s)) ] || [ $((p - old_p)) -ge $((BUSY_PACKETS * s)) ]
+}
+wifi_wanted() {  # full speed is due whatever the counters say
+    external || [ -e "$PACMAN_LOCK" ] || { rd "$RUN/wifi-full" && int "$V" && [ -d "$PROC/$V" ]; }   # the PID of who asks (eidolon-pacman-init)
+}
+wifi_follow() {  # the screen is on, or on external power
+    WATCH=0
+    [ "$WIFI_LIT" = on ] && [ -n "$WIFI" ] || return 0
+    ! wifi_link || { WIFI_PS=""; FULL_TO=$((NOW + WIFI_FULL)); }   # its first packets, DHCP among them
+    if wifi_busy || wifi_wanted; then FULL_TO=$((NOW + WIFI_FULL)); fi
+    if [ "$NOW" -lt "$FULL_TO" ]; then [ "$WIFI_PS" = off ] || wifi_save off
+    else [ "$WIFI_PS" = on ] || wifi_save on; WATCH=1; fi
 }
 
 # Its signal reports wake a suspended phone. 100 dB asks our ModemManager for
@@ -734,12 +773,21 @@ nap() {  # SECONDS
     local i=0 l
     if [ -n "${EIDOLON_POWER_TICK:-}" ]; then sleep "$EIDOLON_POWER_TICK"; return; fi   # tests
     if [ -n "$EV" ]; then
-        if IFS= read -r -t "$1" -u "$EV" l; then
-            heard "$l"
-            # A slider sends many: take what is there already.
-            while [ "$i" -lt 200 ] && IFS= read -r -t 0.01 -u "$EV" l; do heard "$l"; i=$((i + 1)); done
-            return 0
-        elif [ $? -gt 128 ]; then return 0; fi
+        local left=$1 step rc
+        while :; do
+            # While Wi-Fi saves power, a download is not to wait for the end of the nap.
+            step=$left; [ "$WATCH" = 0 ] || [ "$step" -le "$WIFI_LOOK" ] || step=$WIFI_LOOK
+            if IFS= read -r -t "$step" -u "$EV" l; then
+                heard "$l"
+                # A slider sends many: take what is there already.
+                while [ "$i" -lt 200 ] && IFS= read -r -t 0.01 -u "$EV" l; do heard "$l"; i=$((i + 1)); done
+                return 0
+            else rc=$?; fi
+            [ "$rc" -gt 128 ] || break
+            left=$((left - step)); [ "$left" -gt 0 ] || return 0
+            uptime_s
+            if wifi_busy; then WATCH=0; FULL_TO=$((NOW + WIFI_FULL)); wifi_save off; fi
+        done
         say "no backlight events; looking every 3 s"
         exec {EV}<&-; EV=""
     fi
@@ -874,7 +922,8 @@ daemon() {
         partial_out
         UNDO=("${RT_UNDO[@]}"); undo_sleep
         apply 0
-        [ "$saving" = 0 ] || { wifi_save off; modem_quiet off; }
+        [ "$saving" = 0 ] || modem_quiet off
+        [ "$WIFI_PS" != on ] || wifi_save off
         [ -z "$DATA_OFF" ] || timeout 10 nmcli --wait 0 connection up uuid "$DATA_OFF" > /dev/null 2>&1 || true
         ims_back || true
         [ -z "$APID" ] || kill "$APID" 2>/dev/null
@@ -952,9 +1001,12 @@ daemon() {
         if [ "$is_dark" = 1 ] && [ $((NOW - dark_at)) -ge "$DARK_AFTER" ] && { ! external || usb_pc; }; then
             [ "$want" -ge "$DARK_LEVEL" ] || want=$DARK_LEVEL
             [ "$saving" = 1 ] || { saving=1; wifi_save on; modem_quiet on; }
+            WATCH=0
+            ! wifi_link || wifi_save on
             pause=30
         else
-            [ "$saving" = 0 ] || { saving=0; wifi_save off; modem_quiet off; }
+            [ "$saving" = 0 ] || { saving=0; wifi_save off; modem_quiet off; FULL_TO=$((NOW + WIFI_FULL)); }
+            wifi_follow
         fi
         if [ "$want" != "$LEVEL" ]; then
             say "level $want (CPU/GPU ${cpu} C, battery ${batt} C, screen $([ "$is_dark" = 1 ] && echo off || echo on))"
@@ -1003,7 +1055,7 @@ status() {
         rd "$p/scaling_max_freq"; printf ', at most %s' "$V"
         rd "$p/cpuinfo_max_freq"; echo " of $V"
     done
-    cores
+    cores; wifi_state
     if dark; then echo "screen: off"; else echo "screen: on"; fi
     uptime_s
     if awake_reason; then echo "awake: $WHY"; else echo "awake: nothing would stop a suspend (suspend is $SUSPEND in the profile)"; fi
@@ -1172,6 +1224,7 @@ measure() {  # SECONDS [NAME]
     battery_temp; echo "battery: $T C"
     if [ "$p_n" -gt 0 ]; then echo "battery draw: average $((p_sum / p_n)) mW"; else echo "battery draw: no reading"; fi
     echo "suspends: $((s1 - s0))"
+    wifi_state
     [ -z "$m0" ] || rhythm "$m0" "$n0" "$((NOW - began))"
     modem_says
     echo "most wakeup events:"

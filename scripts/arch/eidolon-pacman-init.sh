@@ -153,6 +153,9 @@ if [ -d "/sys/class/net/$WIFI_IF" ] && command -v iw >/dev/null &&
         iw dev "$WIFI_IF" set power_save off 2>/dev/null; then
     say "Wi-Fi power save off on $WIFI_IF"
 fi
+# eidolon-power keeps it off while this process runs: a mirror must not be measured with it on.
+POWER_RUN="${EIDOLON_POWER_RUN:-/run/eidolon/power}"
+mkdir -p "$POWER_RUN" 2>/dev/null && echo "$$" > "$POWER_RUN/wifi-full" || true
 
 # 2. Mirrors.
 ML=/etc/pacman.d/mirrorlist

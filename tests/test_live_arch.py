@@ -322,6 +322,8 @@ class MicroSystemTests(unittest.TestCase):
         s = (ROOT / "scripts/arch/eidolon-pacman-init.sh").read_text()
         self.assertIn('iw dev "$WIFI_IF" set power_save off', s)
         self.assertLess(s.index("set power_save off"), s.index("# 2. Mirrors."))
+        # And eidolon-power leaves it off meanwhile: it looks for the PID of a live process there.
+        self.assertIn('echo "$$" > "$POWER_RUN/wifi-full"', s[:s.index("# 2. Mirrors.")])
         rootfs = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
         self.assertIn("wifi.powersave = 2", rootfs)
 

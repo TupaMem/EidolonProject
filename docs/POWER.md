@@ -237,8 +237,9 @@ Read from the code of this repository, LineageOS's kernel (the commit in
   the panel), so every limit, Wi-Fi mode and clock stayed as with the screen on.
 - **No suspend.** The kernel can (`CONFIG_PM_WAKELOCKS`, autosleep), nothing
   asked for it, and it was never tried.
-- **Wi-Fi power save is off**, on purpose: with it on downloads fell from 3-5 to
-  0.4 MB/s (2026-12-19).
+- **Wi-Fi power save was off** with the screen on, on purpose: with it on downloads fell
+  from 3-5 to 0.4 MB/s (2026-12-19). Since 2026-12-30 it is on
+  [while nothing loads](#wi-fi-with-the-screen-on).
 - **The governor** boots as `performance` (66 C after a minute, against 55 C with
   `schedutil`; docs/LIVE_MODE.md). Switched 20 s after SSH since build 36.
 
@@ -597,6 +598,42 @@ Signal strength reports (QMI NAS 0x51) wake the suspended phone, and a large
 threshold does not stop them (30 dB tried, 2026-12-27). Our ModemManager takes
 100 dB as "no reports" (`signal-quiet.patch`); the daemon sets it while the
 screen is off. Not yet tried on the phone.
+
+## Wi-Fi with the screen on
+
+Power save lets the Wi-Fi chip switch its radio off between the access point's beacons (about ten
+a second). It slows long downloads down: 0.4 MB/s instead of 3-5 over a path of 160 ms
+(2026-12-19). So with the screen on `eidolon-power` has it on only while little goes over
+Wi-Fi (`wifi_save_lit = "on"` in `[power]`). **Written on 2026-12-30, tried on stand-ins only. The gain
+is a guess, at most 0.1 W, and was not measured.**
+
+| When | Wi-Fi |
+|---|---|
+| from 64 KiB or 40 packets a second on, both ways together (`wifi_busy`) | full speed, and 30 s more (`wifi_full`) |
+| 30 s after the light and after a new connection | full speed |
+| on a charger or a PC with the screen on, while pacman runs, while `eidolon-pacman-init` measures mirrors | full speed |
+| otherwise with the screen on | power save |
+| in the dark | as before: power save on battery, whatever loads |
+
+- **How it is seen:** the daemon reads the interface's four counters every 3 s while power save
+  is on, and in its ordinary round (10 s) at full speed. The driver has them in memory (`ucfg_dp_get_dev_stats`), so nobody asks the chip,
+  and bash reads them without a new process. That is one small wakeup in 3 s, only with the screen on.
+- **A download starts slowly**, for up to 3 s. A page that loads in less stays in power save.
+- **SSH and anything else that waits for a single packet** gets its answer later, by up to
+  the time between two beacons or a few of them. In steady use 40 packets a second end that. On a charger or a PC's cable
+  nothing changes.
+- **Music** over the net is mostly below the limit, so it stays in power save. A video is above.
+- **Not known:** what it saves, how long an access point holds packets back, and whether one of
+  them handles power save badly. Dropouts with the screen on that end with the key at `"off"` would mean that.
+
+NetworkManager switches power save off for each new connection (`wifi.powersave = 2`, which stays, for
+a system without the daemon). The daemon did not notice: after a new connection in the dark, power save
+stayed off until the next dark. Now it looks at `carrier_changes` and sets it again, in the dark too.
+
+`eidolon-power status` and `measure` have a line `Wi-Fi power save now: on`. **Back to full speed all the time:**
+`wifi_save_lit = "off"` in `/usr/lib/eidolon/profile/soc.toml`, then
+`sudo systemctl restart eidolon-power`. A process that needs full speed for a while writes its
+PID to `/run/eidolon/power/wifi-full`; it counts as long as the process lives.
 
 ## A filter in the Wi-Fi chip
 

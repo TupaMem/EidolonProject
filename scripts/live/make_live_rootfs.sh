@@ -406,7 +406,8 @@ MARK
     # (docs/MOBILE_DATA.md). DNS stays the public servers
     # of eidolon-pacman-init, which work over USB and Wi-Fi alike. Wi-Fi power
     # save is off: on this phone it holds TCP cwnd near 10 on long paths
-    # (~0.4 MB/s on, 3-5 MB/s off, 2026-12-19).
+    # (~0.4 MB/s on, 3-5 MB/s off, 2026-12-19). eidolon-power switches it on
+    # while nothing loads, and again after each new connection.
     mkdir -p "$root/etc/NetworkManager/conf.d"
     printf "[main]\ndns=none\n\n[connection]\nwifi.powersave = 2\n\n[keyfile]\nunmanaged-devices=interface-name:usb*;interface-name:ncm*;interface-name:rndis*;interface-name:eth0;interface-name:rmnet*;interface-name:dummy*\n" \
         > "$root/etc/NetworkManager/conf.d/eidolon.conf"
