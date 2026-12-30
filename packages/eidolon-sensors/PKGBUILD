@@ -1,0 +1,77 @@
+# The phone's sensors on D-Bus as every desktop expects them
+# (net.hadess.SensorProxy): iio-sensor-proxy with libssc, which asks the sensor
+# DSP itself over QRTR, beside Android's own sensor service. docs/SENSORS.md.
+# Arch's iio-sensor-proxy is built without libssc, and libssc is not in Arch.
+# Not run on the phone yet.
+pkgname=eidolon-sensors
+pkgver=3.9
+pkgrel=1
+_proxy=0085ddf8ecb173a1c5fcf2344aa40e561125354f # 3.9
+_libssc=54dd13e36d65c21263cf5b0f4a70c230a77b26bc # main of 2026-09-04, after 0.4.4
+pkgdesc="Sensors of phones for iio-sensor-proxy's clients: accelerometer, light, proximity"
+arch=(aarch64)
+url="https://github.com/TupaMem/EidolonProject"
+license=(GPL-3.0-or-later)
+depends=(glib2 glibc libgudev libqmi libqrtr-glib polkit protobuf-c systemd systemd-libs)
+makedepends=(gcc git glib2-devel meson ninja pkgconf protobuf)
+provides=("iio-sensor-proxy=$pkgver" "libssc=0.4.4")
+conflicts=(iio-sensor-proxy libssc)
+source=("proxy::git+https://gitlab.freedesktop.org/hadess/iio-sensor-proxy.git#commit=$_proxy"
+        "libssc::git+https://codeberg.org/DylanVanAssche/libssc.git#commit=$_libssc"
+        libssc-phone.patch iio-sensor-proxy-claims.patch
+        eidolon-sensord.c eidolon-sensors eidolon-sensors.service
+        81-eidolon-sensors.rules 50-eidolon-sensors.rules)
+sha256sums=('SKIP'
+            'SKIP'
+            '98c97b86bcff04dcf1044ac0e937fba5f3dd2fabe7f45d5f49476f4f732cb2eb'
+            '918754389f76d9875019b60d5e1e49ae8eb2a2ecd494e921718916743a2db490'
+            '573f6db33dbf3b7052a5d1cf76f56397635e6400430d0c5fa882116149256fc4'
+            'a073c456274f9f9cfab96232514ff05ac48c3723ec0f6bf6b8df3389640f5dc4'
+            '31af910470d71b1806bc5ba0eb1ddc236d9a8ded85cee63c15dd16300d7f9245'
+            '07b65b8846624d61601ff61912b950882199748ff4b8f78d52eb013d3ff391b0'
+            '170e9723146037609b617ad975dad9dc3d3be2683c68c6b8a67cecb19fd80927')
+options=(!debug)
+
+prepare() {
+    patch -d libssc -p1 < libssc-phone.patch
+    patch -d proxy -p1 < iio-sensor-proxy-claims.patch
+    # Bindings for other languages would need gobject-introspection to build.
+    sed -i "s/^if dependency('gobject-introspection-1.0', required: false).found()/if false/" libssc/src/meson.build
+    # eidolon-sensord starts the proxy, once the DSP has published its sensors.
+    sed -i '/SYSTEMD_WANTS/d' proxy/data/80-iio-sensor-proxy.rules
+}
+
+build() {
+    # libssc is found by the proxy's build where it is staged, not installed.
+    arch-meson libssc build-libssc
+    meson compile -C build-libssc
+    rm -rf stage
+    DESTDIR="$srcdir/stage" meson install -C build-libssc
+    export PKG_CONFIG_PATH="$srcdir/stage/usr/lib/pkgconfig"
+    sed -i "s|^prefix=.*|prefix=$srcdir/stage/usr|" "$PKG_CONFIG_PATH/libssc.pc"
+    arch-meson proxy build-proxy --libexecdir=lib/eidolon/sensors -D ssc-support=enabled \
+        -D udevrulesdir=/usr/lib/udev/rules.d -D systemdsystemunitdir=/usr/lib/systemd/system
+    LD_LIBRARY_PATH="$srcdir/stage/usr/lib" meson compile -C build-proxy
+    gcc $CPPFLAGS $CFLAGS $LDFLAGS -Wall -o eidolon-sensord-bin eidolon-sensord.c
+}
+
+check() {
+    LD_LIBRARY_PATH="$srcdir/stage/usr/lib" meson test -C build-proxy --print-errorlogs
+}
+
+package() {
+    install -d "$pkgdir/usr/lib"
+    cp -P stage/usr/lib/libssc.so.* "$pkgdir/usr/lib/"
+    install -Dm755 stage/usr/bin/ssccli "$pkgdir/usr/bin/ssccli"
+    DESTDIR="$pkgdir" meson install -C build-proxy
+    rm "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service"
+    install -Dm755 eidolon-sensord-bin "$pkgdir/usr/lib/eidolon/sensors/eidolon-sensord"
+    install -Dm755 eidolon-sensors "$pkgdir/usr/lib/eidolon/sensors/eidolon-sensors"
+    install -d "$pkgdir/usr/bin"
+    ln -s ../lib/eidolon/sensors/eidolon-sensors "$pkgdir/usr/bin/eidolon-sensors"
+    install -Dm644 81-eidolon-sensors.rules "$pkgdir/usr/lib/udev/rules.d/81-eidolon-sensors.rules"
+    install -Dm644 50-eidolon-sensors.rules "$pkgdir/usr/share/polkit-1/rules.d/50-eidolon-sensors.rules"
+    install -Dm644 eidolon-sensors.service "$pkgdir/usr/lib/systemd/system/eidolon-sensors.service"
+    install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+    ln -s ../eidolon-sensors.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/eidolon-sensors.service"
+}

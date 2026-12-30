@@ -1,0 +1,23 @@
+[Unit]
+Description=The phone's sensors for programs (net.hadess.SensorProxy)
+Documentation=https://github.com/TupaMem/EidolonProject/blob/main/docs/SENSORS.md
+# The sensor DSP gets its files from a daemon of the small Android, and is
+# restarted once for that at boot. Only the order: without it this just waits.
+After=eidolon-android-mini.service
+
+[Service]
+ExecStart=/usr/lib/eidolon/sensors/eidolon-sensors run
+Restart=on-failure
+RestartSec=10
+# As upstream's iio-sensor-proxy.service.
+ProtectSystem=strict
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_LOCAL AF_NETLINK AF_QIPCRTR
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

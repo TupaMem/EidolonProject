@@ -1,0 +1,58 @@
+#!/bin/sh
+# The phone's sensors for Arch: net.hadess.SensorProxy on D-Bus (docs/SENSORS.md).
+#
+#   eidolon-sensors run      the service (eidolon-sensors.service)
+#   eidolon-sensors udev     what udev has to know about the sensors (81-eidolon-sensors.rules)
+#   eidolon-sensors status   which sensors programs can use now
+#   eidolon-sensors watch    their readings, until Ctrl+C (turns the sensors on)
+set -eu
+LC_ALL=C; export LC_ALL
+PROFILE="${EIDOLON_PROFILE:-/usr/lib/eidolon/profile}"
+LIB="${EIDOLON_SENSORS_LIB:-/usr/lib/eidolon/sensors}"
+DEV="${EIDOLON_DEV:-/dev}"
+
+prof() {  # KEY DEFAULT: a string or a one-line list of [sensors], the phone's before its chip's
+    for f in "$PROFILE/device.toml" "$PROFILE/soc.toml"; do
+        [ -r "$f" ] || continue
+        v="$(awk -v k="$1" '
+            /^[ \t]*\[/ { sub(/[ \t]*(#.*)?$/, ""); on = ($0 == "[sensors]"); next }
+            on && index($0, "=") {
+                key = $0; sub(/[ \t]*=.*/, "", key); sub(/^[ \t]*/, "", key)
+                if (key != k) next
+                v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]*#.*$/, "", v)
+                if (v ~ /^\[/) gsub(/[][",]/, " ", v); else gsub(/"/, "", v)
+                gsub(/[ \t]+/, " ", v); sub(/^ /, "", v); sub(/ $/, "", v)
+                print v; exit
+            }' "$f")"
+        [ -z "$v" ] || { printf '%s\n' "$v"; return; }
+    done
+    printf '%s\n' "$2"
+}
+
+get() {  # PROPERTY of the proxy
+    busctl --system --timeout=2 get-property net.hadess.SensorProxy /net/hadess/SensorProxy net.hadess.SensorProxy "$1" 2>/dev/null
+}
+
+case "${1:-}" in
+    run)
+        # Sensors behind a Qualcomm DSP; any others the kernel shows by itself (IIO).
+        for d in "$DEV"/fastrpc-adsp* "$DEV"/fastrpc-sdsp*; do
+            [ -e "$d" ] || continue
+            EIDOLON_SENSORS_LIGHT="$(prof light ambient_light:0)"; export EIDOLON_SENSORS_LIGHT
+            exec "$LIB/eidolon-sensord" "$LIB/iio-sensor-proxy"
+        done
+        exec "$LIB/iio-sensor-proxy" ;;
+    udev)
+        # The DSP measures along Android's axes, which are the same on every phone:
+        # upright, y is up. iio-sensor-proxy wants y down and x to the left.
+        printf 'ACCEL_MOUNT_MATRIX=%s\n' "$(prof accel_matrix '-1, 0, 0; 0, -1, 0; 0, 0, 1')" ;;
+    status)
+        get HasAccelerometer > /dev/null || { echo "no sensors (journalctl -b -u eidolon-sensors)"; exit 1; }
+        r=""
+        for s in Accelerometer AmbientLight Proximity; do
+            [ "$(get "Has$s")" = "b true" ] && r="$r$s " || r="${r}no-$s "
+        done
+        echo "${r% }" ;;
+    watch) exec monitor-sensor --accel --light --proximity ;;
+    *) echo "usage: eidolon-sensors run|udev|status|watch" >&2; exit 2 ;;
+esac

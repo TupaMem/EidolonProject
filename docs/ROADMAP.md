@@ -56,15 +56,21 @@ tried under Hyprland), `/sys/kernel/oplus_display/{min_fps,adfr_config}`
 Done when: idle draw is lower by a measured amount and SPR, DPMS and touch
 still work.
 
-## 3. Sensors (light, gyro, accelerometer, proximity)
+## 3. Sensors (light, accelerometer, proximity)
 
-Have: the sensors DSP runs; the vendor `ISensors` HAL is in the images.
-Missing: a client and the Linux side.
+Have (2026-12-30, not run on the phone): `packages/eidolon-sensors` gives
+`net.hadess.SensorProxy` from the sensor DSP itself, beside Android's own HAL; hyprphone
+turns the screen, follows the light and goes dark at the ear
+([SENSORS.md](SENSORS.md): how to look, switch off and take back).
+Missing: the gyroscope (no program asks for it), Android apps' use of the sensors at the
+same time seen on the phone.
 
-1. Start the sensors HAL in the HAL host.
-2. A small bridge: HAL events to `net.hadess.SensorProxy` on D-Bus (what
-   `iio-sensor-proxy` offers, so desktops use it as is).
-3. Automatic brightness, rotation, screen off at the ear.
+1. On the phone: `eidolon-sensors status`, then `watch`.
+2. The light: is it `wise_rgb`, and does the screen's own light disturb it? Then the curve
+   (`autoBrightness.js` in hyprphone).
+
+Done when: the screen turns the right way, brightness follows the room without
+flicker, and the screen goes dark and comes back in a call.
 
 ## 4. Camera
 

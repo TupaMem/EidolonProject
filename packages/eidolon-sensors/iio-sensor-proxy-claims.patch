@@ -1,0 +1,156 @@
+Eidolon: claims that arrive while iio-sensor-proxy 3.9 talks to the sensor DSP.
+libssc's synchronous calls run the main loop, so a claim or a release can come
+in the middle of the start or of another one.
+
+iio-sensor-proxy.c: two changes of the "liuqin mainline integration" as carried
+by github.com/yzddmr6/onepluspad-2pro-mainline (GPL-3.0-or-later): "start
+preclaimed coldplug sensors", "complete pending claims when their owner
+releases". drivers.h: ours, one change of a sensor at a time.
+---
+diff --git a/src/drivers.h b/src/drivers.h
+index 5e0347c..5e0390d 100644
+--- a/src/drivers.h
++++ b/src/drivers.h
+@@ -71,6 +71,11 @@ struct SensorDevice {
+ 	/* Callback function and data as pass to driver_open() */
+ 	ReadingsUpdateFunc   callback_func;
+ 	gpointer             user_data;
++
++	/* See driver_set_polling() */
++	gboolean             polling_wanted;
++	gboolean             polling;
++	gboolean             polling_changes;
+ };
+ 
+ static inline gboolean
+@@ -133,7 +138,18 @@ driver_set_polling (SensorDevice *sensor_device,
+ 	if (!driver->set_polling)
+ 		return;
+ 
+-	driver->set_polling (sensor_device, state);
++	/* The SSC drivers run the main loop until the sensor DSP has answered, so
++	 * the next claim or release can arrive in the middle of a change. It waits
++	 * for the end of that change here, and only the last one counts. */
++	sensor_device->polling_wanted = state;
++	if (sensor_device->polling_changes)
++		return;
++	sensor_device->polling_changes = TRUE;
++	while (sensor_device->polling != sensor_device->polling_wanted) {
++		sensor_device->polling = sensor_device->polling_wanted;
++		driver->set_polling (sensor_device, sensor_device->polling);
++	}
++	sensor_device->polling_changes = FALSE;
+ }
+ 
+ static inline void
+diff --git a/src/iio-sensor-proxy.c b/src/iio-sensor-proxy.c
+index 9c7e8cd..4d81d1f 100644
+--- a/src/iio-sensor-proxy.c
++++ b/src/iio-sensor-proxy.c
+@@ -359,9 +359,12 @@ send_dbus_event (SensorData     *data,
+ 		for (l = clients; l != NULL; l = l->next) {
+ 			PropertiesMask m, new_mask;
+ 
++			new_mask = mask & mask_for_sensor_type (i);
++			if (new_mask == 0)
++				continue;
++
+ 			/* Already have a mask? */
+ 			m = GPOINTER_TO_UINT (g_hash_table_lookup (ht, l->data));
+-			new_mask = mask & mask_for_sensor_type (i);
+ 			m |= new_mask;
+ 			g_hash_table_insert (ht, l->data, GUINT_TO_POINTER (m));
+ 		}
+@@ -423,6 +426,21 @@ client_release (SensorData            *data,
+ 
+ 	g_hash_table_remove (ht, sender);
+ 
++	/* Release can arrive while the first reading is still pending.  Once
++	 * the last client stops polling, that reading may never arrive.
++	 */
++	GPtrArray *pending = data->sensor_startup_dbus_invocations_delayed[driver_type];
++	for (guint i = pending->len; i > 0; i--) {
++		GDBusMethodInvocation *invocation = g_ptr_array_index (pending, i - 1);
++
++		if (g_strcmp0 (g_dbus_method_invocation_get_sender (invocation), sender) != 0)
++			continue;
++		g_ptr_array_remove_index_fast (pending, i - 1);
++		g_dbus_method_invocation_return_dbus_error (invocation,
++			"net.hadess.SensorProxy.Error.Cancelled",
++			"Sensor released before the first reading");
++	}
++
+ 	if (driver_type_exists (data, driver_type) &&
+ 	    g_hash_table_size (ht) == 0) {
+ 		SensorDevice *sensor_device = DEVICE_FOR_TYPE(driver_type);
+@@ -522,7 +540,8 @@ handle_generic_method_call (SensorData            *data,
+ 							   NULL);
+ 		g_hash_table_insert (ht, g_strdup (sender), GUINT_TO_POINTER (watch_id));
+ 
+-		if (driver_type_exists (data, driver_type)) {
++		if (driver_type_exists (data, driver_type) &&
++		    DEVICE_FOR_TYPE(driver_type) != NULL) {
+ 			SensorDevice *sensor_device = DEVICE_FOR_TYPE(driver_type);
+ 
+ 			/* No other clients for this sensor? Start it */
+@@ -754,8 +773,18 @@ name_acquired_handler (GDBusConnection *connection,
+ 		       gpointer         user_data)
+ {
+ 	SensorData *data = user_data;
++	PropertiesMask initial_properties = PROP_ALL;
++	PropertiesMask initial_compass_properties = PROP_ALL_COMPASS;
+ 	guint i;
+ 
++	/*
++	 * Synchronous driver discovery can iterate the default main context.  A
++	 * client may therefore claim a sensor after the bus name is owned but
++	 * before discovery/opening has completed.
++	 */
++	for (i = 0; i < NUM_SENSOR_TYPES; i++)
++		data->sensor_startup_dbus_invocations_delayed[i] = g_ptr_array_new ();
++
+ 	if (!find_sensors (data->client, data))
+ 		goto bail;
+ 
+@@ -765,8 +794,6 @@ name_acquired_handler (GDBusConnection *connection,
+ 	for (i = 0; i < NUM_SENSOR_TYPES; i++) {
+ 		SensorDevice *sensor_device;
+ 
+-		data->sensor_startup_dbus_invocations_delayed[i] = g_ptr_array_new ();
+-
+ 		if (!driver_type_exists (data, i))
+ 			continue;
+ 
+@@ -779,13 +806,30 @@ name_acquired_handler (GDBusConnection *connection,
+ 		}
+ 
+ 		DEVICE_FOR_TYPE(i) = sensor_device;
++
++		/*
++		 * Match the hotplug path when Claim arrived re-entrantly during
++		 * coldplug discovery.  Without this, the client remains recorded but
++		 * set_polling(TRUE) is never called.
++		 */
++		if (g_hash_table_size (data->clients[i]) > 0) {
++			data->sensor_startup_dbus_event_delayed[i] = TRUE;
++			driver_set_polling (sensor_device, TRUE);
++
++			if (i == DRIVER_TYPE_COMPASS)
++				initial_compass_properties &= ~mask_for_sensor_type (i);
++			else
++				initial_properties &= ~mask_for_sensor_type (i);
++		}
+ 	}
+ 
+ 	if (!any_sensors_left (data))
+ 		goto bail;
+ 
+-	send_dbus_event (data, PROP_ALL);
+-	send_dbus_event (data, PROP_ALL_COMPASS);
++	if (initial_properties != 0)
++		send_dbus_event (data, initial_properties);
++	if (initial_compass_properties != 0)
++		send_dbus_event (data, initial_compass_properties);
+ 	return;
+ 
+ bail:

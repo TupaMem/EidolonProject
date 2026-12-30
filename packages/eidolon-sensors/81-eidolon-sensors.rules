@@ -1,0 +1,8 @@
+# After upstream's 80-iio-sensor-proxy.rules, which knows only light and compass
+# behind the DSP. The matrix is the phone's (profile, [sensors]).
+ACTION=="remove", GOTO="eidolon_sensors_end"
+SUBSYSTEM!="misc", GOTO="eidolon_sensors_end"
+KERNEL!="fastrpc-adsp*|fastrpc-sdsp*", GOTO="eidolon_sensors_end"
+ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-proximity"
+IMPORT{program}="/usr/lib/eidolon/sensors/eidolon-sensors udev"
+LABEL="eidolon_sensors_end"

@@ -117,7 +117,7 @@ Honest split for this phone (SM8750, vendor kernel):
 | Display | Direct DRM is possible, composer HAL is the known path | Vendor `msm_drm` (SDE). The project is headless, so this is last. |
 | Modem: calls, SMS, data | **Behind the radio HAL** | ofono + `ofono-ril-binder-plugin`, or ModemManager with a binder plugin. Data over rmnet. |
 | Cameras | **Behind the camera HAL** | droidmedia / gst-droid. No open driver path. |
-| Sensors | **Behind the sensors HAL** | sensorfw with the hybris backend. |
+| Sensors | **Beside the sensors HAL** | libssc and iio-sensor-proxy, straight from the sensor DSP ([SENSORS.md](SENSORS.md)). |
 | Audio | **Behind the audio HAL** | pulseaudio-modules-droid (PipeWire bridges exist). |
 | Bluetooth | **Behind the BT HAL** | `eidolon-bluetooth` gives it to BlueZ ([BLUETOOTH.md](BLUETOOTH.md)). |
 | Fingerprint, NFC | Behind HALs | Low priority. |
@@ -136,7 +136,7 @@ From the LineageOS 24.0 vendor's VINTF manifests (GSI workflow run
 | Function | Interface on this vendor | Bridge on the Arch side |
 | --- | --- | --- |
 | Modem | `android.hardware.radio.{config,modem,sim,network,data,voice,messaging}`, slots 1 and 2 | ofono with the binder plugin, which needs its AIDL radio support |
-| Sensors | `android.hardware.sensors.ISensors/default` | sensorfw's binder adaptor, AIDL variant to check |
+| Sensors | `android.hardware.sensors.ISensors/default` | none: it takes one client, Android's ([SENSORS.md](SENSORS.md)) |
 | Vibration | `android.hardware.vibrator.IVibrator/default` | hfd-service, AIDL backend to check |
 | Display | `android.hardware.graphics.composer3.IComposer/default` | compositor through libhybris (`libhwc2_compat_layer`) |
 | Camera | `android.hardware.camera.provider.ICameraProvider/vendor_qti/0` | later (camera app, Waydroid) |

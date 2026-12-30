@@ -1,0 +1,172 @@
+Eidolon: what a phone needs from libssc 0.4.4 (54dd13e).
+
+1. Only proximity wakes the phone. libssc asks for wake-up delivery of every
+   sample; on the OnePlus Pad 2 Pro (the same chip) that made the DSP interrupt
+   the processor for each accelerometer sample (measured by yzddmr6, whose
+   change github.com/yzddmr6/libssc, branch erhai, this follows in short form).
+2. The light from another data type (SSC_LIGHT_DATA_TYPE, SSC_LIGHT_PLACE), and
+   only when it has changed by 5 %.
+---
+diff --git a/src/libssc-client-private.h b/src/libssc-client-private.h
+index e1a6671..15a46ef 100644
+--- a/src/libssc-client-private.h
++++ b/src/libssc-client-private.h
+@@ -47,6 +47,7 @@ typedef enum {
+ 
+ #define SSC_PROCESSOR_APSS		1
+ #define SSC_SUSPEND_MODE_WAKEUP		0
++#define SSC_SUSPEND_MODE_NO_WAKEUP	1
+ #define SSC_SENSOR_TYPE_SUID		"suid"
+ #define SSC_SENSOR_UID_SUID_LOW		0xABABABABABABABABUL
+ #define SSC_SENSOR_UID_SUID_HIGH	0xABABABABABABABABUL
+@@ -59,6 +60,9 @@ ssc_client_new (GCancellable *cancellable, GAsyncReadyCallback callback, gpointe
+ SSCClient *
+ ssc_client_new_finish (GAsyncResult *res, GError **error);
+ 
++void
++ssc_client_set_no_wakeup (SSCClient *self, gboolean no_wakeup);
++
+ void
+ ssc_client_send (SSCClient *self, guint64 uid_high, guint64 uid_low, guint32 message_id, GArray *protobuf, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data); 
+ 
+diff --git a/src/libssc-client.c b/src/libssc-client.c
+index 1448312..c9e6eaf 100644
+--- a/src/libssc-client.c
++++ b/src/libssc-client.c
+@@ -40,6 +40,7 @@ typedef struct _SSCClientPrivate {
+ 	guint sensor_initialized_id;
+ 	guint discovery_requests;
+ 	guint sensor_init_requests;
++	gboolean no_wakeup;
+ } SSCClientPrivate;
+ 
+ typedef struct _SSCClient {
+@@ -161,6 +162,18 @@ ssc_client_send_finish (SSCClient *self, GAsyncResult *res, GError **error)
+ 	return g_task_propagate_boolean (G_TASK (res), error);
+ }
+ 
++/*
++ * The samples of this client's sensor neither wake the application processor
++ * nor interrupt it for each sample while it is awake.
++ */
++void
++ssc_client_set_no_wakeup (SSCClient *self, gboolean no_wakeup)
++{
++	SSCClientPrivate *priv = ssc_client_get_instance_private (self);
++
++	priv->no_wakeup = no_wakeup;
++}
++
+ void
+ ssc_client_send (SSCClient *self, guint64 uid_high, guint64 uid_low, guint32 message_id, GArray *protobuf, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
+ {
+@@ -180,7 +193,10 @@ ssc_client_send (SSCClient *self, guint64 uid_high, guint64 uid_low, guint32 mes
+ 
+ 	ssc_client_config__init (&config_msg);
+ 	config_msg.processor = SSC_PROCESSOR_APSS;
+-	config_msg.suspend_mode = SSC_SUSPEND_MODE_WAKEUP;
++	/* Only what starts a stream: answers to the other requests are waited for */
++	config_msg.suspend_mode = priv->no_wakeup && (message_id == SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS ||
++						      message_id == SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE) ?
++				  SSC_SUSPEND_MODE_NO_WAKEUP : SSC_SUSPEND_MODE_WAKEUP;
+ 
+ 	ssc_client_request_body__init (&body_msg);
+ 	if (protobuf) {
+diff --git a/src/libssc-sensor-light.c b/src/libssc-sensor-light.c
+index d6426da..fe59e5e 100644
+--- a/src/libssc-sensor-light.c
++++ b/src/libssc-sensor-light.c
+@@ -30,6 +30,8 @@ static guint signals[N_SIGNALS];
+ 
+ typedef struct _SSCSensorLightPrivate {
+ 	guint report_id;
++	gboolean reported;
++	gfloat last;
+ } SSCSensorLightPrivate;
+ 
+ G_DEFINE_TYPE_WITH_CODE (SSCSensorLight, ssc_sensor_light, SSC_TYPE_SENSOR,
+@@ -46,6 +48,38 @@ signal_context_free (SignalContext *ctx)
+ 	g_slice_free (SignalContext, ctx);
+ }
+ 
++/*
++ * Some vendors publish the light only in a data type of their own, with the
++ * lux at another place of the same message (OPlus: "wise_rgb", place 9).
++ */
++static const gchar *
++light_data_type (void)
++{
++	const gchar *name = g_getenv ("SSC_LIGHT_DATA_TYPE");
++
++	return name && *name ? name : "ambient_light";
++}
++
++static guint
++light_place (void)
++{
++	const gchar *place = g_getenv ("SSC_LIGHT_PLACE");
++
++	return place ? (guint) g_ascii_strtoull (place, NULL, 10) : 0;
++}
++
++/* Such a type streams about ten samples a second, also in unchanged light */
++static gboolean
++light_changed (SSCSensorLightPrivate *priv, gfloat intensity)
++{
++	if (priv->reported && ABS (intensity - priv->last) <= MAX (priv->last * 0.05f, 0.2f))
++		return FALSE;
++
++	priv->reported = TRUE;
++	priv->last = intensity;
++	return TRUE;
++}
++
+ /*****************************************************************************/
+ 
+ static gboolean
+@@ -81,11 +115,11 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 		}
+ 
+ 		/* Only report intensity in Lux, raw sensor values are ignored */
+-		if (msg->n_intensity >= 1) {
+-			intensity = msg->intensity[0];
++		if (msg->n_intensity > light_place ()) {
++			intensity = msg->intensity[light_place ()];
+ 
+ 			/* Emit signal in main context instead of thread's context if intensity is positive */
+-			if (intensity >= 0.0) {
++			if (intensity >= 0.0 && intensity < G_MAXFLOAT && light_changed (ssc_sensor_light_get_instance_private (sensor), intensity)) {
+ 				ctx = g_slice_new0 (SignalContext);
+ 				ctx->sensor = sensor;
+ 				ctx->intensity = intensity;
+@@ -198,6 +232,7 @@ ssc_sensor_light_open (SSCSensorLight *self, GCancellable *cancellable, GAsyncRe
+ 	task = g_task_new (self, cancellable, callback, user_data);
+ 
+ 	/* Start listening for reports */
++	priv->reported = FALSE;
+ 	g_object_get (SSC_SENSOR (self),
+ 		      SSC_SENSOR_CLIENT, &client,
+ 		      NULL);
+@@ -270,7 +305,7 @@ ssc_sensor_light_new (GCancellable *cancellable, GAsyncReadyCallback callback, g
+ 			cancellable,
+ 			callback,
+ 			user_data,
+-			SSC_SENSOR_DATA_TYPE, "ambient_light",
++			SSC_SENSOR_DATA_TYPE, light_data_type (),
+ 			NULL);
+ }
+ 
+diff --git a/src/libssc-sensor.c b/src/libssc-sensor.c
+index 5947dba..46f85a2 100644
+--- a/src/libssc-sensor.c
++++ b/src/libssc-sensor.c
+@@ -246,6 +246,9 @@ sensor_open (SSCSensor *self, GCancellable *cancellable, GAsyncReadyCallback cal
+ 			G_CALLBACK (report_received),
+ 			ctx);
+ 
++	/* As on Android, of the sensors known here only proximity may wake the system */
++	ssc_client_set_no_wakeup (priv->client, g_strcmp0 (priv->data_type, "proximity") != 0);
++
+ 	ssc_client_send (priv->client,
+ 			 priv->uid_high,
+ 			 priv->uid_low,
