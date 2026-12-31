@@ -510,7 +510,7 @@ class WholeWayTests(unittest.TestCase):
             return r.returncode, r.stdout, r.stderr
         self.assertEqual(attempt("speaker"), (0, "ready 9 6\nstart 0x11C05000 speaker 6: ok\nstop: ok\n", ""))
         self.asked("setPhoneState 0 1000")
-        self.assertIn("error", attempt("kitchen")[1])
+        self.assertIn("kitchen 6: ok but: no route kitchen\nstop: ok\n", attempt("kitchen")[1])
         self.server.close()
         (self.t / "sock").unlink()
         code, out, err = attempt()

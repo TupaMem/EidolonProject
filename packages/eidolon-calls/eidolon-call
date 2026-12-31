@@ -35,7 +35,7 @@ with s.makefile("rw") as f:
         print(line, file=f, flush=True)
         answer = f.readline().strip()
         print(line + ":", answer or "the connection ended", flush=True)
-        if answer != "ok": sys.exit(1)
+        if not answer.startswith("ok"): sys.exit(1)
         if line != "stop": time.sleep(float(os.environ.get("EIDOLON_CALL_TRY", 5)))
 ' "${2:-earpiece}" ;;
     'log 1') journalctl --no-pager -b --user-unit eidolon-call-audio -u 'eidolon-call-audio@*' ;;
