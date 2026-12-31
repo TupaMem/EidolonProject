@@ -121,7 +121,7 @@ On 2026-12-31 ModemManager ended with SEGV after a call and did not find the mod
 restart ([POWER.md](POWER.md), `csvoice`). No trace was kept. **What crashed there is not known.**
 Our package was run on a PC under AddressSanitizer against a modem made of a script, with GLib 2.90.3 and
 libqmi 1.38.0 as on the phone, through calls, calls with mobile data and a fall to 2G, a modem
-that goes in the middle of a call, and 28,000 random messages. That SEGV did not come. These did:
+that goes in the middle of a call, and 17,000 random messages. That SEGV did not come. These did:
 
 | Found | Seen on the PC | Now |
 | --- | --- | --- |
