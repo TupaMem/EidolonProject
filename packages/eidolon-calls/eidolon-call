@@ -1,0 +1,43 @@
+#!/bin/sh
+# eidolon-call: the sound of the phone call that is on (docs/CALLS.md).
+#
+#   eidolon-call status                what it is on, how loud, what went wrong
+#   eidolon-call speaker on|off        the loudspeaker
+#   eidolon-call mic on|off            the microphone
+#   eidolon-call volume up|down|LEVEL  the other side's voice
+#   eidolon-call try [ROUTE]           starts and ends Android's call mode for 5 s, with no call
+#   eidolon-call log                   what was asked of Android, since the phone started
+set -eu
+NAME=org.mobian_project.CallAudio OBJECT=/org/mobian_project/CallAudio
+ask() { busctl --user --quiet call "$NAME" "$OBJECT" "$@"; }
+usage() { sed -n '4,9s/^#   //p' "$0" >&2; exit 2; }
+yes() { case "$1" in on) echo true ;; off) echo false ;; *) usage ;; esac; }
+case "${1:-status} $#" in
+    'status 0'|'status 1')
+        if [ -s "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/eidolon-call.json" ]; then cat "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/eidolon-call.json"
+        elif systemctl --user -q is-active eidolon-call-audio; then echo "no call"
+        else echo "eidolon-call-audio does not run: journalctl --user -u eidolon-call-audio" >&2; exit 1; fi ;;
+    'speaker 2') on="$(yes "$2")"; ask "$NAME" EnableSpeaker b "$on" ;;
+    'mic 2') on="$(yes "$2")"; [ "$on" = true ] && mute=false || mute=true; ask "$NAME" MuteMic b "$mute" ;;
+    'volume 2') ask org.eidolon.CallAudio1 SetVolume s "$2" ;;
+    # The same lines that eidolon-call-audio sends (CallAudio.java). Refused while a call is on.
+    'try 1'|'try 2') python3 -I -c '
+import os, socket, sys, time
+sys.excepthook = lambda kind, e, tb: print(f"no answer: {e}. Is a call on? eidolon-call log", file=sys.stderr)
+s = socket.socket(socket.AF_UNIX)
+s.connect(os.environ.get("EIDOLON_CALL_SOCKET", "/run/eidolon-call-audio.sock"))
+s.settimeout(30)
+with s.makefile("rw") as f:
+    ready = f.readline().split()
+    print(*ready or ["no answer. Is a call on? eidolon-call log"], flush=True)
+    if ready[:1] != ["ready"]: sys.exit(1)
+    for line in f"start 0x11C05000 {sys.argv[1]} {ready[2]}", "stop":
+        print(line, file=f, flush=True)
+        answer = f.readline().strip()
+        print(line + ":", answer or "the connection ended", flush=True)
+        if not answer.startswith("ok"): sys.exit(1)
+        if line != "stop": time.sleep(float(os.environ.get("EIDOLON_CALL_TRY", 5)))
+' "${2:-earpiece}" ;;
+    'log 1') journalctl --no-pager -b --user-unit eidolon-call-audio -u 'eidolon-call-audio@*' ;;
+    *) usage ;;
+esac

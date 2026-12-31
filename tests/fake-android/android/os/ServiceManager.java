@@ -1,5 +1,5 @@
 package android.os;
-/** A Bluetooth HAL for tests/test_android_services.py: says on stderr what it was asked and sends
+/** A Bluetooth HAL for tests/test_android_services.py (and a sound server's name for tests/test_calls.py): says on stderr what it was asked and sends
  * every packet back; a command comes back as an event. STATUS is how its chip starts, opcode ff ff kills it. */
 public class ServiceManager {
     static final String HCI = "android.hardware.bluetooth.IBluetoothHci";
@@ -14,6 +14,7 @@ public class ServiceManager {
     }
 
     public static IBinder waitForService(String name) {
+        if (name.equals("media.audio_policy")) return new Binder();
         if (!name.equals(HCI + "/default")) return null;
         return new Binder() {
             @Override public void linkToDeath(DeathRecipient r, int flags) { death = r; }
