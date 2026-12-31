@@ -575,7 +575,7 @@ the battery's charge counter and the chip's own sleep states (`qcom_stats`:
 
 ## The small Android
 
-The daemon tells Android when the screen goes dark and lights up
+The daemon tells Android when the screen goes dark and lights up without a lock screen
 (`eidolon-android-mini screen off|on`), so Android's own Doze can start: apps'
 alarms and jobs are batched as on any Android phone. An app that has to receive
 at once needs the battery exemption, as there too.
@@ -716,9 +716,44 @@ downloading (it holds a `.part` or `.crdownload` file open) and those that
 rings and an SMS is shown at once while the phone is not suspended). Everything else runs:
 compositor, shell, power key, network, modem, SSH and all of Android, whose apps
 would otherwise miss their notifications.
-The first light thaws them. While a PC is connected over USB the phone does not
+The first light thaws them, unless a lock screen covers them ([below](#behind-the-lock-screen)). While a PC is connected over USB the phone does not
 suspend, so USB keeps working. A sleep inhibitor, a call and sound hold the apps
 awake as they do the phone; when one of them starts later, it thaws them. Apps that the shell starts inside the compositor's unit are not frozen.
+
+### Behind the lock screen
+
+A phone that is lit to see the time woke everything: all frozen apps, Android's screen with its
+apps, mobile data at rest, and the minute before the next suspend began anew. While the shell
+says that its lock screen covers the apps, the light changes none of that. **Tested with a fake
+`/sys` and the shell in the cloud, not run on the phone; no gain was measured.**
+
+| | In the dark | Lit and locked | From the PIN keys on |
+|---|---|---|---|
+| frozen apps, `background.slice` | asleep | asleep | awake |
+| Android's own screen (its Doze) | off | off | on |
+| `mobile_data_rest` | at rest | at rest | back |
+| CPU and GPU limit of the dark, Wi-Fi's and the modem's rest | on | off, as before | off |
+| the wait for the suspend (`suspend_after`) | runs | goes on; 10 s at least once dark again | starts anew |
+
+Apps that are awake when the phone is locked by hand fall asleep `partial_sleep` seconds later, lit or
+not. What keeps them awake in the dark does so here too: sound (music, a ringing alarm), a call, a
+sleep inhibitor, a download, `partial_keep`. An app that sleeps gets its messages after the unlock.
+
+**How the two talk.** The shell writes its PID into `$XDG_RUNTIME_DIR/eidolon-apps-covered` while
+its lock is up. To let the apps run it empties the file *first* and runs `eidolon-power thaw` *second*, as
+the user: systemd gives the user their own scopes, so no root is needed and nothing waits for the
+daemon, which may be in the middle of something slow. The daemon freezes first and looks at the
+file afterwards, so whichever comes last, the apps end up awake. `thaw` finds what sleeps in
+`/run/eidolon-apps/asleep` and has the daemon look at once through the pipe `/run/eidolon-apps/look`
+(`/run/eidolon` is root's alone).
+
+**Nothing stays asleep for good.** No file, an empty one or the PID of a program that is gone:
+the light thaws the apps as it did before. So it is with a shell that crashed, another shell, or no
+lock at all. A daemon that follows a killed one takes over its list. Keyboard, rescue picker and
+power key are services and never sleep.
+
+To turn it off: Settings > Lock screen > "Apps sleep until it is opened" in hyprphone.
+`eidolon-power status` says whether a lock covers the apps and which of them sleep.
 
 ## Small wakeups
 
@@ -756,6 +791,7 @@ is made, so it takes a new image. The composer is a binary of the release
 
 ```sh
 eidolon-power status            # on the phone
+eidolon-power thaw              # as the desktop's user: what sleeps behind the lock screen runs again
 sudo eidolon-power modem-trial  # a night: what keeps the modem awake
 eidolon-power report            # what the sleeps of the last 12 hours were like
 eidolon-power measure 60        # read-only averages: load, clocks, idle states, heat, draw, wakeups

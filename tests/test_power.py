@@ -61,7 +61,8 @@ class Phone:
         return {**os.environ, "EIDOLON_POWER_SYS": f"{t}/sys", "EIDOLON_POWER_PROC": f"{t}/proc",
                 "EIDOLON_POWER_RUN": f"{t}/run", "EIDOLON_POWER_PROFILE": f"{t}/profile", "EIDOLON_POWER_KMSG": "/dev/null",
                 "EIDOLON_POWER_PACMAN_LOCK": f"{t}/db.lck", "EIDOLON_POWER_NO_UDEV": "1", "EIDOLON_POWER_TICK": "0.05",
-                "EIDOLON_POWER_WAIT": "0", "EIDOLON_POWER_USERS": f"{t}/users", **extra}
+                "EIDOLON_POWER_WAIT": "0", "EIDOLON_POWER_USERS": f"{t}/users",
+                "EIDOLON_POWER_APPS": f"{t}/eidolon-apps", **extra}
 
     def max(self, policy: str) -> int:
         return int(self.get(f"sys/devices/system/cpu/cpufreq/{policy}/scaling_max_freq"))
@@ -271,6 +272,137 @@ class PowerTests(unittest.TestCase):
         self.until(lambda: frozen() == ["1"] * 2, "apps not frozen again")
         self.end(d)
         self.assertEqual(frozen(), ["0"] * 2)
+
+    def locked_phone(self, **env: str) -> tuple:
+        """In the dark behind the lock of a shell with the PID 77, its app asleep."""
+        app = "sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-x.scope/cgroup.freeze"
+        self.p.put(app, 0)
+        self.p.put("proc/77/comm", "quickshell")
+        self.p.put("users/1000/eidolon-apps-covered", 77)
+        self.p.put("sys/class/backlight/panel0/brightness", 0)
+        d = self.daemon(**env)
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1031.00 1")
+        self.until(lambda: self.p.get(app) == "1", "not frozen")
+        return d, app
+
+    def thaw(self) -> None:   # as the shell does at the unlock
+        self.p.put("users/1000/eidolon-apps-covered", "")
+        subprocess.run(["bash", str(SCRIPT), "thaw"], env=self.p.env(), check=True, timeout=10)
+
+    def test_apps_and_android_sleep_on_behind_a_lit_lock_screen(self) -> None:
+        t = self.p.t
+        calls = t / "calls"
+        self.p.put("mini", f"#!/bin/sh\necho $* >> {calls}")
+        (t / "mini").chmod(0o755)
+        self.p.put("cg/cgroup.freeze", 0)
+        d, app = self.locked_phone(EIDOLON_POWER_ANDROID=f"{t}/mini", EIDOLON_ANDROID_CGROUP=f"{t}/cg")
+        self.until(lambda: calls.read_text() == "screen off\n", "Android not told")
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        time.sleep(0.6)
+        self.assertEqual(self.p.get(app), "1", "a look at the time woke the apps")
+        self.assertEqual(calls.read_text(), "screen off\n", "a look at the time woke Android")
+        # Music, a call, an alarm: whatever needs the apps in the dark needs them here too.
+        self.p.put("proc/asound/card0/pcm0p/sub0/status", "state: RUNNING")
+        self.p.put("proc/uptime", "1040.00 1")
+        self.until(lambda: self.p.get(app) == "0", "frozen though sound plays")
+        self.p.put("proc/asound/card0/pcm0p/sub0/status", "closed")
+        self.p.put("proc/uptime", "1120.00 1")
+        self.until(lambda: self.p.get(app) == "1", "not asleep again after the sound")
+        self.thaw()
+        self.assertEqual(self.p.get(app), "0")
+        self.until(lambda: calls.read_text() == "screen off\nscreen on\n", "Android not told of the unlock")
+        time.sleep(0.3)
+        self.assertEqual(self.p.get(app), "0", "frozen again after the unlock")
+        self.assertFalse((t / "eidolon-apps/asleep").exists())
+        self.end(d)
+
+    def test_unlock_does_not_wait_for_the_daemon(self) -> None:
+        # In its nap of 10 s or more, as on the phone.
+        d, app = self.locked_phone(PATH=self.fake(udevadm="exec sleep 60", gdbus="exec sleep 60", iw=":", mmcli=":"),
+                                   EIDOLON_POWER_NO_UDEV="0", EIDOLON_POWER_TICK="")
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        self.thaw()
+        self.assertEqual(self.p.get(app), "0", "still asleep")
+        # The word reaches the daemon, which forgets its list.
+        end = time.monotonic() + 3
+        while (self.p.t / "eidolon-apps/asleep").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse((self.p.t / "eidolon-apps/asleep").exists(), "the daemon did not look at once")
+        # Without the daemon the apps still wake, and nothing hangs.
+        self.end(d)
+        self.p.put(app, 1)
+        self.p.put("eidolon-apps/asleep", self.p.t / app)
+        start = time.monotonic()
+        self.thaw()
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(self.p.get(app), "0")
+
+    def test_a_dead_shell_does_not_keep_the_apps_asleep(self) -> None:
+        d, app = self.locked_phone()
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        time.sleep(0.4)
+        self.assertEqual(self.p.get(app), "1")
+        (self.p.t / "proc/77/comm").unlink()
+        (self.p.t / "proc/77").rmdir()
+        self.until(lambda: self.p.get(app) == "0", "asleep for a shell that is gone")
+        self.end(d)
+
+    def test_a_new_daemon_wakes_what_a_killed_one_left(self) -> None:
+        d, app = self.locked_phone()
+        d.kill()
+        d.wait()
+        self.p.put("users/1000/eidolon-apps-covered", "")
+        self.p.put("sys/class/backlight/panel0/brightness", 500)
+        d = self.daemon()
+        self.until(lambda: self.p.get(app) == "0", "left asleep")
+        self.end(d)
+
+    def test_an_app_frozen_after_the_unlock_wakes_again(self) -> None:
+        # The unlock comes while the daemon asks around whether the apps are needed.
+        t = self.p.t
+        app = "sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-x.scope/cgroup.freeze"
+        self.p.put(app, 0)
+        self.p.put("users/1000/eidolon-apps-covered", 77)
+        self.p.put("proc/77/comm", "quickshell")
+        path = self.fake(mmcli=f'[ "$3" != --voice-list-calls ] || {{ touch "{t}/asked"; until [ -e "{t}/go" ]; do sleep 0.02; done; }}')
+        d = self.daemon(PATH=path, EIDOLON_POWER_TICK="5")
+        self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+        self.p.put("proc/uptime", "1031.00 1")
+        self.until(lambda: (t / "asked").exists(), "not asked")
+        self.thaw()
+        self.p.put("go", "")
+        time.sleep(1.5)   # it freezes them by now, and its next look is far
+        self.assertEqual(self.p.get(app), "0", "frozen in the user's hands")
+        d.kill()
+
+    @unittest.skipIf(Path("/run/systemd/system").is_dir(), "would suspend this machine")
+    def test_a_look_at_the_lock_screen_does_not_start_the_wait_for_the_sleep_anew(self) -> None:
+        state = lambda: self.p.get("sys/power/state")
+        for shell, at, asleep in ((77, 1061, True), ("", 1061, False), ("", 1101, True)):
+            with self.subTest(shell=shell, at=at):
+                self.p.put("sys/power/state", "")
+                self.p.put("proc/uptime", "1000.00 1")
+                self.p.put("proc/77/comm", "quickshell")
+                self.p.put("users/1000/eidolon-apps-covered", shell)
+                self.p.put("sys/class/backlight/panel0/brightness", 0)
+                d = self.daemon(PATH=self.fake(iw=":", mmcli=":", dmesg=":"))
+                self.until(lambda: self.p.get("run/level") == "0", "no level 0")
+                self.p.put("sys/class/backlight/panel0/brightness", 500)
+                self.p.put("proc/uptime", "1040.00 1")
+                time.sleep(0.4)
+                self.p.put("sys/class/backlight/panel0/brightness", 0)
+                time.sleep(0.4)
+                self.assertEqual(state(), "", "asleep at once")
+                for now in (1045, 1051, at):   # the limits of the dark come first
+                    self.p.put("proc/uptime", f"{now}.00 1")
+                    time.sleep(0.15)
+                if asleep:
+                    self.until(lambda: state() == "mem", "no sleep")
+                else:
+                    time.sleep(0.4)
+                    self.assertEqual(state(), "")
+                self.end(d)
 
     def test_cool_phone_has_no_limit(self) -> None:
         d = self.daemon()
