@@ -143,11 +143,13 @@ on 2G it slept 94 %, as under Android. So the cause is on LTE only.
 | `3g` (the network gave 2G) | **94 %** |
 | `sim2` | 47 % |
 
-**Not measured yet:** `csvoice` and `datacentric`. The modem takes both (read back
-and restored), but only without a "change duration" in the message. To run:
+**`csvoice` (voice domain "CS only", still on LTE): the modem slept 93 %** (one
+phase of 528 s, 2026-12-31; a call ended the test, so `datacentric` and the
+closing control were not measured). To repeat:
 `sudo eidolon-power modem-trial 10 csvoice datacentric as-is`.
-If neither helps: Android's IMS services in the container, or 2G in the dark
-while Wi-Fi is up.
+Calls in this mode were not tried. After that call ModemManager crashed (SEGV)
+and did not find the modem again, also after a restart; whether the test had
+a part in it is not known.
 
 #### What is left of the ideas (2026-12-28)
 
