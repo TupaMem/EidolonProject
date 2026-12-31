@@ -90,14 +90,14 @@ created on the modem, sending and receiving are not checked.
 1. Data: install the set "Mobile data (test)", connect, and go by the table
    "If it behaves differently on the phone".
 2. Put the set on by default once the packages are in the release.
-3. SMS, then calls (audio routing is its own step). The desktop user has no seat
+3. SMS, then calls. Their sound is written and not yet run on the phone ([CALLS.md](CALLS.md)). The desktop user has no seat
    session, so the desktop setup gives it `org.freedesktop.ModemManager1.Messaging`
    with a polkit rule.
 
 Sound of Arch and Bluetooth are services on the HAL level ([SOUND.md](SOUND.md),
 [BLUETOOTH.md](BLUETOOTH.md)), written 2026-12-25 and not yet run on the phone.
-Next: go by the tables "If it behaves differently on the phone", then the
-microphone and speech over a headset, with calls.
+Next: go by the tables "If it behaves differently on the phone", then speech over a
+Bluetooth headset.
 
 ## 6. Fingerprint
 

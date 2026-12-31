@@ -111,6 +111,11 @@ elif bt="$(timeout 5 bluetoothctl show 2>/dev/null)" && [ -n "$bt" ]; then
     row bluetooth ok "$(printf '%s\n' "$bt" | sed -n 's/.*Powered: yes.*/on/p;s/.*Powered: no.*/off/p'), connected: $(timeout 5 bluetoothctl devices Connected 2>/dev/null | grep -c '^Device')"
 else row bluetooth fail "the chip runs, but BlueZ shows no adapter ($(unit bluetooth))"; fi
 
+if [ ! -e /usr/bin/eidolon-call ]; then row calls none "eidolon-calls not installed (docs/CALLS.md)"
+elif [ "$(unit eidolon-call-audio.socket)" != active ]; then row calls fail "eidolon-call-audio.socket is $(unit eidolon-call-audio.socket)"
+elif ! pgrep -f '^/usr/bin/python3 .*eidolon-call-audio.py' >/dev/null; then row calls fail "the desktop user's eidolon-call-audio does not run: journalctl --user -u eidolon-call-audio"
+else row calls ok "ready for the sound of calls"; fi
+
 if [ ! -e /usr/bin/eidolon-sensors ]; then row sensors none "eidolon-sensors not installed (docs/SENSORS.md)"
 elif s="$(eidolon-sensors status 2>/dev/null)"; then row sensors ok "$s"
 else row sensors none "no answer ($(unit eidolon-sensors)): journalctl -b -u eidolon-sensors"; fi

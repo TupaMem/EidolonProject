@@ -1,0 +1,16 @@
+[Unit]
+Description=The sound of a phone call in Android's sound server
+Documentation=https://github.com/TupaMem/EidolonProject
+# docs/CALLS.md
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/lib/eidolon/eidolon-call-bridge
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# It runs in Android's cgroup, where systemd does not look for it. The end of its input is what
+# puts Android back to normal, so it gets time for that.
+KillMode=process
+ExecStopPost=-/usr/bin/pkill -f '^app_process / CallAudio'
+TimeoutStopSec=10

@@ -153,7 +153,8 @@ Details and the test log: [`docs/DIRECT_BOOT.md`](docs/DIRECT_BOOT.md).
    the first piece of its hardware probe.
 5. Mobile data on the phone ([`docs/MOBILE_DATA.md`](docs/MOBILE_DATA.md):
    written, not run yet), sound ([`docs/SOUND.md`](docs/SOUND.md)) and Bluetooth
-   ([`docs/BLUETOOTH.md`](docs/BLUETOOTH.md)) as services, a mobile desktop.
+   ([`docs/BLUETOOTH.md`](docs/BLUETOOTH.md)) as services, the sound of phone calls
+   ([`docs/CALLS.md`](docs/CALLS.md): written, not run yet), a mobile desktop.
 
 ## Repository
 

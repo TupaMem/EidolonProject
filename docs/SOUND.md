@@ -41,7 +41,10 @@ audioserver -> vendor audio HAL -> ADSP -> speakers, USB headphones
   would get in the HAL's way. USB sound cards stay, so a USB DAC shows up twice,
   as itself and behind "Phone".
 
-Not here yet: the microphone (the same way back, with calls).
+- **Phone calls** do not come this way either: the modem and the DSP have their own
+  ([CALLS.md](CALLS.md)).
+- **A wired headset** is plugged in for Linux, but nobody tells Android, whose framework
+  would: its sound server stays on the speaker (from the sources, 2026-12-31).
 
 ## Microphone
 

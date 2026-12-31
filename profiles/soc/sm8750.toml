@@ -46,6 +46,13 @@ dpm = "on"               # ModemManager names the pipes to the modem's Data Port
 rx_buffer = 32768        # bytes, a power of two up to 32768
 rx_aggregate = 16384     # bytes of packets in one transfer, at least 2048 below the buffer
 
+# The sound of phone calls (eidolon-call-audio.py reads this one itself; docs/CALLS.md).
+[calls]
+# The modem's voice session at the sound DSP: 0x11C05000 is that of the first SIM, 0x11DC5000 of the
+# second (VSID_1 and VSID_2 in Telephony.h of Qualcomm's audio HAL for this chip).
+vsid = 0x11C05000
+usb_headset = "off"      # "on": a USB headset takes the call. Through the DSP, not tried; when it fails the call is silent
+
 # Heat and battery life (eidolon-power reads this one itself; docs/POWER.md).
 # The kernel's own protection starts at 95 C for the GPU and 108 C for a CPU
 # core (sun-thermal.dtsi); below that Android limits from user space, and so do

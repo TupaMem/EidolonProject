@@ -5,7 +5,7 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=36
+pkgrel=37
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(aarch64 x86_64)
 url="https://github.com/TupaMem/EidolonProject"
@@ -29,7 +29,7 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             'e93a667dd791cc332c6823eab4d6353c82c65314046565c9586ece1ac5d97950'
             '2bf775c0e8fa0f798da356c829e0f7b9bd81dc65d3d32cba7a6af1e14b5422ee'
             'c5376e1fee587b877ca567d5bb32fecda6b6206496618c62b210afe092c28f5c'
-            'c7de9daa14f64f62c32121a2eedbfb505e537d5ada4a54a889202d8eab9c7b13'
+            'ec803d2ed5bd2b22e51c2bc08aa0daddd9fb7613a1bd32e3ae477f50f7818904'
             '4f3d4c9abffd7125fffeecc32e51a874e38fabdd076b17aa2c30f482be1b1577'
             '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f'
             '3ee6d878a207964aff10c88f27650b5e615008dc8d9c376aa0b7d03f01c16947'

@@ -1,0 +1,14 @@
+[Unit]
+Description=The sound of phone calls, for the desktop user
+Documentation=https://github.com/TupaMem/EidolonProject
+
+[Socket]
+ListenStream=/run/eidolon-call-audio.sock
+SocketMode=0660
+SocketGroup=audio
+Accept=yes
+# One call mode in Android, so one at a time.
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

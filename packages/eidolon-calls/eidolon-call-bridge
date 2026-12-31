@@ -1,0 +1,12 @@
+#!/bin/sh
+# The other end of /run/eidolon-call-audio.sock (eidolon-call-audio@.service): CallAudio of
+# eidolon-apps.jar in the small Android, with the socket as its input and output. Its lines
+# are at the top of CallAudio.java. Not run by hand: docs/CALLS.md says how to try it.
+M="${EIDOLON_ANDROID_MINI:-/usr/lib/eidolon/eidolon-android-mini}"
+# app_process outside of Android's zygote: init's own ANDROID_* and class paths. No
+# system_server to take them from, it comes and goes with the apps.
+exec "$M" keep /system/bin/sh -c 'export PATH=/system/bin
+export $(tr "\000" "\n" < /proc/$(pidof -s servicemanager)/environ | grep -E "^ANDROID_[A-Z0-9_]*=")
+/apex/com.android.sdkext/bin/derive_classpath /data/local/tmp/classpath.calls || { echo "error no class path"; exit 1; }
+while read -r _ name value; do export "$name=$value"; done < /data/local/tmp/classpath.calls
+CLASSPATH=/data/local/tmp/eidolon-apps.jar exec app_process / CallAudio'

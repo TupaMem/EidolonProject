@@ -1,0 +1,18 @@
+[Unit]
+Description=The sound of phone calls
+Documentation=https://github.com/TupaMem/EidolonProject
+
+[Service]
+Type=dbus
+BusName=org.mobian_project.CallAudio
+# callaudiod looks for a sound card's voice profile, which this phone's card does not have. It
+# comes with GNOME Calls and is started for this name when nobody has it yet.
+ExecStartPre=-/usr/bin/pkill -u %U -x callaudiod
+ExecStart=/usr/bin/python3 -I -u /usr/lib/eidolon/eidolon-call-audio.py
+Restart=always
+RestartSec=2
+# Not among the apps, which a dark phone freezes.
+Slice=session.slice
+
+[Install]
+WantedBy=default.target
