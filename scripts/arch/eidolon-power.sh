@@ -109,6 +109,7 @@ settings() {
     PARTIAL_AFTER="$(prof power partial_sleep 0)"
     # Mobile data off after so many seconds in the dark with Wi-Fi up; the modem without IMS.
     DATA_REST="$(prof power mobile_data_rest 0)"; MODEM_IMS="$(prof power modem_ims keep)"
+    MODEM_VOICE="$(prof power modem_voice keep)"
     # The kernel's switch (under /sys) that keeps idle cores from sleeping deeply.
     CPU_SLEEP="$(prof power cpu_sleep off)"; CPU_SLEEP_SWITCH="$(prof power cpu_sleep_switch "")"
     CPU_SLEEP_AFTER="$(prof power cpu_sleep_after 180)"
@@ -377,6 +378,25 @@ ims_back() {  # on again, only if it was us who switched it off
     [ -e "$IMS_NOTE" ] || return 0
     ims on > /dev/null 2>&1
     case $? in 0|3) rm -f "$IMS_NOTE"; IMS_OFF=0; say "IMS in the modem: on again" ;; *) say "IMS in the modem: could not switch it on again; a restart of the phone does"; return 1 ;; esac
+}
+# Calls over the old network only ("CS only"): the modem stays on LTE and sleeps as under
+# Android (docs/POWER.md). The note holds what it had before.
+VOICE_NOTE="$RUN/voice-was"; VOICE_DONE=0; VOICE_TRY=0; VOICE_TRIES=0
+voice_follow() {  # the modem as the profile wants it; it may still be starting
+    if [ "$MODEM_VOICE" = cs ]; then [ "$VOICE_DONE" = 0 ] || return 0; else [ -e "$VOICE_NOTE" ] || return 0; fi
+    [ "$NOW" -ge "$VOICE_TRY" ] && [ "$VOICE_TRIES" -lt 10 ] || return 0
+    VOICE_TRY=$((NOW + 60)); VOICE_TRIES=$((VOICE_TRIES + 1))
+    if [ "$MODEM_VOICE" != cs ]; then voice_back; return; fi
+    local old out
+    old="$(nas_pref voice 2>&1)" || { say "calls in the modem: ${old##*$'\n'}"; return; }
+    [ "$old" != 0 ] || { VOICE_DONE=1; say "calls in the modem: not over LTE already"; return; }
+    [ -e "$VOICE_NOTE" ] || echo "$old" > "$VOICE_NOTE"   # before the change: a killed daemon must not forget it
+    if out="$(nas_pref voice 0 2>&1)"; then VOICE_DONE=1; say "calls in the modem: not over LTE"; else say "calls in the modem: ${out##*$'\n'}"; fi
+}
+voice_back() {  # only what we changed
+    [ -e "$VOICE_NOTE" ] && rd "$VOICE_NOTE" || return 0
+    if nas_pref voice "$V" > /dev/null 2>&1; then rm -f "$VOICE_NOTE"; VOICE_DONE=0; say "calls in the modem: as before"
+    else say "calls in the modem: could not set them back; a restart of the phone does"; return 1; fi
 }
 wifi_stay() {  # Wi-Fi keeps its connection asleep. Without a wake trigger the kernel leaves the
     # network on the way to sleep, and the driver's wake locks for that call the sleep off.
@@ -1010,6 +1030,7 @@ daemon() {
         [ "$WIFI_PS" != on ] || wifi_save off
         [ -z "$DATA_OFF" ] || timeout 10 nmcli --wait 0 connection up uuid "$DATA_OFF" > /dev/null 2>&1 || true
         ims_back || true
+        voice_back || true
         [ -z "$APID" ] || kill "$APID" 2>/dev/null
         ! android_frozen || timeout 30 "$ANDROID" thaw > /dev/null 2>&1 || true
         [ "$ATOLD" = 0 ] || timeout 30 "$ANDROID" screen on > /dev/null 2>&1 || true
@@ -1046,6 +1067,7 @@ daemon() {
         replug
         cores_sleep
         ims_follow
+        voice_follow
         filter_off   # one left behind: no Wi-Fi on waking, or a killed daemon
         # The chip heats and cools in seconds: one step each time.
         if [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge "$CPU_HOT" ]; then [ "$cpu_level" -ge "$MAX_LEVEL" ] || cpu_level=$((cpu_level + 1))

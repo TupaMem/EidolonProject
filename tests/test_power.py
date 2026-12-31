@@ -942,6 +942,17 @@ sys.argv = sys.argv[2:]
 exec(compile(sys.stdin.read(), "ims", "exec"))
 """
 
+    def test_calls_leave_lte_by_the_profile_and_come_back(self) -> None:
+        t = self.p.t
+        self.p.put("voice", 3)
+        path = self.fake(python3=f'if [ $# = 5 ]; then echo "$5" > "{t}/voice"; else cat "{t}/voice"; fi', mmcli=":", iw=":")
+        with open(t / "profile/device.toml", "a") as f:
+            f.write('\n[power]\nmodem_voice = "cs"\n')
+        d = self.daemon(PATH=path, EIDOLON_POWER_NO_SUSPEND="1")
+        self.until(lambda: self.p.get("voice") == "0", "still over LTE")
+        self.end(d)
+        self.assertEqual(self.p.get("voice"), "3")
+
     def test_ims_goes_off_by_the_profile_and_comes_back(self) -> None:
         t = self.p.t
         self.p.put("modem.py", self.MODEM)

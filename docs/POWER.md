@@ -147,7 +147,8 @@ on 2G it slept 94 %, as under Android. So the cause is on LTE only.
 phase of 528 s, 2026-12-31; a call ended the test, so `datacentric` and the
 closing control were not measured). To repeat:
 `sudo eidolon-power modem-trial 10 csvoice datacentric as-is`.
-Calls in this mode were not tried. After that call ModemManager crashed (SEGV)
+It is on by `modem_voice = "cs"` in `[power]` of `profiles/soc/sm8750.toml`: the
+daemon sets it at its start and back when it ends. Calls in this mode were not tried. After that call ModemManager crashed (SEGV)
 and did not find the modem again, also after a restart; whether the test had
 a part in it is not known.
 
