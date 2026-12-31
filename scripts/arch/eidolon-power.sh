@@ -5,6 +5,8 @@
 #   eidolon-power daemon         limits by temperature and while the screen is off; in the dark
 #                                it freezes apps (partial sleep) and USB keeps working
 #   eidolon-power status         temperatures, limits and what keeps the phone awake
+#   eidolon-power thaw           as the desktop's user: the apps that sleep behind the lock
+#                                screen run again at once, without waiting for the daemon
 #   eidolon-power alarm NAME TIME [CMD...]  run CMD at TIME, asleep or not ("off" takes it
 #                                back); TIME as in systemd.time: 07:30, 2026-12-26 07:30:00
 #   eidolon-power report [HOURS]  the sleeps of the last HOURS (12) in the dark: how long, how
@@ -42,6 +44,7 @@ PROFILE="${EIDOLON_POWER_PROFILE:-/usr/lib/eidolon/profile}"
 KMSG="${EIDOLON_POWER_KMSG:-/dev/kmsg}"
 PACMAN_LOCK="${EIDOLON_POWER_PACMAN_LOCK:-/var/lib/pacman/db.lck}"
 USERS="${EIDOLON_POWER_USERS:-/run/user}"
+APPS="${EIDOLON_POWER_APPS:-/run/eidolon-apps}"   # for "thaw", which runs as the user: /run/eidolon is root's
 
 ANDROID="${EIDOLON_POWER_ANDROID:-/usr/lib/eidolon/eidolon-android-mini}"
 ACG="${EIDOLON_ANDROID_CGROUP:-/sys/fs/cgroup/eidolon-android}"
@@ -439,7 +442,17 @@ in_use() {  # a dark screen, but somebody needs the apps: why, in $WHY
 # Not Android's apps: frozen, their push connections die and no notification comes. Not the slice itself: systemd --user hangs for good starting
 # a unit into a frozen one, and the desktop could not start again. What in_use finds keeps them running.
 # shortcut: apps the shell starts inside the compositor's unit keep running.
-FROZEN=()
+FROZEN=() ASLEEP="$APPS/asleep" LOOK="$APPS/look"
+# Behind a lock screen that lights up nobody can use an app, so they sleep on until it is opened.
+# The shell says that it covers them: its PID in this file. To let them run it empties the file
+# first and calls "thaw" second. No file, or a shell that died: light alone wakes them.
+covered() {
+    local f
+    for f in "$USERS"/*/eidolon-apps-covered; do
+        [ -f "$f" ] && rd "$f" && int "$V" && [ "$V" -gt 0 ] && [ -d "$PROC/$V" ] && return 0
+    done
+    return 1
+}
 # A download holds its unfinished file open: that program goes on.
 downloading() {  # CGROUP
     local p
@@ -461,13 +474,25 @@ partial_in() {
     local g WHY u="$SYS/fs/cgroup/user.slice/user-*.slice/user@*.service"
     if in_use; then partial_out; return; fi
     for g in $u/background.slice/*.service $u/background.slice/*.scope $u/app.slice/*.scope; do
-        rd "$g/cgroup.freeze" && [ "$V" = 0 ] && ! kept "$g" && ! downloading "$g" && put "$g/cgroup.freeze" 1 && FROZEN+=("$g/cgroup.freeze")
+        rd "$g/cgroup.freeze" && [ "$V" = 0 ] && ! kept "$g" && ! downloading "$g" || continue
+        # Noted first: "thaw" goes by this list, and so does a daemon that follows a killed one.
+        FROZEN+=("$g/cgroup.freeze"); echo "$g/cgroup.freeze" >> "$ASLEEP"
+        put "$g/cgroup.freeze" 1
     done
+    # Opened while this was at work: "thaw" may have come before the last of them.
+    dark || covered || partial_out
 }
 partial_out() {
     local f
+    [ "${#FROZEN[@]}" -gt 0 ] || return 0
     for f in "${FROZEN[@]}"; do [ ! -e "$f" ] || put "$f" 0; done
-    FROZEN=()
+    FROZEN=(); rm -f "$ASLEEP"
+}
+thaw() {  # not root: systemd gives the user the scopes and services of their own
+    local f
+    { while IFS= read -r f; do [ ! -w "$f" ] || echo 0 > "$f"; done < "$ASLEEP"; } 2>/dev/null
+    # The daemon looks now, for all the rest that waited for the unlock. Nobody reads: a second at most.
+    [ ! -p "$LOOK" ] || timeout 1 sh -c 'echo look > "$1"' sh "$LOOK" 2>/dev/null || true
 }
 
 # What a sleep changes, put back by undo_sleep (also when the daemon is stopped).
@@ -787,9 +812,12 @@ sleep_now() {
 EV=""; EVPID=""; HEARD=0
 watch_events() {
     [ "${EIDOLON_POWER_NO_UDEV:-0}" != 1 ] && command -v udevadm > /dev/null || return 0
+    rm -f "$LOOK"; mkfifo -m 0622 "$LOOK" 2>/dev/null || true
     exec {EV}< <(
-        u="" g=""
-        trap 'kill $u $g 2>/dev/null' EXIT; trap 'exit 0' TERM
+        u="" g="" t=""
+        trap 'kill $u $g $t 2>/dev/null' EXIT; trap 'exit 0' TERM
+        # Opened for writing too: no end when a writer goes.
+        if [ -p "$LOOK" ]; then cat 0<> "$LOOK" & t=$!; fi
         if command -v gdbus > /dev/null; then
             gdbus monitor --system --dest org.freedesktop.ModemManager1 2>/dev/null \
                 > >(exec grep --line-buffered -E 'Modem\.(Voice\.CallAdded|Messaging\.Added) ') & g=$!
@@ -849,7 +877,7 @@ android_frozen() { [ -e "${APPS_UP%/*}/frozen" ]; }
 # Android's own power saving (Doze) starts only once it knows the screen is off.
 # Asked once at each change: an Android that was still booting then stays lit.
 ATOLD=0 SPID=""
-android_screen() {  # $1: the screen is dark
+android_screen() {  # $1: nobody sees Android, the screen is dark or locked
     [ "$1" != "$ATOLD" ] && ! android_frozen || return 0
     [ -z "$SPID" ] || ! kill -0 "$SPID" 2>/dev/null || return 0   # one at a time, in order
     ATOLD=$1
@@ -886,7 +914,7 @@ pushed() {
 # The small Android sleeps when nobody can see it: the screen is dark or none of
 # its windows is on screen, for ANDROID_AFTER seconds (0: never). Sound, the
 # microphone and Bluetooth run on. Data from the network wakes it for a few
-# seconds. $1: the screen is dark.
+# seconds. $1: the screen is dark or locked.
 android_sleep() {
     if [ "$ANDROID_AFTER" = 0 ] || { [ "$1" = 0 ] && android_shown; } || sound; then
         AIDLE=""
@@ -959,9 +987,11 @@ daemon() {
     settings
     [ "${#POLICIES[@]}" -gt 0 ] || die "no [power.cap] for this phone's CPUs in $PROFILE"
     mkdir -p "$RUN" || die "cannot make $RUN"
+    mkdir -p "$APPS" && chmod 0755 "$APPS"
+    [ ! -s "$ASLEEP" ] || mapfile -t FROZEN < "$ASLEEP"   # of a daemon that was killed
     LEVEL=-1 RT_UNDO=()
     AIDLE="" APID="" UIDLE="" UPID="" UCHECK=0
-    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 sleep_at=0 saving=0 cpu batt last_why="" pause i
+    local cpu_level=0 batt_level=0 batt_at=0 want is_dark=0 dark_at=0 was unseen=0 unseen_at=0 apps_at=0 sleep_at=0 saving=0 cpu batt last_why="" pause i
     trap 'exit 0' TERM INT HUP
     release() {
         local IFS=$' \t\n'   # the signal can come inside nap's "IFS= read"
@@ -1021,17 +1051,28 @@ daemon() {
                 [ "$batt_level" -ge "$MAX_LEVEL" ] || batt_level=$((batt_level + 1)); batt_at=$NOW
             elif [ "$batt" -le "$BATT_COOL" ] && [ "$batt_level" -gt 0 ]; then batt_level=$((batt_level - 1)); batt_at=$NOW; fi
         fi
-        if dark; then
-            [ "$is_dark" = 1 ] || { is_dark=1; dark_at=$NOW; DARK_AT=$NOW; DATA_AT=$((NOW + DATA_REST)); sleep_at=$((NOW + SUSPEND_AFTER)); last_why=""; }
-        else is_dark=0; fi
+        was=$is_dark
+        if dark; then is_dark=1; else is_dark=0; fi
+        # Unseen: the apps, by a dark screen or by the lock screen over them.
+        if [ "$is_dark" = 0 ] && ! covered; then unseen=0
+        elif [ "$unseen" = 0 ]; then unseen=1; unseen_at=$NOW; DATA_AT=$((NOW + DATA_REST)); fi
+        if [ "$is_dark" = 1 ] && [ "$was" = 0 ]; then
+            dark_at=$NOW; DARK_AT=$NOW; last_why=""
+            sleep_at=$((NOW + SUSPEND_AFTER))
+            # Only a look at the lock screen: the wait goes on where it was, 10 s at least.
+            if [ "$unseen_at" -lt "$NOW" ] && [ "$SUSPEND_AFTER" -gt 10 ]; then
+                sleep_at=$((unseen_at + SUSPEND_AFTER))
+                [ "$sleep_at" -ge $((NOW + 10)) ] || sleep_at=$((NOW + 10))
+            fi
+        fi
         # A call or a message: time for whoever tells of it.
         if [ "$HEARD" = 1 ]; then
-            HEARD=0
+            HEARD=0; apps_at=0
             [ "$sleep_at" -ge $((NOW + WAKE_STAY)) ] || sleep_at=$((NOW + WAKE_STAY))
             # A picture message is fetched over mobile data.
             [ -z "$DATA_OFF" ] || { DATA_AT=$((NOW + DATA_REST)); DATA_TRY=0; }
         fi
-        if [ "$is_dark" = 1 ] && [ "$DATA_REST" -gt 0 ] && wifi_up; then
+        if [ "$unseen" = 1 ] && [ "$DATA_REST" -gt 0 ] && wifi_up; then
             if [ "$DATA_AT" = done ]; then :
             elif [ -n "$DATA_OFF" ]; then data_back   # after a message
             elif [ "$NOW" -ge "$DATA_AT" ]; then data_rest; fi
@@ -1040,8 +1081,10 @@ daemon() {
             [ "$DATA_TRIES" -gt 0 ] || [ "$sleep_at" -ge $((NOW + 30)) ] || sleep_at=$((NOW + 30))
             data_back
         fi
-        if [ "$is_dark" = 0 ]; then partial_out
-        elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - dark_at)) -ge "$PARTIAL_AFTER" ]; then partial_in
+        if [ "$unseen" = 0 ]; then partial_out; apps_at=0
+        elif [ "$PARTIAL_AFTER" -gt 0 ] && [ $((NOW - unseen_at)) -ge "$PARTIAL_AFTER" ]; then
+            # Lit, a slider or the light sensor wakes this loop all the time.
+            if [ "$is_dark" = 1 ] || [ "$NOW" -ge "$apps_at" ]; then apps_at=$((NOW + 5)); partial_in; fi
         else sound || true; fi   # only to remember it: the first look may fall into a gap
 
         want=$cpu_level
@@ -1077,8 +1120,8 @@ daemon() {
         if [ "$cpu_level" -gt 0 ] || { [ "$CPU_HOT" -gt 0 ] && [ "$cpu" -ge $((CPU_HOT - 10)) ]; }; then pause=2; fi
         if [ "$is_dark" = 1 ] && [ "$saving" = 0 ]; then [ "$pause" -le 5 ] || pause=5; fi
         if [ -x "$ANDROID" ] && [ -e "$ACG/cgroup.freeze" ]; then
-            android_screen "$is_dark"
-            android_sleep "$is_dark"
+            android_screen "$unseen"
+            android_sleep "$unseen"
             android_unload
             if [ "$ANDROID_AFTER" -gt 0 ]; then
                 # A window that opens sends no event: look often while the screen is on.
@@ -1086,7 +1129,7 @@ daemon() {
                 # Data for it arrives without an event too.
                 ! android_frozen || [ "$pause" -le 2 ] || pause=2
                 # Asleep behind another workspace: awake within a second of its return.
-                if [ "$is_dark" = 0 ] && android_frozen && android_window; then pause=1; fi
+                if [ "$unseen" = 0 ] && android_frozen && android_window; then pause=1; fi
             fi
         fi
         nap "$pause"
@@ -1106,6 +1149,8 @@ status() {
     done
     cores; wifi_state
     if dark; then echo "screen: off"; else echo "screen: on"; fi
+    if covered; then echo "lock screen: on, the apps sleep until it is opened"; fi
+    ! [ -s "$ASLEEP" ] || echo "apps asleep: $(sed 's|/cgroup.freeze$||; s|.*/||' "$ASLEEP" | paste -sd ' ')"
     uptime_s
     if awake_reason; then echo "awake: $WHY"; else echo "awake: nothing would stop a suspend (suspend is $SUSPEND in the profile)"; fi
 }
@@ -1700,6 +1745,7 @@ SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 case "${1:-}" in
     daemon) daemon ;;
     status) status ;;
+    thaw) thaw ;;
     alarm) shift; alarm "$@" ;;
     report) report "${2:-12}" ;;
     measure) measure "${2:-60}" ;;
@@ -1708,5 +1754,5 @@ case "${1:-}" in
     suspend-trial) suspend_trial ;;
     sleep-trial) sleep_trial "${2:-15}" ;;
     modem-trial) shift; modem_trial "$@" ;;
-    *) echo "usage: eidolon-power daemon|status|alarm NAME TIME|off [CMD...]|report [HOURS]|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]|modem-trial [MIN [PHASE...]]|modem-trial undo" >&2; exit 2 ;;
+    *) echo "usage: eidolon-power daemon|status|thaw|alarm NAME TIME|off [CMD...]|report [HOURS]|measure [SEC]|trial [SEC [LEVEL...]]|suspend-test STAGE|suspend-trial|sleep-trial [MIN]|modem-trial [MIN [PHASE...]]|modem-trial undo" >&2; exit 2 ;;
 esac
