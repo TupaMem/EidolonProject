@@ -546,7 +546,7 @@ filter_off() {  # the daemon calls it again while the file is there
 # What a sleep needs, until undo_sleep.
 nas_pref() {  # voice|usage [VALUE]: the modem's own preference; prints it, or sets it (the modem keeps it in its storage, a copy in RAM here)
     timeout 20 python3 -I - "$MODEM_NODE" "$@" << 'PY'
-import socket, struct, sys
+import socket, struct, sys, time
 node, name = int(sys.argv[1]), sys.argv[2]
 # NAS "System Selection Preference" as libqmi documents it: the TLV to set and the one that is read
 put, got = {"voice": (0x23, 0x20), "usage": (0x21, 0x1f)}[name]
@@ -589,7 +589,12 @@ if len(sys.argv) == 3:
 else:
     want = int(sys.argv[3])
     ask(2, 0x33, struct.pack("<BHI", put, 4, want))   # no "change duration": with "power cycle" this modem kept the old value
-    if read(3) != want:
+    # the modem answers before it has changed: ask again for up to 10 s
+    for txn in range(3, 23):
+        if read(txn) == want:
+            break
+        time.sleep(0.5)
+    else:
         sys.exit("the modem kept it as it was")
 PY
 }
