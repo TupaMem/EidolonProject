@@ -229,6 +229,7 @@ and overrides single values.
 | `START_INIT`, `START_BOOT` | services to start, before and after `/data` is ready |
 | `WAIT_BOOT` | binder services that have to be there before the start counts as done |
 | `AUDIO_VOLUME` | 1: give the media stream its range and volume |
+| `HEADSET_VOLUME` | that volume in a wired headset, of 15; 0: leave it silent ([SOUND.md](SOUND.md#headsets)) |
 | `PROPS`, `GRAPHICS_PROPS` | properties set at early init, and before the graphics start |
 | `SCREEN` | the Android display, `WIDTHxHEIGHT@DPI` |
 

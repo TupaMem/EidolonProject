@@ -26,7 +26,8 @@ Exactly what LineageOS's framework and radio service ask of the same sound serve
 (`packages/eidolon-android/apps/CallAudio.java`, through `android.media.AudioSystem` by name):
 
 1. `initStreamVolume`, `setStreamVolumeIndexAS`: the call's volume, in the image's own steps.
-2. `setDevicesRoleForStrategy`: the route. A headset is announced before with `setDeviceConnectionState`.
+2. `setDevicesRoleForStrategy`: the route. What is in the jack is connected by `eidolon-headset`, in a
+   call or not ([SOUND.md](SOUND.md#headsets)); this service looks at its `/run/eidolon-headset/jack`.
 3. `setPhoneState(IN_CALL)`: AudioPolicy connects the call's two ends in the HAL.
 4. `setParameters("vsid=...;call_state=2")`: the HAL starts the voice of that modem session.
 
@@ -89,12 +90,13 @@ screen at the ear use it.
 | Bluetooth | not yet. The call stays on the phone. BlueZ has the headset, while the DSP has the voice, and the two have no way to each other so far |
 
 Other sound during a call (a notification) plays where the call is, and on the earpiece and in a
-headset it is muted: no program here pauses music for a call, and it would be loud at the ear.
+headset it is muted: no program here pauses music for a call, and it would be loud at the ear. After the
+call it is as loud in the headset as before.
 
 ## On the phone
 
 It is in the base set of new images. A phone that is already installed gets
-`eidolon-android` 0.1-37 with `android-tools` 12 (`eidolon-android-fetch`) and `eidolon-calls`, then a restart.
+`eidolon-android` 0.1-38 with `android-tools` 13 (`eidolon-android-fetch`) and `eidolon-calls`, then a restart.
 
 1. `eidolon-doctor`, rows `android` and `calls`.
 2. `eidolon-call try`, then `eidolon-call try speaker`: both lines end in `ok`. `eidolon-call log` has the answers.
@@ -108,6 +110,7 @@ It is in the base set of new images. A phone that is already installed gets
 | Still silence | `eidolon-android-mini exec /system/bin/logcat -d` during the call: `AHAL_Telephony_QTI` (`start call`, `pal stream open failed`), `PAL`, `APM_AudioPolicyManager` (`updateCallRouting`) |
 | Heard at the ear only, whatever the button says | `setDevicesRoleForStrategy` in the log: its answer and the strategy's number |
 | The other side hears nothing | `eidolon-call mic on`; then `muteMicrophone` in the log |
+| `no headset now`, with one plugged in | `systemctl status eidolon-headset`, `cat /run/eidolon-headset/jack` ([SOUND.md](SOUND.md#try-it)) |
 | The first second is missing | Android's Java starts with the ringing or the dialling; `ready` in the log says when it was there |
 | Sound of apps stays at the ear after a call | `eidolon-call try` ends the call mode; else `systemctl restart eidolon-android-mini` |
 | Calls' buttons do nothing | `busctl --user status org.mobian_project.CallAudio`: is it `python3` or `callaudiod`? |
@@ -133,5 +136,3 @@ the mode, the route and the volume are Android's and the same everywhere.
 - Bluetooth headsets: the HAL has ports for them (`bt_sco`), but expects Android's own Bluetooth to
   hold the link. The other way is the call's sound through PipeWire (`telephony_rx`, `in_call_music`).
 - The processor stays awake during a call; Android lets it sleep.
-- Outside of a call nobody tells Android of a wired headset, so music stays on the speaker
-  ([SOUND.md](SOUND.md)). `CallAudio.plug()` has the call it takes.

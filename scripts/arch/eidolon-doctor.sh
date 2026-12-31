@@ -102,7 +102,11 @@ elif "$M" status >/dev/null 2>&1; then row android ok "drivers run; apps: $("$M"
 else row android fail "eidolon-android-mini is $(unit eidolon-android-mini)"; fi
 if [ -e /usr/lib/systemd/system/eidolon-sound.service ]; then
     if [ "$(unit eidolon-sound)" = active ]; then
-        row sound ok "$(grep -lsq RUNNING /proc/asound/card*/pcm*p/sub*/status && echo playing || echo "ready, nothing plays")"
+        case "$(unit eidolon-headset)" in
+            active) h="$(cat /run/eidolon-headset/jack 2>/dev/null)"; h="headset jack: ${h:-empty}" ;;
+            *) h="headset jack not watched (docs/SOUND.md)" ;;
+        esac
+        row sound ok "$(grep -lsq RUNNING /proc/asound/card*/pcm*p/sub*/status && echo playing || echo "ready, nothing plays"); $h"
     else row sound fail "eidolon-sound is $(unit eidolon-sound)"; fi
 fi
 if [ ! -e /usr/lib/eidolon/eidolon-bt.py ]; then row bluetooth none "eidolon-bluetooth not installed (docs/BLUETOOTH.md)"

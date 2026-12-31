@@ -38,6 +38,7 @@
 #   eidolon-android-mini screen on|off  tell Android about the phone's screen (its Doze)
 #   eidolon-android-mini exec CMD...  run a command inside the container
 #   eidolon-android-mini keep CMD...  the same for what runs while Android sleeps (sound, Bluetooth)
+#   eidolon-android-mini java CLASS   keep, for a class of eidolon-apps.jar (Headset, CallAudio)
 #
 # Why not first-stage init or LXC's default: first-stage init mounts the
 # phone's partitions from fstab and loads an SELinux policy into the shared
@@ -138,7 +139,7 @@ rescale() { echo $((($1 * $3 + $2 / 2) / $2)); }   # DPI WIDTH OTHER_WIDTH: the 
 
 profile() {  # the image's profile, then the machine's own settings over it
     NODES=""; RC=""; STUBS=""; START_INIT=""; START_BOOT=""; WAIT_BOOT=""; KEEP_HALS=""; FRAMEWORK_VENDOR_RC=""; FRAMEWORK_START=""
-    AUDIO_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH=""; HALS=""; WAIT_FILES=""; RC_BOOT=""; ADSP_RESTART=""
+    AUDIO_VOLUME=0; HEADSET_VOLUME=0; PROPS=""; GRAPHICS_PROPS=""; SCREEN=""; MATCH=""; HALS=""; WAIT_FILES=""; RC_BOOT=""; ADSP_RESTART=""
     PROFILE="${EIDOLON_ANDROID_PROFILE:-}"
     if [ -z "$PROFILE" ] && [ -f "$CONF" ]; then PROFILE="$(sed -n 's/^PROFILE="\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}$/\1/p' "$CONF")"; fi
     if [ -z "$PROFILE" ]; then
@@ -609,6 +610,7 @@ rc_files() {  # our init.rc, each imported rc copied in with a seclabel
     {
         echo "# written by eidolon-android-mini from the profile $PROFILE"
         echo "on early-init"
+        echo "    setprop eidolon.headset_volume $HEADSET_VOLUME"
         for kv in $PROPS; do echo "    setprop ${kv%%=*} ${kv#*=}"; done
         echo "on init"
         launch logd
@@ -1196,8 +1198,16 @@ provision() {  # no setup wizard here; eidolon-power, not a timeout, turns the s
         inside /system/bin/cmd activity force-stop com.android.settings || true
     fi
     # The framework takes the streams over and starts media at 10 of 30: far quieter than
-    # without it (eidolon-audio-volume). The volume is PipeWire's.
-    inside /system/bin/cmd audio set-volume 3 30 < /dev/null > /dev/null 2>&1 || true
+    # without it (eidolon-audio-volume). The volume is PipeWire's. set-volume is for what plays now, and
+    # set-device-volume only for the others: headset and headphones get the same part of 30 as of 15 before.
+    h="$(prop eidolon.headset_volume)"; h=$((${h:-0} * 2))
+    if [ "$h" = 0 ]; then inside /system/bin/cmd audio set-volume 3 30 < /dev/null > /dev/null 2>&1 || true
+    else
+        now=30
+        [ ! -s "${EIDOLON_HEADSET:-/run/eidolon-headset/jack}" ] || now="$h"
+        inside /system/bin/sh -c 'a="/system/bin/cmd audio"; $a set-volume 3 "$1"; $a set-device-volume 3 30 2
+            $a set-device-volume 3 "$2" 4; $a set-device-volume 3 "$2" 8' sh "$now" "$h" < /dev/null > /dev/null 2>&1 || true
+    fi
     look
 }
 
@@ -1303,6 +1313,14 @@ export $(tr "\000" "\n" < /proc/$(pidof system_server)/environ | grep -E "^(ANDR
 '
 SCRCPY_RUN="$JAVA_ENV"'v=$0
 CLASSPATH=/data/local/tmp/scrcpy-server exec app_process / com.genymobile.scrcpy.Server "$v" cleanup=false "$@"'
+
+# Without system_server, which comes and goes with the apps: init's own ANDROID_*, and class paths
+# made here, in a file for each class, as two may start at once.
+JAVA_RUN='export PATH=/system/bin
+export $(tr "\000" "\n" < /proc/$(pidof -s servicemanager)/environ | grep -E "^ANDROID_[A-Z0-9_]*=")
+/apex/com.android.sdkext/bin/derive_classpath "/data/local/tmp/classpath.$0" || { echo "error no class path"; exit 1; }
+while read -r _ name value; do export "$name=$value"; done < "/data/local/tmp/classpath.$0"
+CLASSPATH=/data/local/tmp/eidolon-apps.jar exec app_process / "$0"'
 
 scrcpy_put() {  # the server into Android; sets ver
     [ -f "$TOOLS/scrcpy-server" ] || return 1
@@ -1588,5 +1606,9 @@ case "${1:-}" in
     keep) shift; running || die "not running"
           echo 0 2>/dev/null > "$CG/cgroup.procs" || true
           inside "$@" ;;
-    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|screen on|off|install FILE.apk|open PACKAGE|desktop|size N W H|close N|settings|set KEY VALUE|restart apps|container|exec CMD...|keep CMD..." ;;
+    java) case "${2:-}" in *[!A-Za-z]*|'') die "usage: eidolon-android-mini java CLASS" ;; esac
+          running || die "not running"
+          echo 0 2>/dev/null > "$CG/cgroup.procs" || true
+          inside /system/bin/sh -c "$JAVA_RUN" "$2" ;;
+    *) die "usage: eidolon-android-mini start|stop|apps-stop|unload|status [apps]|services|graphics|keys|framework|freeze|thaw|screen on|off|install FILE.apk|open PACKAGE|desktop|size N W H|close N|settings|set KEY VALUE|restart apps|container|exec CMD...|keep CMD...|java CLASS" ;;
 esac

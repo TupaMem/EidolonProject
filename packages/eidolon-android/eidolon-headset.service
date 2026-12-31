@@ -1,0 +1,20 @@
+[Unit]
+Description=Arch's sound in a wired headset
+Documentation=https://github.com/TupaMem/EidolonProject
+# It tells Android's sound server what is in the headset jack (docs/SOUND.md).
+BindsTo=eidolon-android-mini.service
+After=eidolon-android-mini.service
+ConditionPathExists=/usr/lib/eidolon/android/eidolon-apps.jar
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -I -u /usr/lib/eidolon/eidolon-headset.py
+# It runs in Android's cgroup, where systemd does not look for it.
+ExecStopPost=-/usr/bin/pkill -f '^app_process / Headset'
+RuntimeDirectory=eidolon-headset
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+
+[Install]
+WantedBy=eidolon-android-mini.service

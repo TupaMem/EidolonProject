@@ -1,19 +1,19 @@
 # The sound of phone calls (GNOME Calls, ModemManager) through the small Android's sound server
-# (docs/CALLS.md). The part inside Android is CallAudio of eidolon-apps.jar (android-tools 12).
+# (docs/CALLS.md). The part inside Android is CallAudio of eidolon-apps.jar (android-tools 13).
 # Not run on a phone yet.
 pkgname=eidolon-calls
 pkgver=0.1
-pkgrel=1
+pkgrel=2
 pkgdesc="The sound of phone calls through Android's sound server, with GNOME Calls' buttons for it"
 arch=(any)
 url="https://github.com/TupaMem/EidolonProject"
 # The project has no licence file yet; the owner picks one.
 license=(unknown)
-depends=('eidolon-android>=0.1-37' glib2 modemmanager procps-ng python python-gobject systemd)
+depends=('eidolon-android>=0.1-38' glib2 modemmanager procps-ng python python-gobject systemd)
 optdepends=('gnome-calls: calls')
 source=(eidolon-call-audio.py eidolon-call-bridge eidolon-call eidolon-call-audio.socket eidolon-call-audio@.service eidolon-call-audio.service)
-sha256sums=('1ec7eb2f9c5e6eb555641084f15a93e21ff01f7ad9a2387d0ade8032cff6f4ab'
-            'dbecee368a5c1dd5dc9ba6de2df109333c792f0f10689f1fcd17b157cd9b5d86'
+sha256sums=('8fc03f385925fb04a114ce9783196f9b670e03957428013d810174412f02a621'
+            '16f45d1657b060f47a94f13fe3109f2160c836488126649b3cbde34087784d09'
             'f1126b90cd4c45c3b56a06b7bc2936bced821abe4b6dc751e4c0876f05fef161'
             '64e96a556402a4dd8c0294a142485cafc49c44ee07cad59a59038384f6d13e95'
             '97c79da550fff303098e05e5ea4d084bef5035e3d3521b9b6d410f4e6662e96c'
