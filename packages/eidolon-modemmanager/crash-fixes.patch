@@ -1,0 +1,252 @@
+Places where ModemManager 1.24.2 ends or reads freed memory by what the modem
+does (docs/MOBILE_DATA.md, "When the modem or ModemManager fails").
+
+Backports: 9317cbc4 (netlink: a freed transaction's function was called each
+time a data link went up), 2b1aaca4 (signal handlers that outlive their D-Bus
+object), 0edcb916 (assertion when it stops with a multiplexed connection).
+Ours: a call in a state that this version does not know, such as the
+pre-alerting of incoming IMS calls (0x0B, in libqmi since 1.40), was a failed
+assertion.
+
+diff --git a/src/mm-broadband-modem-qmi.c b/src/mm-broadband-modem-qmi.c
+index 31c6b1a..c0d3b2c 100644
+--- a/src/mm-broadband-modem-qmi.c
++++ b/src/mm-broadband-modem-qmi.c
+@@ -10625,6 +10625,7 @@ all_call_status_indication_cb (QmiClientVoice                        *client,
+                     call_info->state = MM_CALL_STATE_RINGING_OUT;
+                     break;
+                 case QMI_VOICE_CALL_STATE_SETUP:
++                case 0x0B: /* QMI_VOICE_CALL_STATE_PRE_ALERTING, since libqmi 1.40: an incoming call before it alerts */
+                 case QMI_VOICE_CALL_STATE_INCOMING:
+                     call_info->state = MM_CALL_STATE_RINGING_IN;
+                     break;
+@@ -11068,6 +11069,7 @@ process_get_all_call_info (QmiClientVoice                       *client,
+                     call_info->state = MM_CALL_STATE_RINGING_OUT;
+                     break;
+                 case QMI_VOICE_CALL_STATE_SETUP:
++                case 0x0B: /* QMI_VOICE_CALL_STATE_PRE_ALERTING, since libqmi 1.40: an incoming call before it alerts */
+                 case QMI_VOICE_CALL_STATE_INCOMING:
+                     call_info->state = MM_CALL_STATE_RINGING_IN;
+                     break;
+diff --git a/src/mm-iface-modem-3gpp.c b/src/mm-iface-modem-3gpp.c
+index faaa4df..4840391 100644
+--- a/src/mm-iface-modem-3gpp.c
++++ b/src/mm-iface-modem-3gpp.c
+@@ -3705,10 +3705,11 @@ load_enabled_facility_locks_ready (MMIfaceModem3gpp *self,
+         g_object_get (self, MM_IFACE_MODEM_SIM, &sim, NULL);
+ 
+         if (sim)
+-            g_signal_connect (sim,
+-                              MM_BASE_SIM_PIN_LOCK_ENABLED,
+-                              G_CALLBACK (sim_pin_lock_enabled_cb),
+-                              ctx->skeleton);
++            g_signal_connect_object (sim,
++                                     MM_BASE_SIM_PIN_LOCK_ENABLED,
++                                     G_CALLBACK (sim_pin_lock_enabled_cb),
++                                     ctx->skeleton,
++                                     0);
+     }
+ 
+     /* Go on to next step */
+diff --git a/src/mm-iface-modem-cell-broadcast.c b/src/mm-iface-modem-cell-broadcast.c
+index f543d8f..ce38a4b 100644
+--- a/src/mm-iface-modem-cell-broadcast.c
++++ b/src/mm-iface-modem-cell-broadcast.c
+@@ -643,14 +643,16 @@ interface_enabling_step (GTask *task)
+                       NULL);
+ 
+         /* Connect to list's signals */
+-        g_signal_connect (list,
+-                          MM_CBM_ADDED,
+-                          G_CALLBACK (cbm_added),
+-                          ctx->skeleton);
+-        g_signal_connect (list,
+-                          MM_CBM_DELETED,
+-                          G_CALLBACK (cbm_deleted),
+-                          ctx->skeleton);
++        g_signal_connect_object (list,
++                                 MM_CBM_ADDED,
++                                 G_CALLBACK (cbm_added),
++                                 ctx->skeleton,
++                                 0);
++        g_signal_connect_object (list,
++                                 MM_CBM_DELETED,
++                                 G_CALLBACK (cbm_deleted),
++                                 ctx->skeleton,
++                                 0);
+         ctx->step++;
+     } /* fall through */
+ 
+diff --git a/src/mm-iface-modem-messaging.c b/src/mm-iface-modem-messaging.c
+index 98e859a..d93c6e3 100644
+--- a/src/mm-iface-modem-messaging.c
++++ b/src/mm-iface-modem-messaging.c
+@@ -1011,14 +1011,16 @@ interface_enabling_step (GTask *task)
+                       NULL);
+ 
+         /* Connect to list's signals */
+-        g_signal_connect (list,
+-                          MM_SMS_ADDED,
+-                          G_CALLBACK (sms_added),
+-                          ctx->skeleton);
+-        g_signal_connect (list,
+-                          MM_SMS_DELETED,
+-                          G_CALLBACK (sms_deleted),
+-                          ctx->skeleton);
++        g_signal_connect_object (list,
++                                 MM_SMS_ADDED,
++                                 G_CALLBACK (sms_added),
++                                 ctx->skeleton,
++                                 0);
++        g_signal_connect_object (list,
++                                 MM_SMS_DELETED,
++                                 G_CALLBACK (sms_deleted),
++                                 ctx->skeleton,
++                                 0);
+ 
+         g_object_unref (list);
+ 
+diff --git a/src/mm-iface-modem-voice.c b/src/mm-iface-modem-voice.c
+index 01519bc..b5dcdb0 100644
+--- a/src/mm-iface-modem-voice.c
++++ b/src/mm-iface-modem-voice.c
+@@ -448,36 +448,50 @@ mm_iface_modem_voice_report_all_calls (MMIfaceModemVoice *self,
+     ReportAllCallsForeachContext  ctx = { 0 };
+     MMCallList                   *list = NULL;
+     GList                        *l;
++    GList                        *valid_list = NULL;
++
++    /* Retrieve list of known calls */
++    g_object_get (MM_BASE_MODEM (self),
++                  MM_IFACE_MODEM_VOICE_CALL_LIST, &list,
++                  NULL);
++    if (!list) {
++        mm_obj_warn (self, "cannot report all calls: missing call list");
++        return;
++    }
+ 
+     /* Early debugging of the full list of calls */
+     mm_obj_dbg (self, "reported %u ongoing calls", g_list_length (call_info_list));
+     for (l = call_info_list; l; l = g_list_next (l)) {
+         MMCallInfo *call_info = (MMCallInfo *)(l->data);
+-
+-        /* When reporting full list of calls, index and state are mandatory */
+-        g_assert (call_info->index != 0);
+-        g_assert (call_info->state != MM_CALL_STATE_UNKNOWN);
++        MMBaseCall *call;
+ 
+         mm_obj_dbg (self, "call at index %u: direction %s, state %s, number %s",
+                     call_info->index,
+                     mm_call_direction_get_string (call_info->direction),
+                     mm_call_state_get_string (call_info->state),
+                     call_info->number ? call_info->number : "n/a");
+-    }
+ 
+-    /* Retrieve list of known calls */
+-    g_object_get (MM_BASE_MODEM (self),
+-                  MM_IFACE_MODEM_VOICE_CALL_LIST, &list,
+-                  NULL);
+-    if (!list) {
+-        mm_obj_warn (self, "cannot report all calls: missing call list");
+-        return;
++        /* When reporting full list of calls, index and state are mandatory.
++         * They come from the modem, so a call without them (e.g. in a state
++         * that we don't know) is no reason to abort: a known call stays in the
++         * state it has, and any other one is ignored. */
++        if (call_info->index != 0 && call_info->state != MM_CALL_STATE_UNKNOWN) {
++            valid_list = g_list_append (valid_list, call_info);
++            continue;
++        }
++        call = call_info->index ? mm_call_list_get_call_by_index (list, call_info->index) : NULL;
++        mm_obj_warn (self, "call at index %u reported in unknown state: %s",
++                     call_info->index, call ? "keeping the one it had" : "ignored");
++        if (call) {
++            call_info->state = mm_base_call_get_state (call);
++            valid_list = g_list_append (valid_list, call_info);
++        }
+     }
+ 
+     /* Iterate over all the calls already known to us.
+      * Whenever a known call is updated, it will be removed from the call info list */
+     ctx.self = self;
+-    ctx.call_info_list = g_list_copy (call_info_list);
++    ctx.call_info_list = valid_list;
+     mm_call_list_foreach (list, (MMCallListForeachFunc)report_all_calls_foreach, &ctx);
+ 
+     /* Once processed, the call info list will have all calls that were unknown to
+@@ -3010,14 +3024,16 @@ interface_initialization_step (GTask *task)
+                           NULL);
+ 
+             /* Connect to list's signals */
+-            g_signal_connect (list,
+-                              MM_CALL_ADDED,
+-                              G_CALLBACK (call_added),
+-                              ctx->skeleton);
+-            g_signal_connect (list,
+-                              MM_CALL_DELETED,
+-                              G_CALLBACK (call_deleted),
+-                              ctx->skeleton);
++            g_signal_connect_object (list,
++                                     MM_CALL_ADDED,
++                                     G_CALLBACK (call_added),
++                                     ctx->skeleton,
++                                     0);
++            g_signal_connect_object (list,
++                                     MM_CALL_DELETED,
++                                     G_CALLBACK (call_deleted),
++                                     ctx->skeleton,
++                                     0);
+ 
+             /* Setup monitoring for in-call event handling */
+             g_signal_connect (list,
+diff --git a/src/mm-iface-modem.c b/src/mm-iface-modem.c
+index d9b2e00..e422297 100644
+--- a/src/mm-iface-modem.c
++++ b/src/mm-iface-modem.c
+@@ -6770,10 +6770,13 @@ mm_iface_modem_count_bearers (MMIfaceModem                   *self,
+         return FALSE;
+     }
+ 
+-    if (flags & MM_IFACE_MODEM_COUNT_BEARERS_FLAG_MULTIPLEXED)
+-        max = mm_bearer_list_get_max_active_multiplexed (list);
+-    else
++    /* If only MULTIPLEXED is requested, only return max multiplexed bearers */
++    if (flags & ~MM_IFACE_MODEM_COUNT_BEARERS_FLAG_MULTIPLEXED)
+         max = mm_bearer_list_get_max_active (list);
++    /* multiplexed is a subset of ACTIVE/CONNECTED */
++    if (flags & (MM_IFACE_MODEM_COUNT_BEARERS_FLAG_ACTIVE | MM_IFACE_MODEM_COUNT_BEARERS_FLAG_CONNECTED |
++                 MM_IFACE_MODEM_COUNT_BEARERS_FLAG_MULTIPLEXED))
++        max += mm_bearer_list_get_max_active_multiplexed (list);
+ 
+     mm_bearer_list_foreach (list, (MMBearerListForeachFunc)bearer_count, &ctx);
+     g_assert (max >= ctx.count);
+diff --git a/src/mm-netlink.c b/src/mm-netlink.c
+index a71b699..004b4d4 100644
+--- a/src/mm-netlink.c
++++ b/src/mm-netlink.c
+@@ -227,11 +227,14 @@ transaction_complete (Transaction     *tr,
+                       struct nlmsghdr *hdr,
+                       gint             saved_errno)
+ {
+-    GTask *task;
+-    guint32 sequence_id;
++    GTask   *task;
++    guint32  sequence_id;
++    MsgFunc  completion_fn;
+ 
++    /* tr is freed by hashtable remove; cache values we need after */
+     task = g_steal_pointer (&tr->completion_task);
+     sequence_id = tr->sequence_id;
++    completion_fn = tr->completion_fn;
+ 
+     g_hash_table_remove (tr->self->transactions,
+                          GUINT_TO_POINTER (tr->sequence_id));
+@@ -239,7 +242,7 @@ transaction_complete (Transaction     *tr,
+     if (!saved_errno) {
+         GError *error = NULL;
+ 
+-        if (!tr->completion_fn (task, hdr, &error))
++        if (!completion_fn (task, hdr, &error))
+             g_task_return_error (task, error);
+     } else {
+         g_task_return_new_error (task, G_IO_ERROR, g_io_error_from_errno (saved_errno),

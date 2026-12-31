@@ -115,6 +115,40 @@ downlink bit. That is also why `feature/tx_offload` says `MAPv5`; both words
 are needed for the downlink. To have it, libqmi would need that bit and
 `open_pipes()` `cs_offload_en` in the uplink part.
 
+## When the modem or ModemManager fails
+
+On 2026-12-31 ModemManager ended with SEGV after a call and did not find the modem again, also after a
+restart ([POWER.md](POWER.md), `csvoice`). No trace was kept. **What crashed there is not known.**
+Our package was run on a PC under AddressSanitizer against a modem made of a script, with GLib 2.90.3 and
+libqmi 1.38.0 as on the phone, through calls, calls with mobile data and a fall to 2G, a modem
+that goes in the middle of a call, and 17,000 random messages. That SEGV did not come. These did:
+
+| Found | Seen on the PC | Now |
+| --- | --- | --- |
+| A call in a state that ModemManager 1.24.2 does not know, such as the pre-alerting of an incoming IMS call | ends (ABRT) | the call keeps the state it had |
+| The modem restarts and is back within about 2 s | ends (ABRT): it makes the modem twice | made once |
+| Every data link going up calls a function out of freed memory | AddressSanitizer stops it; glibc usually leaves that memory as it was | fixed (upstream 9317cbc4) |
+| Stopped with mobile data connected | ends (ABRT) | fixed (upstream 0edcb916) |
+| The modem's services appear more than 4 s after its first one | the modem is not found, not even by a ModemManager started in that time | found when they are there |
+| 10 requests in a row without an answer, or none while ModemManager starts | the modem is dropped, or stays "failed", for good | tried again after 2 s, then ever later, up to every 4 min |
+
+**A guess, no more:** the modem itself restarted. It would explain why the modem was not found, and on the PC such a
+restart did end ModemManager, though with ABRT and not SEGV. A call ended the test, and its clean-up set the
+voice domain back within seconds, probably with the call still on. The test and `eidolon-power` no longer change it
+under a call; the domain itself stays "CS only", as it is by default.
+
+What brings the connection back:
+
+- `modem-returns.patch`: the table's last two rows. Nothing polls; a node on QRTR that is no modem costs nothing.
+- The unit restarts ModemManager after any failure, at once and then ever later, up to every minute, and
+  systemd does not give up after five. NetworkManager then connects by itself.
+- `rmnet_ipa0` is not touched by any of it: a modem that restarted brings a new one, and `eidolon-rmnet` opens it.
+
+If it crashes again, `/var/lib/eidolon/modem-crash/` (only root, the last five) has what explains it: where it was,
+with the names of the functions (the package is not stripped), its last lines, what the kernel said
+about the modem, and whether that was running. A modem that stays down after a crash of
+its own is the kernel's to restart: `recovery` in that file has to be `enabled` (`eidolon-coproc`).
+
 ## Where this differs from the plan
 
 The plan's scheme (open the pipes ourselves, patch ModemManager for the rest)
@@ -131,8 +165,10 @@ held. The sources changed five details:
 5. There is no setting for the number of links: ModemManager makes one for each
    connection.
 
-## The patch
+## The patches
 
+`crash-fixes.patch` and `modem-returns.patch` are described
+[above](#when-the-modem-or-modemmanager-fails), `signal-quiet.patch` in [POWER.md](POWER.md).
 `packages/eidolon-modemmanager/downstream-ipa.patch` reads three udev properties
 and changes nothing without them, so any other modem works as before. The
 package has only the daemon, with its plugins inside, and leaves Arch's

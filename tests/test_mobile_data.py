@@ -441,6 +441,22 @@ class PackageTests(unittest.TestCase):
         mm = netd[netd.index("    mm)\n"):netd.index("    *) echo")]
         self.assertLess(mm.index("eidolon-rmnet setup"), mm.index("exec /usr/lib/eidolon/ModemManager"))
 
+    def test_modemmanager_comes_back_after_a_crash_and_says_why(self) -> None:
+        d = self.ini(MM / "10-eidolon.conf")
+        self.assertEqual(d["Unit"]["StartLimitIntervalSec"], "0")   # systemd would give up after five
+        self.assertEqual((d["Service"]["Restart"], d["Service"]["StandardError"]), ("on-failure", "journal"))
+        self.assertEqual(d["Service"]["ExecStopPost"], "-+/usr/lib/eidolon/modem-crash")
+        pkgbuild = (MM / "PKGBUILD").read_text()
+        self.assertIn('install -Dm755 modem-crash.sh "$pkgdir/usr/lib/eidolon/modem-crash"', pkgbuild)
+        self.assertRegex(pkgbuild, r"(?m)^options=\(.*!strip")
+        # Every patch in the folder is a source and is applied; none of them may touch the data interface.
+        for p in sorted(MM.glob("*.patch")):
+            self.assertIn(p.name, re.search(r"(?ms)^source=\((.*?)\)", pkgbuild).group(1))
+            self.assertIn(p.stem, re.search(r"for p in (.*); do", pkgbuild).group(1).split())
+        for name in ("crash-fixes", "modem-returns"):
+            added = [x for x in (MM / f"{name}.patch").read_text().splitlines() if x.startswith("+")]
+            self.assertFalse([x for x in added if "link_setup" in x or "net_ipa_dir" in x])
+
     def test_networkmanager_keeps_off_the_drivers_interface(self) -> None:
         text = (ROOT / "scripts/live/make_live_rootfs.sh").read_text()
         conf = re.search(r"unmanaged-devices=([^\\]*)", text).group(1).split(";")
@@ -473,6 +489,49 @@ class PackageTests(unittest.TestCase):
         if "Unknown command" in r.stderr or "Unknown verb" in r.stderr:
             self.skipTest("this udevadm cannot verify rules")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class CrashNoteTests(Temp):
+    def run_it(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        t, b = self.t, self.t / "bin"
+        b.mkdir(exist_ok=True)
+        (b / "systemd-run").write_text(f'#!/bin/sh\nwhile [ "${{1#-}}" != "$1" ]; do [ "$1" != -p ] || shift; shift; done\nexec "$@"\n')
+        (b / "journalctl").write_text("#!/bin/sh\necho 'ModemManager[7]: <msg> [modem0/call0] call state changed'\n")
+        (b / "coredumpctl").write_text(f"""#!/bin/sh
+n=$(cat "{t}/n" 2>/dev/null || echo 0); echo $((n + 1)) > "{t}/n"; [ "$n" -ge 1 ] || exit 1
+echo 'Stack trace of thread 7:'; echo '#0 mm_iface_modem_voice_report_all_calls (ModemManager + 0x1)'
+""")
+        for f in b.iterdir():
+            f.chmod(0o755)
+        (t / "rproc/remoteproc2").mkdir(parents=True, exist_ok=True)
+        for k, v in {"name": "4080000.remoteproc-mss", "state": "crashed", "recovery": "enabled"}.items():
+            (t / "rproc/remoteproc2" / k).write_text(v + "\n")
+        (t / "kernel.log").write_text("[1.0] remoteproc remoteproc2: crash detected in 4080000.remoteproc-mss\n[2.0] usb: nothing\n")
+        return subprocess.run(["bash", str(MM / "modem-crash.sh"), *args], capture_output=True, text=True, timeout=30, env={
+            **os.environ, "PATH": f"{b}:{os.environ['PATH']}", "EIDOLON_MODEM_CRASH_DIR": str(t / "notes"),
+            "EIDOLON_MODEM_CRASH_KLOG": str(t / "kernel.log"), "EIDOLON_MODEM_CRASH_RPROC": str(t / "rproc"), **env})
+
+    def test_a_crash_is_written_down_and_an_ordinary_end_is_not(self) -> None:
+        r = self.run_it(SERVICE_RESULT="success", EXIT_CODE="exited", EXIT_STATUS="0")
+        self.assertEqual((r.returncode, (self.t / "notes").exists()), (0, False), r.stderr)
+        r = self.run_it(SERVICE_RESULT="core-dump", EXIT_CODE="dumped", EXIT_STATUS="SEGV")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        note, = (self.t / "notes").iterdir()
+        text = note.read_text()
+        for x in ("core-dump, dumped SEGV", "4080000.remoteproc-mss: crashed, recovery enabled", "crash detected in",
+                  "call state changed", "#0 mm_iface_modem_voice_report_all_calls"):
+            self.assertIn(x, text)
+        self.assertNotIn("usb: nothing", text)
+        self.assertEqual(note.stat().st_mode & 0o777, 0o600)
+
+    def test_only_the_last_five_are_kept(self) -> None:
+        for i in range(7):
+            self.run_it("write", "signal", "killed", "ABRT", str(1800000000 + 60 * i))
+            for n, f in enumerate(sorted((self.t / "notes").iterdir())):
+                os.utime(f, (n, n))
+        names = sorted(f.name for f in (self.t / "notes").iterdir())
+        self.assertEqual(len(names), 5)
+        self.assertIn(subprocess.run(["date", "-d", "@1800000360", "+%Y%m%d-%H%M%S.txt"], capture_output=True, text=True).stdout.strip(), names)
 
 
 class DoctorTests(Temp):

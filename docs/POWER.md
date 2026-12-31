@@ -148,9 +148,10 @@ phase of 528 s, 2026-12-31; a call ended the test, so `datacentric` and the
 closing control were not measured). To repeat:
 `sudo eidolon-power modem-trial 10 csvoice datacentric as-is`.
 It is on by `modem_voice = "cs"` in `[power]` of `profiles/soc/sm8750.toml`: the
-daemon sets it at its start and back when it ends. Calls in this mode were not tried. After that call ModemManager crashed (SEGV)
-and did not find the modem again, also after a restart; whether the test had
-a part in it is not known.
+daemon sets it at its start and back when it ends, but not under a call. That call came in while the mode was
+on; whether it could be talked on is not written down. After it ModemManager crashed (SEGV)
+and did not find the modem again, also after a restart. Why is not proven; what was found and
+changed is in [MOBILE_DATA.md](MOBILE_DATA.md#when-the-modem-or-modemmanager-fails).
 
 #### What is left of the ideas (2026-12-28)
 

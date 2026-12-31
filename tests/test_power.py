@@ -953,6 +953,27 @@ exec(compile(sys.stdin.read(), "ims", "exec"))
         self.end(d)
         self.assertEqual(self.p.get("voice"), "3")
 
+    def test_calls_stay_as_they_are_while_one_is_on(self) -> None:
+        t = self.p.t
+        self.p.put("voice", 3)
+        self.p.put("ring", 1)
+        path = self.fake(python3=f'if [ $# = 5 ]; then echo "$5" > "{t}/voice"; else cat "{t}/voice"; fi', iw=":",
+                         mmcli=f'case "$*" in *voice-list*) [ ! -e "{t}/ring" ] || echo "/x/Call/0 incoming (active)" ;; esac')
+        with open(t / "profile/device.toml", "a") as f:
+            f.write('\n[power]\nmodem_voice = "cs"\n')
+        env = {"PATH": path, "EIDOLON_POWER_NO_SUSPEND": "1"}
+        d = self.daemon(**env)
+        self.until(lambda: self.p.get("run/level") == "0", "not started")
+        time.sleep(0.5)
+        self.assertEqual(self.p.get("voice"), "3")
+        self.end(d)
+        (t / "ring").unlink()
+        d = self.daemon(**env)
+        self.until(lambda: self.p.get("voice") == "0", "still over LTE")
+        self.p.put("ring", 1)
+        self.end(d)   # under a call: left as it is, and not forgotten
+        self.assertEqual((self.p.get("voice"), self.p.get("run/voice-was")), ("0", "3"))
+
     def test_ims_goes_off_by_the_profile_and_comes_back(self) -> None:
         t = self.p.t
         self.p.put("modem.py", self.MODEM)
@@ -1116,6 +1137,21 @@ exec(compile(sys.stdin.read(), "ims", "exec"))
         self.assertIn("\ndatacentric connected, lte", out)
         self.assertEqual([x for x in self.p.get("calls").splitlines() if x.startswith("nas")],
                          ["nas voice", "nas voice 0", "nas voice 3", "nas usage", "nas usage 2", "nas usage 1"])
+
+    def test_modem_trial_puts_calls_back_only_after_the_call(self) -> None:
+        t = self.p.t
+        path = self.trial_phone()
+        self.assertIn('later "call_over; nas_pref $1 $V"', SCRIPT.read_text())
+        self.p.put("run/modem-trial.undo", "call_over; nas_pref voice 3")
+        self.p.put("ring", 2)   # asked so many times before it is over
+        self.fake(python3=f'shift 3; echo "nas $*" >> "{t}/calls"', mmcli=f"""n=$(cat "{t}/ring")
+            if [ "$n" = 0 ]; then echo over; else echo $((n - 1)) > "{t}/ring"; echo "/x/Call/0 incoming (active)"; fi >> "{t}/calls"
+            [ "$n" = 0 ] || echo "/x/Call/0 incoming (active)"
+""")
+        subprocess.run(["bash", str(SCRIPT), "modem-trial", "undo"], check=True, timeout=30, capture_output=True,
+                       env=self.p.env(PATH=path, EIDOLON_POWER_STEP="0"))
+        call = "/x/Call/0 incoming (active)"
+        self.assertEqual([x for x in self.p.get("calls").splitlines() if x], [call, call, "over", "nas voice 3"])
 
     def test_modem_trial_without_ims(self) -> None:
         path = self.trial_phone()

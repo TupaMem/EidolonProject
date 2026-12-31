@@ -1,0 +1,291 @@
+A modem that restarted, hung or was slow comes back by itself.
+
+- The modem's node on QRTR gets its services one after another. If the ones
+  that make it a modem took longer than 4 s, it was never looked at again.
+- A modem that did not answer 10 times in a row, or while it was initialized,
+  was dropped or left in a failed state until it is replugged, which nobody can do
+  with one in the SoC. It is tried again after 2 s, then ever later, up to every
+  4 min. A missing SIM is no reason for that.
+- A modem that was back within about 2 s was made twice, by the port that came
+  and by the retry: a failed assertion.
+
+Nothing here touches the data interface, which must not go down.
+
+diff --git a/src/mm-base-manager.c b/src/mm-base-manager.c
+index 84c450e..d7090d9 100644
+--- a/src/mm-base-manager.c
++++ b/src/mm-base-manager.c
+@@ -290,6 +290,14 @@ device_support_check_ready (MMPluginManager          *plugin_manager,
+     /* Set the plugin as the one expected in the device */
+     mm_device_set_plugin (ctx->device, G_OBJECT (plugin));
+ 
++    /* When a modem goes and comes back, the device also reprobes by itself,
++     * and may have been faster. */
++    if (mm_device_peek_modem (ctx->device)) {
++        mm_obj_msg (ctx->self, "device '%s' has its modem already", mm_device_get_uid (ctx->device));
++        find_device_support_context_free (ctx);
++        return;
++    }
++
+     if (!mm_device_create_modem (ctx->device, &error)) {
+         mm_obj_warn (ctx->self, "couldn't create modem for device '%s': %s",
+                      mm_device_get_uid (ctx->device), error->message);
+diff --git a/src/mm-base-modem.c b/src/mm-base-modem.c
+index 668c864..32582a6 100644
+--- a/src/mm-base-modem.c
++++ b/src/mm-base-modem.c
+@@ -180,6 +180,9 @@ port_timed_out_cb (MMPort       *port,
+         mm_obj_err (self, "port %s timed out %u consecutive times, marking modem as invalid",
+                     mm_port_get_device (MM_PORT (port)),
+                     n_consecutive_timeouts);
++        /* A modem of the SoC can't be replugged: try it again later */
++        if (mm_port_get_subsys (port) == MM_PORT_SUBSYS_QRTR)
++            self->priv->reprobe = TRUE;
+         g_cancellable_cancel (self->priv->cancellable);
+         return;
+     }
+diff --git a/src/mm-device.c b/src/mm-device.c
+index 96b7d87..4834ec6 100644
+--- a/src/mm-device.c
++++ b/src/mm-device.c
+@@ -25,6 +25,7 @@
+ 
+ #include "mm-device.h"
+ #include "mm-plugin.h"
++#include "mm-iface-modem.h"
+ #include "mm-log-object.h"
+ #include "mm-daemon-enums-types.h"
+ 
+@@ -101,6 +102,7 @@ struct _MMDevicePrivate {
+ 
+     /* Scheduled reprobe */
+     guint reprobe_id;
++    guint reprobe_tries;
+ };
+ 
+ /*****************************************************************************/
+@@ -396,10 +398,59 @@ export_modem (MMDevice *self)
+                                          G_DBUS_OBJECT_SKELETON (self->priv->modem));
+ 
+     mm_obj_dbg (self, " exported modem at path '%s'", path);
++    self->priv->reprobe_tries = 0;
+ }
+ 
+ /*****************************************************************************/
+ 
++/* A modem that is part of the SoC, on the QRTR bus. While its node is there the
++ * modem is, whatever went wrong with it. */
++static gboolean
++is_soc_modem (MMDevice *self)
++{
++    GList *l;
++
++    for (l = self->priv->port_probes; l; l = g_list_next (l)) {
++        if (!g_strcmp0 (mm_kernel_device_get_subsystem (mm_port_probe_peek_port (MM_PORT_PROBE (l->data))), "qrtr"))
++            return TRUE;
++    }
++    return FALSE;
++}
++
++/* A modem that didn't answer while it was initialized ends in a failed state for
++ * good. That is not the one for a missing SIM, which stays as it is. */
++static gboolean
++failed_without_reason (MMBaseModem *modem)
++{
++    MmGdbusModem             *skeleton = NULL;
++    MMModemState              state;
++    MMModemStateFailedReason  reason;
++
++    g_object_get (modem, MM_IFACE_MODEM_DBUS_SKELETON, &skeleton, NULL);
++    if (!skeleton)
++        return FALSE;
++    state  = mm_gdbus_modem_get_state (skeleton);
++    reason = mm_gdbus_modem_get_state_failed_reason (skeleton);
++    g_object_unref (skeleton);
++
++    return (state == MM_MODEM_STATE_FAILED &&
++            (reason == MM_MODEM_STATE_FAILED_REASON_UNKNOWN ||
++             reason == MM_MODEM_STATE_FAILED_REASON_UNKNOWN_CAPABILITIES));
++}
++
++/* A modem of the SoC can't be replugged, so nothing else would bring it back:
++ * make it invalid, which tries it again later. */
++static gboolean
++try_again_later (MMDevice    *self,
++                 MMBaseModem *modem)
++{
++    if (!is_soc_modem (self) || modem != self->priv->modem)
++        return FALSE;
++    mm_base_modem_set_reprobe (modem, TRUE);
++    g_cancellable_cancel (mm_base_modem_peek_cancellable (modem));
++    return TRUE;
++}
++
+ static void
+ initialize_ready (MMBaseModem   *modem,
+                   GAsyncResult  *res,
+@@ -412,10 +463,12 @@ initialize_ready (MMBaseModem   *modem,
+         if (g_error_matches (error, MM_CORE_ERROR, MM_CORE_ERROR_ABORTED)) {
+             /* FATAL error, won't even be exported in DBus */
+             mm_obj_err (self, "fatal error initializing: %s", error->message);
++            try_again_later (self, modem);
+         } else {
+             /* non-fatal error */
+             mm_obj_warn (self, "error initializing: %s", error->message);
+-            mm_base_modem_set_valid (modem, TRUE);
++            if (!failed_without_reason (modem) || !try_again_later (self, modem))
++                mm_base_modem_set_valid (modem, TRUE);
+         }
+     } else {
+         mm_obj_dbg (self, "modem initialized");
+@@ -525,6 +578,23 @@ mm_device_remove_modem_quick (MMDevice *self)
+ 
+ #define REPROBE_SECS 2
+ 
++static gboolean reprobe (MMDevice *self);
++
++static void
++schedule_reprobe (MMDevice *self)
++{
++    guint delay = REPROBE_SECS;
++
++    /* Until the modem is back, but less and less often: 2 s to 4 min */
++    if (is_soc_modem (self))
++        delay <<= MIN (self->priv->reprobe_tries++, 7);
++
++    if (self->priv->reprobe_id)
++        g_source_remove (self->priv->reprobe_id);
++    mm_obj_msg (self, "trying the modem again in %us", delay);
++    self->priv->reprobe_id = g_timeout_add_seconds (delay, (GSourceFunc)reprobe, self);
++}
++
+ static gboolean
+ reprobe (MMDevice *self)
+ {
+@@ -532,9 +602,17 @@ reprobe (MMDevice *self)
+ 
+     self->priv->reprobe_id = 0;
+ 
++    /* A port that came back may have been faster than us */
++    if (self->priv->modem) {
++        mm_obj_dbg (self, "no need to reprobe, the modem is there already");
++        return G_SOURCE_REMOVE;
++    }
++
+     mm_obj_dbg (self, "Reprobing modem...");
+     if (!mm_device_create_modem (self, &error)) {
+         mm_obj_warn (self, "could not recreate modem: %s", error->message);
++        if (is_soc_modem (self))
++            schedule_reprobe (self);
+     } else {
+         mm_obj_dbg (self, "modem recreated");
+         mm_device_initialize_modem (self);
+@@ -553,11 +631,9 @@ modem_valid_remove_ready (MMDevice     *self,
+     if (!mm_device_remove_modem_finish (self, res, &error))
+         mm_obj_warn (self, "removing modem failed: %s", error->message);
+ 
+-    if (mm_base_modem_get_reprobe (modem)) {
+-        if (self->priv->reprobe_id)
+-            g_source_remove (self->priv->reprobe_id);
+-        self->priv->reprobe_id = g_timeout_add_seconds (REPROBE_SECS, (GSourceFunc)reprobe, self);
+-    }
++    /* Not if a port that came back has made a new modem already */
++    if (mm_base_modem_get_reprobe (modem) && !self->priv->modem)
++        schedule_reprobe (self);
+ 
+     g_object_unref (modem);
+ }
+@@ -588,7 +664,11 @@ gboolean
+ mm_device_create_modem (MMDevice  *self,
+                         GError   **error)
+ {
+-    g_assert (self->priv->modem == NULL);
++    if (self->priv->modem) {
++        g_set_error (error, MM_CORE_ERROR, MM_CORE_ERROR_EXISTS,
++                     "Device already has a modem");
++        return FALSE;
++    }
+ 
+     if (self->priv->inhibited) {
+         g_set_error (error, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
+diff --git a/src/mm-qrtr-bus-watcher.c b/src/mm-qrtr-bus-watcher.c
+index e0a62eb..976dcac 100644
+--- a/src/mm-qrtr-bus-watcher.c
++++ b/src/mm-qrtr-bus-watcher.c
+@@ -66,6 +66,30 @@ device_context_free (DeviceContext *ctx)
+     g_slice_free (DeviceContext, ctx);
+ }
+ 
++/* What a node must have to be a modem's */
++static const QmiService required_services[] = {
++    QMI_SERVICE_WDS,
++    QMI_SERVICE_NAS,
++    QMI_SERVICE_DMS
++};
++
++static void
++qrtr_node_service_added (QrtrNode         *node,
++                         guint             service,
++                         MMQrtrBusWatcher *self)
++{
++    guint i;
++
++    for (i = 0; i < G_N_ELEMENTS (required_services); i++) {
++        if (qrtr_node_lookup_port (node, required_services[i]) < 0)
++            return;
++    }
++
++    g_signal_handlers_disconnect_by_func (node, qrtr_node_service_added, self);
++    mm_obj_msg (self, "qrtr services ready for node %u, late", qrtr_node_get_id (node));
++    g_signal_emit (self, signals[QRTR_DEVICE_ADDED], 0, qrtr_node_get_id (node));
++}
++
+ static void
+ qrtr_node_services_ready (QrtrNode      *node,
+                           GAsyncResult  *res,
+@@ -78,7 +102,15 @@ qrtr_node_services_ready (QrtrNode      *node,
+         mm_obj_dbg (ctx->self,
+                     "qrtr node %u doesn't have required services to be considered a control node",
+                     node_id);
+-        g_hash_table_remove (ctx->self->priv->nodes, GUINT_TO_POINTER (node_id));
++        /* Not yet: a modem that starts brings its services one after another
++         * and may take longer than we waited. Look again whenever this node
++         * gets a service, for as long as it is on the bus. */
++        if (g_hash_table_lookup (ctx->self->priv->nodes, GUINT_TO_POINTER (node_id)) == node)
++            g_signal_connect_object (node,
++                                     QRTR_NODE_SIGNAL_SERVICE_ADDED,
++                                     G_CALLBACK (qrtr_node_service_added),
++                                     ctx->self,
++                                     0);
+         device_context_free (ctx);
+         return;
+     }
+@@ -96,11 +128,6 @@ handle_qrtr_node_added (QrtrBus          *qrtr_bus,
+     g_autoptr(QrtrNode)      node = NULL;
+     g_autoptr(GArray)        services = NULL;
+     DeviceContext           *ctx;
+-    static const QmiService  required_services[] = {
+-        QMI_SERVICE_WDS,
+-        QMI_SERVICE_NAS,
+-        QMI_SERVICE_DMS
+-    };
+ 
+     mm_obj_dbg (self, "qrtr node %u added", node_id);
+ 
+@@ -143,7 +170,7 @@ handle_qrtr_node_removed (QrtrBus          *qrtr_bus,
+                           guint32           node_id,
+                           MMQrtrBusWatcher *self)
+ {
+-    QrtrNode *node;
++    g_autoptr(QrtrNode) node = NULL;
+ 
+     node = qrtr_bus_get_node (qrtr_bus, node_id);
+     if (!node) {
+@@ -151,6 +178,7 @@ handle_qrtr_node_removed (QrtrBus          *qrtr_bus,
+         return;
+     }
+ 
++    g_signal_handlers_disconnect_by_func (node, qrtr_node_service_added, self);
+     g_hash_table_remove (self->priv->nodes, GUINT_TO_POINTER (node_id));
+     mm_obj_dbg (self, "qrtr node %u removed", node_id);
+ 

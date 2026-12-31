@@ -385,6 +385,7 @@ VOICE_NOTE="$RUN/voice-was"; VOICE_DONE=0; VOICE_TRY=0; VOICE_TRIES=0
 voice_follow() {  # the modem as the profile wants it; it may still be starting
     if [ "$MODEM_VOICE" = cs ]; then [ "$VOICE_DONE" = 0 ] || return 0; else [ -e "$VOICE_NOTE" ] || return 0; fi
     [ "$NOW" -ge "$VOICE_TRY" ] && [ "$VOICE_TRIES" -lt 10 ] || return 0
+    if phone_call; then VOICE_TRY=$((NOW + 60)); return; fi   # not under a call
     VOICE_TRY=$((NOW + 60)); VOICE_TRIES=$((VOICE_TRIES + 1))
     if [ "$MODEM_VOICE" != cs ]; then voice_back; return; fi
     local old out
@@ -395,6 +396,7 @@ voice_follow() {  # the modem as the profile wants it; it may still be starting
 }
 voice_back() {  # only what we changed
     [ -e "$VOICE_NOTE" ] && rd "$VOICE_NOTE" || return 0
+    if phone_call; then say "calls in the modem: a call is on, so they stay as they are"; return 1; fi   # the note is for the next start
     if nas_pref voice "$V" > /dev/null 2>&1; then rm -f "$VOICE_NOTE"; VOICE_DONE=0; say "calls in the modem: as before"
     else say "calls in the modem: could not set them back; a restart of the phone does"; return 1; fi
 }
@@ -1585,6 +1587,10 @@ undo_to() {  # LINES to leave in the file; the last one first
         head -n $((n - 1)) "$TRIAL_UNDO" > "$TRIAL_UNDO.new"; mv "$TRIAL_UNDO.new" "$TRIAL_UNDO"
     done
 }
+call_over() {  # until no call is on, an hour at most: the modem is not to change how it calls under one
+    local i
+    for ((i = 0; i < 720; i++)); do phone_call || return 0; sleep "${EIDOLON_POWER_STEP:-5}"; done
+}
 mm_get() { timeout 10 mmcli -m any -K 2>/dev/null | sed -n "s/^$1 *: //p"; }  # KEY (a pattern)
 mm_modes() {  # "allowed: 2g, 3g; preferred: none"
     local a="${1#allowed: }" p="${1##*preferred: }"
@@ -1754,7 +1760,7 @@ modem_trial() {  # [MIN [PHASE...]], or undo
             csvoice|datacentric)   # no calls over LTE (CS only), or data before voice
                 if [ "$p" = csvoice ]; then set -- voice 0; else set -- usage 2; fi
                 V="$(nas_pref "$1")" && [ "$V" != "$2" ] || { echo "$p: the modem does not say, or is that way already; skipped"; continue; }
-                later "nas_pref $1 $V"
+                later "call_over; nas_pref $1 $V"   # a call ends the test, and this runs while it still rings
                 nas_pref "$@" || { echo "$p: the modem refused; skipped"; undo_to "$keep"; continue; } ;;
             wda)
                 later "wda off"

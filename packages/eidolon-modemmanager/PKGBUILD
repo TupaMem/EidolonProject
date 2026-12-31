@@ -5,7 +5,7 @@
 # Not run on a phone yet.
 pkgname=eidolon-modemmanager
 pkgver=1.24.2
-pkgrel=2
+pkgrel=3
 pkgdesc="ModemManager daemon that can use the data path of Qualcomm's downstream kernel"
 arch=(aarch64)
 url="https://modemmanager.org"
@@ -13,16 +13,23 @@ license=(GPL-2.0-or-later)
 depends=(eidolon-rmnet glib2 libgudev libmbim libqmi libqrtr-glib modemmanager polkit systemd-libs)
 makedepends=(dbus gcc gettext glib2-devel libxslt meson ninja pkgconf python systemd)
 source=("ModemManager-$pkgver.tar.gz::https://github.com/linux-mobile-broadband/ModemManager/archive/refs/tags/$pkgver.tar.gz"
-        downstream-ipa.patch signal-quiet.patch 10-eidolon.conf)
+        downstream-ipa.patch signal-quiet.patch crash-fixes.patch modem-returns.patch
+        10-eidolon.conf modem-crash.sh)
 sha256sums=('fbc75adcc0d7b0565f256e7ff4e8872b0a37c4413ff576665f7470932d9c1b68'
             'c6c946deacd070dd6b1934616183522722fb36c66c66bf77d48d207a299fb661'
             'f88fed1bcb9550c7a396d8b10df03be7df77e12148d5bad2df0e37349f8ee0c6'
-            '2607dadda3d737df619cd65677c8edf1ccb3a6c12bd7ad3cd21cf30d438a17dc')
-options=(!debug)
+            'b0ee0024cadbbae00080d44cc1a1382aec32b9d2ba7d663e8bfe8f416cf1d011'
+            '72c59f6f34b674e435030fda099426b3598155508ed665a7be90e385c88b6764'
+            'f018eacec34f9e67fae1ef9585314e5dcca9efa7f231512e72bfb1cad954e585'
+            '5797d1b4a5cb46b608b2f0884f866b4aaf642676869a908bf589ca99b4601680')
+# Not stripped, so that a crash names the functions it happened in.
+options=(!debug !strip)
 
 prepare() {
-    patch -d "ModemManager-$pkgver" -p1 < downstream-ipa.patch
-    patch -d "ModemManager-$pkgver" -p1 < signal-quiet.patch
+    local p
+    for p in downstream-ipa signal-quiet crash-fixes modem-returns; do
+        patch -d "ModemManager-$pkgver" -p1 < "$p.patch"
+    done
 }
 
 build() {
@@ -44,6 +51,7 @@ check() {
 
 package() {
     install -Dm755 build/src/ModemManager "$pkgdir/usr/lib/eidolon/ModemManager"
+    install -Dm755 modem-crash.sh "$pkgdir/usr/lib/eidolon/modem-crash"
     install -Dm644 10-eidolon.conf "$pkgdir/usr/lib/systemd/system/ModemManager.service.d/10-eidolon.conf"
     # Arch leaves its unit off; a phone has a modem to manage.
     install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
