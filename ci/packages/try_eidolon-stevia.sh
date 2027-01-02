@@ -57,6 +57,7 @@ C
     if ldd /usr/bin/phosh-osk-stevia | grep 'not found'; then exit 1; fi
     echo "its libraries are all there; installed size: $(pacman -Qi eidolon-stevia | sed -n 's/^Installed Size *: //p')"
     install -d -m 0700 -o eidolonbuild /run/try
+    mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777 shm /dev/shm   # sway's buffers
     exec runuser -u eidolonbuild -- env HOME=/home/eidolonbuild XDG_RUNTIME_DIR=/run/try LANG=C.UTF-8 \
         timeout 240 dbus-run-session -- bash "$0" inner
 fi
