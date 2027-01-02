@@ -14,7 +14,8 @@ interface`), which `eidolon-power` reads on the phone from
 `eidolon-rmnet` reads there (docs/MOBILE_DATA.md), and
 `[bluetooth]`, which `eidolon-bt.py` reads there (docs/BLUETOOTH.md), and
 `[sensors]`, which `eidolon-sensors` reads there (docs/SENSORS.md), and
-`[calls]`, which `eidolon-call-audio.py` reads there (docs/CALLS.md). Today each fact still sits in the script
+`[calls]`, which `eidolon-call-audio.py` reads there (docs/CALLS.md), and
+`[sound]`, which `eidolon-sound-rest.py` reads there (docs/SOUND.md). Today each fact still sits in the script
 that uses it, at the top, under a `# profile:` comment; the files here copy
 those values so a second phone can be described side by side. The next step
 moves the scripts to read them. Until then, when a `# profile:` value

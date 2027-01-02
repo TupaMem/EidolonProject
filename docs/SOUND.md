@@ -14,6 +14,7 @@ sound server has, by hand.
 | PipeWire makes the sink "Phone" from this configuration and a tone comes out of the FIFO whole | real PipeWire 1.0.5 and WirePlumber 0.4 on a PC; Arch has newer ones |
 | WirePlumber leaves the phone's own card alone | its documentation; the card's name is a guess |
 | Units, start at boot, delay | read, not run |
+| Big blocks [in the dark](#in-the-dark) | the service with real PipeWire 1.6.12 on a PC, the player with a stand-in for AAudio (`tests/test_sound_rest.py`, `tests/test_android_services.py`). Not run on a phone |
 | A wired headset ([below](#headsets)) | service, Java and the call service with stand-ins for the jack and for Android's sound server (`tests/test_headset.py`). Not run on a phone |
 
 ## How it fits together
@@ -44,8 +45,52 @@ eidolon-headset.service: what is in the jack
   would get in the HAL's way. USB sound cards stay
   ([below](#headsets)).
 
+- **With the screen dark** the sound comes in bigger blocks ([below](#in-the-dark)).
 - **Phone calls** do not come this way either: the modem and the DSP have their own
   ([CALLS.md](CALLS.md)).
+
+## In the dark
+
+Every block of music wakes PipeWire, the program that plays and our player. With the screen on a
+block is what the program asks for: 1024 or 2048 frames mostly, so 47 or 23 times a second. While the
+screen is dark it is 4096, 12 times a second. Since 2027-01-02, never run on a phone.
+
+- **Who does it:** `eidolon-sound-rest.service` of the desktop's user. Five seconds after the
+  backlight went to 0 it watches PipeWire, and while "Phone" plays it raises PipeWire's smallest block
+  (`clock.min-quantum` of the metadata "settings") in steps of 256 frames, in about 5 s. With
+  the screen on it is asleep and watches nothing.
+- **Why in steps:** a program keeps a little more than one block ready and learns of a bigger one
+  only when it comes. In one jump from 2048 to 4096 a program with 100 ms of reserve, as Firefox
+  asks for, left a gap of 85 ms; in steps there was none. For the steps
+  PipeWire may no longer round a block to a power of two (`clock.power-of-two-quantum = false`), so
+  with the screen on a block is now exactly what a program asks for, 1200 in place of 1024 for example.
+- **Light, or anything that minds a delay, ends it with the next block:** something records (a call
+  over the internet, a memo), another output is in use as well (Bluetooth, USB), a program asks for less
+  than 11 ms, or an ALSA program has a buffer that cannot hold the block.
+- **The player** sees the big blocks come, makes its stream in Android bigger and writes each one
+  whole, so it wakes once for each. The delay of the clocks is then read from the stream, not from the FIFO.
+- **Delay.** A louder or a paused song is heard at the next block: by the sizes in the code
+  60 to 145 ms after the change, plus what Android's own mixer holds. With the screen on it is 130 to
+  150 ms, as before, because there FIFO and stream are both kept filled.
+- **Not for it:** phone calls (not in PipeWire), and headphones over Bluetooth.
+
+**What stays:** Android's mixer wakes 25 times a second while anything plays, in the open source of
+Qualcomm's HAL for this chip (`DeepBufferPlayback`, 40 ms). Going around it would mean sending the
+music to the sound DSP compressed (the HAL takes FLAC). Not written.
+
+**See it**, with music on:
+
+```sh
+cat /run/user/*/eidolon-sound-rest     # what it does now, and why
+journalctl --user -u eidolon-sound-rest
+journalctl -b -u eidolon-sound | grep blocks
+```
+
+and in numbers with `eidolon-power measure` ([POWER.md](POWER.md#music-in-the-dark)).
+
+**Off:** `systemctl --user mask --now eidolon-sound-rest`, or `dark_block = 0` in `[sound]` of
+`/usr/lib/eidolon/profile/soc.toml` and `systemctl --user restart eidolon-sound-rest`. Up to 8192 is
+possible there: 6 blocks a second, 85 ms more delay at most.
 
 ## Microphone
 
@@ -114,7 +159,7 @@ stays with the phone, and a call does not know the headset either.
 
 ## Install
 
-Package `eidolon-android` 0.1-21 or newer with `android-tools` 8 (0.1-38 with 13 for a wired headset), Android's images
+Package `eidolon-android` 0.1-21 or newer with `android-tools` 8 (0.1-38 with 13 for a wired headset, 0.1-40 with 15 for big blocks in the dark), Android's images
 in `/var/lib/eidolon/android/images`, and the user in the group `audio`
 (`eidolon-desktop` does that). Then a reboot, or:
 
@@ -145,6 +190,7 @@ The tone goes past PipeWire: if you hear it, the fault is on Arch's side.
 | `open: ...` in the journal, again and again silent | the sound server has not started: `eidolon-android-mini status`. The sound card came too late? `WAIT_FILES` |
 | No sink "Phone" in `wpctl status` | `ls -l /run/eidolon-sound/out` (group `audio`) and `journalctl --user -u pipewire`. The module gives up when it cannot open the FIFO; start PipeWire again |
 | The sink is there and silent | `eidolon-sound` runs? Is another sink the default (`wpctl set-default`)? |
+| Crackling or gaps, only with the screen dark | `systemctl --user stop eidolon-sound-rest`: gone? Then a smaller `dark_block`, 3072, or none |
 | Crackling | the system is late: `HIGH` and `MIDDLE` in `eidolon-aaudio-sink.c`, then `node.latency = 2048/48000` in `eidolon-sound.pipewire.conf` |
 | Picture and sound apart | the delay: less in `MIDDLE`, or `AAUDIO_PERFORMANCE_MODE_LOW_LATENCY` (a smaller buffer, more power) |
 | The phone does not sleep after music | `cat /proc/asound/card*/pcm*p/sub*/status`: RUNNING without sound means the stream stayed open; `journalctl -u eidolon-sound` |

@@ -16,6 +16,10 @@
  * The clock that fills the FIFO is not the one that plays it. How full the FIFO
  * is shows the difference, and blocks come out a frame longer or shorter for it.
  *
+ * While the screen is dark, PipeWire sends big blocks rarely (eidolon-sound-rest). Then each
+ * goes into the stream whole as it comes, and this sleeps until the next one: the stream has
+ * room for it, and how full the stream is takes the place of how full the FIFO is.
+ *
  * Built with the Android NDK (ci/android/build_tools.sh), linked against libaaudio.
  */
 #define _GNU_SOURCE
@@ -45,8 +49,11 @@
 #define MIDDLE 2400                /* 50 ms */
 #define HIGH 4800
 #define FAR 7200                   /* above it five frames a block (1 %), else one (0.2 %) */
+#define BIG 2048                   /* PipeWire sends more at once only in the dark */
+#define ROOM 24576                 /* frames the stream can hold, for the big blocks */
 
 static AAudioStream *stream;
+static int normal;   /* frames that Android itself would let wait in the stream */
 
 static int say(const char *what, aaudio_result_t r)
 {
@@ -54,31 +61,47 @@ static int say(const char *what, aaudio_result_t r)
     return -1;
 }
 
-static int stream_open(int quiet)
+static aaudio_result_t output(AAudioStream **s, int room)   /* 0: as much as Android likes */
 {
     AAudioStreamBuilder *b;
     aaudio_result_t r = AAudio_createStreamBuilder(&b);
+    *s = NULL;
+    if (r != AAUDIO_OK) return r;
+    AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setChannelCount(b, CHANNELS);
+    AAudioStreamBuilder_setSampleRate(b, RATE);
+    AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
+    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_NONE);
+    AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
+    AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
+    if (room) AAudioStreamBuilder_setBufferCapacityInFrames(b, room);
+    r = AAudioStreamBuilder_openStream(b, s);
+    AAudioStreamBuilder_delete(b);
+    if (r != AAUDIO_OK) *s = NULL;
+    return r;
+}
+
+static int stream_open(int quiet)
+{
+    aaudio_result_t r = AAUDIO_OK;
+    if (!normal && (r = output(&stream, 0)) == AAUDIO_OK) {   /* never started, only asked */
+        normal = AAudioStream_getBufferSizeInFrames(stream);
+        AAudioStream_close(stream);
+        stream = NULL;
+    }
+    if (r == AAUDIO_OK && output(&stream, ROOM) != AAUDIO_OK) r = output(&stream, 0);
     if (r == AAUDIO_OK) {
-        AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
-        AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
-        AAudioStreamBuilder_setChannelCount(b, CHANNELS);
-        AAudioStreamBuilder_setSampleRate(b, RATE);
-        AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
-        AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_NONE);
-        AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
-        AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
-        r = AAudioStreamBuilder_openStream(b, &stream);
-        AAudioStreamBuilder_delete(b);
-        if (r != AAUDIO_OK) stream = NULL;
-        else if ((r = AAudioStream_requestStart(stream)) != AAUDIO_OK) {
+        AAudioStream_setBufferSizeInFrames(stream, normal);   /* the room is not for every day: it is delay */
+        if ((r = AAudioStream_requestStart(stream)) != AAUDIO_OK) {
             AAudioStream_close(stream);
             stream = NULL;
         }
     }
     if (r != AAUDIO_OK) return quiet ? -1 : say("open", r);
-    fprintf(stderr, "eidolon-aaudio-sink: stream %d Hz, %d ch, burst %d frames\n",
+    fprintf(stderr, "eidolon-aaudio-sink: stream %d Hz, %d ch, %d frames wait, room for %d\n",
             AAudioStream_getSampleRate(stream), AAudioStream_getChannelCount(stream),
-            AAudioStream_getFramesPerBurst(stream));
+            normal, AAudioStream_getBufferCapacityInFrames(stream));
     return 0;
 }
 
@@ -142,12 +165,24 @@ static int silent(const int16_t *buf, int frames)
     return 1;
 }
 
+static int held(void)   /* frames in the stream */
+{
+    int64_t n = AAudioStream_getFramesWritten(stream) - AAudioStream_getFramesRead(stream);
+    return n < 0 ? 0 : n > ROOM ? ROOM : (int)n;
+}
+
 static int play_fifo(int fd)
 {
-    static int16_t buf[FRAMES * CHANNELS], out[(FRAMES + 1) * CHANNELS];
+    static int16_t buf[ROOM * CHANNELS], out[(ROOM + ROOM / FRAMES) * CHANNELS];
+    static const int16_t quiet[ROOM / 4 * CHANNELS];
     int adjust = 0, failed = 0;
     size_t have = 0;
     double level = MIDDLE;
+    int left = 0;                 /* frames in the FIFO after the last look */
+    int big = 0, rest = 0;        /* big blocks in a row; the stream takes them whole */
+    int stuck = 0;                /* looks in a row at which the stream had played nothing */
+    int64_t played = 0;
+    int low = LOW, middle = MIDDLE, high = HIGH, far = FAR;
 
     if (fcntl(fd, F_SETPIPE_SZ, PIPE_BYTES) >= 0) drain(fd);   /* from before this ran */
     for (;;) {
@@ -156,7 +191,8 @@ static int play_fifo(int fd)
         if (n < 0 && errno != EINTR) return 1;
         if (n == 0) stream_close();
         if (n <= 0) continue;
-        ssize_t r = read(fd, (char *)buf + have, sizeof(buf) - have);
+        int came = waiting(fd) - left, before = left;
+        ssize_t r = read(fd, (char *)buf + have, (rest ? sizeof(buf) : FRAMES * FRAME) - have);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) break;
         have += (size_t)r;
@@ -168,24 +204,57 @@ static int play_fifo(int fd)
                 sleep(1);
                 drain(fd);
                 have = 0;
+                left = 0;
                 continue;
             }
-            failed = adjust = 0;
-            level = MIDDLE;
+            failed = big = stuck = 0;
+            rest = -1;   /* neither: set below */
         }
-        level += (waiting(fd) - level) / 64;
-        if (level > HIGH) adjust = -1;
-        else if (level < LOW) adjust = 1;
-        else if (adjust < 0 ? level <= MIDDLE : level >= MIDDLE) adjust = 0;
+        if (came > 0) big = came > BIG ? big + 1 : 0;   /* a single one: the system was late */
+        /* A stream that does not say what it has played cannot be kept at a level. */
+        int now = big > 1 && stuck < 5 && normal <= ROOM / 4 && AAudioStream_getBufferCapacityInFrames(stream) >= ROOM;
+        if (now != rest) {
+            if (now || rest > 0) fprintf(stderr, "eidolon-aaudio-sink: %s blocks\n", now ? "big" : "small");
+            rest = now;
+            AAudioStream_setBufferSizeInFrames(stream, rest ? ROOM : normal);
+            /* What Android wants to have waiting is two steps of its mixer or more. Half of it, on
+             * average, is there when a block comes, whatever step the mixer is at. */
+            low = rest ? normal / 2 : LOW;
+            middle = rest ? normal * 3 / 4 : MIDDLE;
+            high = rest ? normal * 5 / 4 : HIGH;
+            far = rest ? normal * 2 : FAR;
+            adjust = 0;
+            level = rest ? held() + before : MIDDLE;
+            played = -1;
+        } else if (rest && came > 0) {
+            int64_t at = AAudioStream_getFramesRead(stream);
+            stuck = at == played ? stuck + 1 : 0;
+            played = at;
+            int there = held() + before;
+            if (there < FRAMES / 15) {   /* it ran dry: once silence, not a crack at each block */
+                AAudioStream_setBufferSizeInFrames(stream, normal);   /* it starts again when that is full */
+                play(quiet, middle);
+                big = 1;
+                rest = -1;
+            }
+            level += (there - level) * came / (64 * FRAMES);
+        }
+        left = waiting(fd);
+        if (!rest) level += (left - level) / 64;
+        if (level > high) adjust = -1;
+        else if (level < low) adjust = 1;
+        else if (adjust < 0 ? level <= middle : level >= middle) adjust = 0;
         const int16_t *from = buf;
         int count = frames;
-        if (adjust < 0 && silent(buf, frames)) count = 0;   /* nobody hears it go */
-        else if (adjust && frames == FRAMES) {
-            count += adjust < 0 && level > FAR ? -5 : adjust;
+        if (adjust < 0 && silent(buf, frames) && level - frames > low) {   /* nobody hears it go */
+            count = 0;
+            level -= frames;
+        } else if (adjust && frames >= FRAMES) {
+            count += frames / FRAMES * (adjust < 0 && level > far ? -5 : adjust);
             stretch(buf, frames, out, count);
             from = out;
         }
-        if (count) play(from, count);
+        if (count && stream) play(from, count);
         have -= (size_t)frames * FRAME;
         memmove(buf, buf + frames * CHANNELS, have);
     }

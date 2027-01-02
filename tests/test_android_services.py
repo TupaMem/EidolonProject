@@ -243,8 +243,9 @@ class SinkTests(unittest.TestCase):
         subprocess.run([CC, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-DIDLE_MS=300",
                         f"-I{ROOT}/tests/fake-aaudio", "-o", f"{cls.tmp.name}/sink", str(SINK), "-lm"], check=True)
 
-    def feed(self, seconds, quantum=1024, speed=8, pauses=(), **env):
-        """Writes a tone as PipeWire's pipe-tunnel does; what was played, what waited in the FIFO, the player's messages."""
+    def feed(self, seconds, quantum=1024, speed=8, pauses=(), pause=0.6, **env):
+        """Writes a tone as PipeWire's pipe-tunnel does; what was played, what waited in the FIFO, the player's messages.
+        QUANTUM may be a list of (seconds, frames)."""
         out = Path(self.tmp.name) / self.id()
         r, w = os.pipe()
         os.set_blocking(w, False)
@@ -253,7 +254,12 @@ class SinkTests(unittest.TestCase):
         time.sleep(0.15)
         self.dropped = 0
         level, sent, start = [], 0, time.monotonic()
+        plan = [(0, quantum)] if isinstance(quantum, int) else quantum
+        self.woken = []   # (seconds, times the player went to sleep so far)
         while sent < seconds * 48000:
+            at = sent / 48000
+            quantum = [q for s, q in plan if s <= at][-1]
+            self.woken.append((at, int(re.search(r"(?m)^voluntary_ctxt_switches:\s*(\d+)", Path(f"/proc/{p.pid}/status").read_text()).group(1))))
             block = array.array("h", [v for f in range(sent, sent + quantum) for v in (int(8000 * math.sin(f * 0.0576)),) * 2])
             try:
                 os.write(w, block.tobytes())
@@ -262,8 +268,8 @@ class SinkTests(unittest.TestCase):
             sent += quantum
             level.append(struct.unpack("i", fcntl.ioctl(r, termios.FIONREAD, b"0000"))[0] // 4)
             if sent // quantum in pauses:
-                time.sleep(0.6)
-                start += 0.6
+                time.sleep(pause)
+                start += pause
             time.sleep(max(0, start + sent / 48000 / speed - time.monotonic()))
         time.sleep(0.6)
         p.terminate()
@@ -283,6 +289,38 @@ class SinkTests(unittest.TestCase):
             self.assertAlmostEqual(len(played) / sent, 1, delta=0.01)
             self.assertLess(sum(level[-50:]) / 50, 6000, "the delay grew")
             # A tone of 8000 never moves more than 461 a frame: no clicks.
+            self.assertLess(max(abs(a - b) for a, b in zip(played, played[1:])), 500)
+
+    # What eidolon-sound-rest has PipeWire do: bigger blocks step by step, small ones at once.
+    DARK = [(0, 1024), (3, 1536), (3.3, 2048), (3.6, 2560), (4, 3072), (4.4, 3584), (4.8, 4096), (14, 1024)]
+
+    def dark(self, seconds=16, **more):
+        played, sent, level, err = self.feed(seconds, **dict(dict(quantum=self.DARK, speed=4, STEP="1920"), **more))
+        self.assertEqual(self.dropped, 0)
+        at = lambda t: next(n for s, n in self.woken if s >= t)
+        return played, sent, err, (at(13) - at(7)) / 6
+
+    def test_big_blocks_go_in_whole(self):
+        for ppm in ("-500", "500"):
+            played, sent, err, wakeups = self.dark(PPM=ppm)
+            self.assertIn("underruns 0", err)
+            self.assertEqual((err.count(" big blocks"), err.count(" small blocks")), (1, 1), err)
+            self.assertAlmostEqual(len(played) / sent, 1, delta=0.015)
+            self.assertLess(max(abs(a - b) for a, b in zip(played, played[1:])), 500)
+            self.assertLess(wakeups, 15)   # 11.7 blocks a second come
+
+    def test_a_late_block_costs_one_gap(self):
+        played, sent, err, _ = self.dark(pauses=(145,), pause=0.2)   # at 12.4 s
+        self.assertEqual(err.count("stream 48000"), 1, err)
+        self.assertIn("underruns 1,", err)
+        self.assertEqual(err.count(" big blocks"), 2, err)   # from the start, with a reserve of silence
+
+    def test_big_blocks_where_the_stream_cannot_hold_them(self):
+        for more, big in (({"NO_ROOM": "1"}, 0), ({"NO_POSITION": "1"}, 1)):
+            played, sent, err, _ = self.dark(**more)
+            self.assertEqual(err.count(" big blocks"), big, err)
+            self.assertIn("underruns 0", err)
+            self.assertAlmostEqual(len(played) / sent, 1, delta=0.015)
             self.assertLess(max(abs(a - b) for a, b in zip(played, played[1:])), 500)
 
     def test_no_sound_closes_the_stream(self):

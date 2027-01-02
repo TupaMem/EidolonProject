@@ -383,6 +383,37 @@ sudo sed -i 's/^cpu_sleep = .*/cpu_sleep = "off"/' /usr/lib/eidolon/profile/soc.
 Neither freezes nor unloads the small Android while `eidolon-bt.py` (the
 Bluetooth bridge) or `eidolon-aaudio-sink` runs: both work through its HALs.
 
+## Music in the dark
+
+While music plays the phone does not suspend, so what counts is how often the processor is woken.
+With the screen dark `eidolon-sound-rest` has PipeWire send it in blocks of 4096 frames, 12 a second
+in place of 23 or 47 ([SOUND.md](SOUND.md#in-the-dark) has how, and how to switch it off).
+
+**The gain in power is not measured, and it has not run on the phone** (2027-01-02). Known is:
+
+| | wakeups a second |
+| --- | --- |
+| PipeWire, screen on, by what the program asks for | 47 (1024 frames) or 23 (2048) |
+| PipeWire, dark | 12 |
+| Android's mixer, always while something plays (source of Qualcomm's HAL) | 25 |
+| PipeWire, its PulseAudio part and the program together, on a PC, blocks of 1440 frames | 202 |
+| the same in blocks of 4096 | 71 |
+
+So at most half of the wakeups by sound go away on the whole chip, two thirds of the work in
+Arch. Whether the cores then sleep deeper depends on [their deep sleep](#deep-sleep-of-the-cores), which is
+off by default: without it there is less work, but no deeper state.
+
+To compare on the phone: on battery, music on, over SSH, screen dark for 20 s.
+
+```sh
+eidolon-power measure 60                       # "sound: blocks of 4096 frames, 12 a second"
+systemctl --user stop eidolon-sound-rest
+eidolon-power measure 60                       # "sound: blocks as the programs ask"
+systemctl --user start eidolon-sound-rest
+```
+
+Compare "all cores together woke ... times a second", "CPU load" and "battery draw".
+
 ## Real-time clock boost
 
 The daemon sets `kernel.sched_util_clamp_min_rt_default` to 0 (Android does the

@@ -1283,6 +1283,7 @@ exec(open("{self.p.t}/code").read())' "$@" """)
                     self.p.put(f"{cpu}/cpu{c}/cpuidle/state{i}/time", us)
                     self.p.put(f"{cpu}/cpu{c}/cpuidle/state{i}/usage", n)
         states(0, 0, 0)
+        self.p.put("users/1000/eidolon-sound-rest", "blocks of 4096 frames, 12 a second")
         (self.p.t / "log").write_text("")
         tmp = self.p.t / "tmp"
         tmp.mkdir()
@@ -1294,6 +1295,7 @@ exec(open("{self.p.t}/code").read())' "$@" """)
         self.assertIn("cores asleep: deep sleep off (governor qcom-cpu-lpm)", out)
         self.assertIn("  WFI, 2 cores: 60.0 % of the time, 100 times a second", out)
         self.assertIn("  cluster1-c4, 1 cores: 30.0 % of the time, 50 times a second", out)
+        self.assertIn("  all cores together woke 200 times a second\nsound: blocks of 4096 frames, 12 a second\n", out)
 
     def test_memory_bus_is_not_pinned_at_top_while_it_runs(self) -> None:
         d = "sys/devices/system/cpu/bus_dcvs/DDR"

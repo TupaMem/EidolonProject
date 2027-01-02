@@ -58,6 +58,10 @@ usb_headset = "off"      # "on": a USB headset takes the call. Through the DSP, 
 # core (sun-thermal.dtsi); below that Android limits from user space, and so do
 # we. The temperatures are our choice. dark_level 3 was measured on 2026-12-23:
 # 565 mW against 785 without it (docs/POWER.md).
+# Sound (eidolon-sound-rest.py; docs/SOUND.md, "In the dark").
+[sound]
+dark_block = 4096        # frames of music at once while the screen is dark: 12 wakeups a second in place of 23 or 47; up to 8192, 0: never
+
 [power]
 gpu = "kgsl-3d0"
 zones = ["cpu-*", "cpuss-*", "gpuss-*"]   # thermal zone types that count as the chip

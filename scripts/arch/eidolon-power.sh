@@ -1297,9 +1297,14 @@ idle_states() {  # a line for each core and idle state: its name, microseconds, 
 new_idle() {  # BEFORE AFTER SECONDS: the states' share of the cores that have them
     awk -v s="$3" '
         NR == FNR { t[$1] = $3; u[$1] = $4; next }
-        $1 in t { if (!($2 in c)) names[++n] = $2; c[$2]++; dt[$2] += $3 - t[$1]; du[$2] += $4 - u[$1] }
+        $1 in t { if (!($2 in c)) names[++n] = $2; c[$2]++; dt[$2] += $3 - t[$1]; du[$2] += $4 - u[$1]; all += $4 - u[$1] }
         END { for (i = 1; i <= n; i++) { k = names[i]
-            printf "  %s, %d cores: %.1f %% of the time, %d times a second\n", k, c[k], dt[k] / 1e4 / s / c[k], du[k] / s + 0.5 } }' "$1" "$2"
+            printf "  %s, %d cores: %.1f %% of the time, %d times a second\n", k, c[k], dt[k] / 1e4 / s / c[k], du[k] / s + 0.5 }
+            if (n) printf "  all cores together woke %d times a second\n", all / s + 0.5 }' "$1" "$2"
+}
+sound_says() {  # how big the blocks of sound are, in the words of eidolon-sound-rest (docs/SOUND.md)
+    local f
+    for f in "$USERS"/*/eidolon-sound-rest; do [ -f "$f" ] && [ ! -L "$f" ] && rd "$f" && echo "sound: $V"; done
 }
 cores() {  # is the deep sleep of the cores allowed
     local g=""
@@ -1343,6 +1348,7 @@ measure() {  # SECONDS [NAME]
         echo "${pol[$i]##*/}: average $((${fsum[$i]:-0} / n)) MHz, at most $((V / 1000)), $p"
     done
     cores; new_idle "$w/ia" "$w/ib" "$((NOW - began))"
+    sound_says
     echo "CPU/GPU: average $((t_sum / n)) C, highest $t_max C"
     battery_temp; echo "battery: $T C"
     if [ "$p_n" -gt 0 ]; then echo "battery draw: average $((p_sum / p_n)) mW"; else echo "battery draw: no reading"; fi
