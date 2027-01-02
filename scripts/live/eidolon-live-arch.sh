@@ -807,19 +807,16 @@ ssh $SSH_OPTS -o ConnectTimeout=5 "root@$PHONE_ADDR" 'dmesg | grep -o "eidolon-c
 say "another window: bash scripts/live/eidolon-ssh.sh (plain ssh warns that the host key changed)"
 share_internet
 # Android for the container, so the install needs no step by hand: the images
-# this PC has, else built from the LineageOS zip. EIDOLON_ANDROID=0 skips it.
+# this PC has, else built from the LineageOS zip (make_android_images; with
+# Google's services, EIDOLON_GAPPS=0: without). EIDOLON_ANDROID=0 skips it.
 android_images() {
     local d zip
     for d in "${EIDOLON_ANDROID_IMAGES_DIR:-$WORK/android-images}" "$HOME/.cache/eidolon/android-images"; do
         [ ! -f "$d/SHA256SUMS" ] || break
     done
-    if [ ! -f "$d/SHA256SUMS" ]; then
-        d="${EIDOLON_ANDROID_IMAGES_DIR:-$WORK/android-images}"
-        zip="${EIDOLON_LINEAGE_ZIP:-$(ls -t "$WORK"/lineage-zip/lineage-*-dodge-signed.zip 2>/dev/null | head -n 1)}"
-        [ -f "$zip" ] || { say "no LineageOS zip for the Android images"; return 1; }
-        say "Android images from $(basename "$zip") (a few minutes)"
-        bash "$REPO/scripts/host/eidolon-android-images.sh" "$zip" "$d" || return 1
-    fi
+    [ -f "$d/SHA256SUMS" ] || d="${EIDOLON_ANDROID_IMAGES_DIR:-$WORK/android-images}"
+    zip="${EIDOLON_LINEAGE_ZIP:-$(ls -t "$WORK"/lineage-zip/lineage-*-dodge-signed.zip 2>/dev/null | head -n 1)}"
+    make_android_images "$d" "$zip" || return 1
     # shellcheck disable=SC2086
     put_android_images "$d" ssh $SSH_OPTS "root@$PHONE_ADDR" || return 1
     # A phone that is installed already (a second run): its container starts now.

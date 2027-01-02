@@ -68,6 +68,15 @@ class InstallShTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("engine device=oneplus-dodge kernel=50287829427 nopull=1 args=123", r.stdout)
 
+    def test_google_s_services_can_be_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            t = fake_tree(Path(d))
+            (t / "scripts/live/eidolon-live-arch.sh").write_text('echo "gapps=${EIDOLON_GAPPS-unset}"\n')
+            env = bin_dir(Path(d), fastboot="exit 0\n")
+            for args, want in ((["--no-gapps"], "gapps=0"), ([], "gapps=unset")):
+                r = run(["bash", str(t / "install.sh"), "--device", "oneplus-dodge", *args], env)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stderr)
+
     def test_unknown_phone_is_not_booted(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             t = fake_tree(Path(d))

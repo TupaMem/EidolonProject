@@ -77,7 +77,12 @@ that profile's boot engine (for the OnePlus 13,
 PC with your SSH key, builds the boot image, `fastboot boot`s it and opens
 SSH. It asks before it shares the PC's internet with the phone and, once, before it opens a
 firewall port. `./install.sh --help` lists its switches: `--device NAME`,
-`--kernel lineage|rebuilt|RUN_ID`, `--run RUN_ID`, `--build-only`.
+`--kernel lineage|rebuilt|RUN_ID`, `--run RUN_ID`, `--no-gapps`, `--build-only`.
+
+The small Android for apps comes with Google's Play services and Play Store, which your PC downloads from
+MindTheGapps (0.5 GB, once); `--no-gapps` leaves them out. Google does not certify this device: what
+that means and how to register it is in
+[`docs/ANDROID_APPS.md`](docs/ANDROID_APPS.md#googles-services).
 
 Everything else happens on the phone, in the installer on its screen: Wi-Fi,
 package sets, your account. The phone downloads Arch packages from the
@@ -106,6 +111,7 @@ Optional switches:
 | `EIDOLON_BOOT` | `direct` (default) or `kexec` (the older stage 1 path) |
 | `EIDOLON_ROOT_IN_IMAGE` | `0` (default), `auto` or `1`: the root over USB or inside the image |
 | `EIDOLON_KERNEL=lineage` | LineageOS's own kernel instead of the newest rebuilt one (the default; not tried with direct boot) |
+| `EIDOLON_GAPPS=0` | as `--no-gapps`: Android without Google's services (a path: the MindTheGapps zip from there) |
 | `EIDOLON_COPROC=0` | do not start the DSPs at boot |
 | `EIDOLON_EFS=0` | no storage driver at all; the modem only by hand from a backup (default `1`: the phone's own EFS partitions read-only, modem at boot) |
 | `EIDOLON_ROOT_TRIM=0`, `EIDOLON_EROFS_OPTS` | keep the root whole; other erofs options |
