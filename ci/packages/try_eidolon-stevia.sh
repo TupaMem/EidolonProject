@@ -63,8 +63,8 @@ fi
 
 cd "$HOME"
 W=480 H=1056 LOG="$HOME/stevia.log"
-printf '%s\n' "output * resolution ${W}x$H scale 1" "output * bg #202020 solid_color" "xwayland disable" "default_border none" > sway.conf
-WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway -c sway.conf > sway.log 2>&1 &
+printf '%s\n' "output * mode --custom ${W}x$H@60Hz" "output * scale 1" "output * bg #202020 solid_color" "xwayland disable" "default_border none" > sway.conf
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway -d -c sway.conf > sway.log 2>&1 & sway=$!
 for _ in $(seq 50); do s="$(ls /run/try/wayland-[0-9] 2>/dev/null || true)"; [ -n "$s" ] && break; sleep 0.2; done
 export WAYLAND_DISPLAY="${s##*/}" GDK_BACKEND=wayland
 SWAYSOCK="$(ls /run/try/sway-ipc.*)"; export SWAYSOCK
@@ -87,10 +87,10 @@ keys() { # COLUMNS, then the keys on stdin
 }
 run() { # NAME LANGUAGES COLUMNS, then the keys on stdin
     gsettings set org.gnome.desktop.input-sources sources "$2"
-    POS_DEBUG=force-completion G_MESSAGES_DEBUG=all phosh-osk-stevia > "$LOG" 2>&1 & osk=$!
+    POS_DEBUG=force-completion G_MESSAGES_DEBUG="pos-app pos-input-surface pos-input-method pos-completer-manager pos-completer-hunspell" phosh-osk-stevia > "$LOG" 2>&1 & osk=$!
     for _ in $(seq 50); do busctl --user status sm.puri.OSK0 >/dev/null 2>&1 && break; sleep 0.2; done
     sleep 6   # longer than it waits for Wayland protocols before it gives up
-    kill -0 $osk || { cat "$LOG"; exit 1; }
+    kill -0 $osk || { tail -n 30 "$LOG"; kill -0 $sway && echo "sway runs" || { wait $sway || echo "sway ended: $?"; }; tail -n 40 sway.log; exit 1; }
     echo "$1: up, before a text field: $(visible)"
     zenity --entry --text "$1" > "$1.txt" 2>/dev/null & z=$!
     sleep 3
