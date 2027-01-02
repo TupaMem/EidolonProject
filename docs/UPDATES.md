@@ -10,7 +10,7 @@ on a phone yet: tests with a stand-in for pacman and GitHub (`tests/test_update.
 | our packages (`eidolon-*`) | the release `eidolon-packages`, made by CI on `main`, checked against its `SHA256SUMS` | the same, in the same `pacman -Syu` |
 | the small Android's binaries | the release named in `android-tools.lock` | the same, after a new `eidolon-android` (`eidolon-android-fetch`) |
 | the shell | git | its own `update.sh`, after the system: its Hyprland plugin is built for the installed Hyprland |
-| kernel and modules, start-up (`ci/live`, `ci/boot`), system scripts (`scripts/arch`), profiles, Android's images | this repository | a new image from the PC: `scripts/live/eidolon-live-arch.sh` |
+| kernel and modules, start-up (`ci/live`, `ci/boot`), system scripts (`scripts/arch`), profiles, Android's images with [Google's services](ANDROID_APPS.md#googles-services) | this repository and, for those, MindTheGapps | a new image from the PC: `scripts/live/eidolon-live-arch.sh` |
 
 Arch and our packages go in one transaction on purpose. Ours are built against the Arch
 of that day, and an update of only one side is a partial upgrade, which Arch does not
