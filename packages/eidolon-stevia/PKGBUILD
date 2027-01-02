@@ -1,12 +1,13 @@
 # Stevia, Phosh's on-screen keyboard, from upstream's main branch for compositors other
 # than phoc (Hyprland, sway): 0.59.0 builds its keyboard only when phoc's private
-# zphoc_device_state_v1 protocol is there, and upstream's commit 1172fdc of 2026-11-16
-# ("hw-tracker: Don't require phoc's device state protocol") made it optional. Drop this
-# package for Arch Linux ARM's stevia once a release after 0.59.0 carries that commit.
-# Generic: nothing here is about one phone. hyprphone uses it with
-# `hyprphone-keyboard use stevia`.
-# Build on the phone itself: bash scripts/live/eidolon-phone-makepkg.sh eidolon-stevia
-# Built and run in sway on x86_64 (Ubuntu) on 2026-12-22; NOT BUILT ON ARCH OR A PHONE YET.
+# zphoc_device_state_v1 protocol is there, and upstream's commit 1172fdc ("hw-tracker:
+# Don't require phoc's device state protocol") made it optional. No release carries it yet
+# (looked on 2027-01-02, 0.59.0 was the newest). Drop this package for Arch Linux ARM's
+# stevia once one does: hyprphone takes a stevia from 0.60 on by itself.
+# Generic: nothing here is about one phone. In the installer it comes with the Hyprland set
+# (packages_for in eidolon-installer.sh), where hyprphone makes it the keyboard of a new install.
+# CI builds it (eidolon-packages.yml); ci/packages/try_eidolon-stevia.sh types with it in a
+# headless sway. NOT RUN ON A PHONE YET.
 pkgname=eidolon-stevia
 _commit=2160702a0e47d7f1a2090071061ba2475e5bc297 # main of 2026-12-20, 35 commits after 0.59.0
 pkgver=0.59.0.r35.g2160702
@@ -24,7 +25,9 @@ makedepends=(git glib2-devel gmobile meson ninja pkgconf wayland-protocols)
 optdepends=('hunspell-en_us: English word completion'
             'hunspell-ru: Russian word completion'
             'presage: another word completer')
-source=("stevia::git+https://gitlab.gnome.org/World/Phosh/stevia.git#commit=$_commit")
+# Upstream's own mirror on GitHub, where CI and the phone get our packages from anyway; the
+# commit's hash says that it is the same source.
+source=("stevia::git+https://github.com/PhoshMobi/stevia.git#commit=$_commit")
 sha256sums=('SKIP')
 
 build() {

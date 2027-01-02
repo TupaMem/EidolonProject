@@ -11,6 +11,9 @@
 # a folder in packages/; its dependencies come from the repositories, makepkg
 # runs as an unprivileged user.
 #
+# With TRY=1 a package that has a ci/packages/try_NAME.sh is then installed
+# there and tried out by it, in the same chroot as root; its failure fails the run.
+#
 # Output (ARTIFACT_DIR): the packages, SHA256SUMS, BUILD_INFO and, for a
 # package built from Mesa, Mesa's license text (MESA-LICENSE).
 set -Eeuo pipefail
@@ -94,6 +97,15 @@ for n in "$@"; do
     lic="$(ls "$R/home/eidolonbuild/$n"/src/mesa-*/docs/license.rst 2>/dev/null | head -n 1 || true)"
     [ -z "$lic" ] || cp -- "$lic" "$OUT/MESA-LICENSE"
 done
+
+if [ "${TRY:-}" = 1 ]; then
+    for n in "$@"; do
+        [ -f "$REPO/ci/packages/try_$n.sh" ] || continue
+        echo "[*] trying $n"
+        install -m 0755 "$REPO/ci/packages/try_$n.sh" "$R/root/try.sh"
+        in_root bash /root/try.sh /home/eidolonbuild/"$n"/*.pkg.tar.*
+    done
+fi
 
 (cd "$OUT" && sha256sum -- *.pkg.tar.* > SHA256SUMS)
 {

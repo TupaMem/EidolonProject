@@ -22,6 +22,7 @@ on:
       - packages/eidolon-calls/**
       - packages/eidolon-rmnet/**
       - packages/eidolon-sensors/**
+      - packages/eidolon-stevia/**
       - packages/eidolon-update/**
       - packages/eidolon-modemmanager/**
       - ci/boot/eidolon-lp.c
@@ -58,9 +59,11 @@ jobs:
 
       - name: Build in Arch Linux ARM
         # shellcheck disable=SC2086 # a list; the script checks each name
-        run: sudo -E bash ci/packages/build_eidolon_packages.sh ${ONLY:-eidolon-turnip-kgsl eidolon-aquamarine eidolon-lp eidolon-android eidolon-android-window eidolon-bluetooth eidolon-calls eidolon-rmnet eidolon-modemmanager eidolon-sensors eidolon-mobile-config-firefox eidolon-update}
+        run: sudo -E bash ci/packages/build_eidolon_packages.sh ${ONLY:-eidolon-turnip-kgsl eidolon-aquamarine eidolon-lp eidolon-android eidolon-android-window eidolon-bluetooth eidolon-calls eidolon-rmnet eidolon-modemmanager eidolon-sensors eidolon-stevia eidolon-mobile-config-firefox eidolon-update}
         env:
           ONLY: ${{ inputs.packages }}
+          # Programs are tried out only in a run for named packages: the release does not wait for it.
+          TRY: ${{ inputs.packages && '1' || '' }}
           PKG_WORKSPACE: ${{ runner.temp }}/pkg-ws
           ARTIFACT_DIR: ${{ runner.temp }}/pkg-out
 
@@ -105,6 +108,8 @@ jobs:
             echo "with packages/eidolon-modemmanager/downstream-ipa.patch of the same commit."
             echo "eidolon-sensors is iio-sensor-proxy and libssc (both GPL-3.0-or-later) with the patches in"
             echo "packages/eidolon-sensors of the same commit; their sources are named in its PKGBUILD."
+            echo "eidolon-stevia is Phosh's on-screen keyboard Stevia (GPL-3.0-or-later), unchanged, from the"
+            echo "commit of https://gitlab.gnome.org/World/Phosh/stevia that its PKGBUILD names."
             echo "eidolon-mobile-config-firefox is postmarketOS's mobile-config-firefox (MPL-2.0)."
             echo "eidolon-lp, eidolon-android, eidolon-android-window, eidolon-bluetooth, eidolon-calls, eidolon-rmnet and eidolon-update are the Eidolon Project's own sources (no license yet)."
           } > rel/NOTICE

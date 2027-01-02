@@ -334,9 +334,12 @@ packages_for() {
         set_available "$p" || die "package set $id needs a package this image does not carry"
         pkgs="$pkgs $p"
     done
-    # Added here, not in the set: the set shows also where the image lacks it.
+    # Added here, not in the set: the set shows also where the image lacks them.
+    # Stevia is hyprphone's keyboard, with its dictionaries for word suggestions;
+    # hyprphone builds a keyboard of its own and uses that one without Stevia.
     case " $pkgs " in *" hyprland "*)
-        ! set_available eidolon-aquamarine || pkgs="$pkgs eidolon-aquamarine" ;;
+        ! set_available eidolon-aquamarine || pkgs="$pkgs eidolon-aquamarine"
+        ! set_available eidolon-stevia || pkgs="$pkgs eidolon-stevia hunspell-en_us hunspell-ru" ;;
     esac
     printf '%s\n' "${pkgs# }"
 }
