@@ -108,8 +108,9 @@ jobs:
             echo "with packages/eidolon-modemmanager/downstream-ipa.patch of the same commit."
             echo "eidolon-sensors is iio-sensor-proxy and libssc (both GPL-3.0-or-later) with the patches in"
             echo "packages/eidolon-sensors of the same commit; their sources are named in its PKGBUILD."
-            echo "eidolon-stevia is Phosh's on-screen keyboard Stevia (GPL-3.0-or-later), unchanged, from the"
-            echo "commit of https://gitlab.gnome.org/World/Phosh/stevia that its PKGBUILD names."
+            echo "eidolon-stevia is Phosh's on-screen keyboard Stevia (GPL-3.0-or-later) with gmobile"
+            echo "(LGPL-2.1-or-later) linked in, both unchanged, from the commits of"
+            echo "https://gitlab.gnome.org/World/Phosh/stevia and .../gmobile that its PKGBUILD names."
             echo "eidolon-mobile-config-firefox is postmarketOS's mobile-config-firefox (MPL-2.0)."
             echo "eidolon-lp, eidolon-android, eidolon-android-window, eidolon-bluetooth, eidolon-calls, eidolon-rmnet and eidolon-update are the Eidolon Project's own sources (no license yet)."
           } > rel/NOTICE

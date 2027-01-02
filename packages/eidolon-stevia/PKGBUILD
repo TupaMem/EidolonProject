@@ -9,28 +9,35 @@
 # CI builds it (eidolon-packages.yml); ci/packages/try_eidolon-stevia.sh types with it in a
 # headless sway. NOT RUN ON A PHONE YET.
 pkgname=eidolon-stevia
+# Arch Linux ARM has no gmobile (Phosh's small helper library, LGPL-2.1+): it is linked in.
+_gmobile=ee063f756afe51498801863412762a525fa552e0 # 0.7.5
 _commit=2160702a0e47d7f1a2090071061ba2475e5bc297 # main of 2026-12-20, 35 commits after 0.59.0
 pkgver=0.59.0.r35.g2160702
 pkgrel=1
 pkgdesc="Stevia on-screen keyboard (Phosh) from upstream main, for compositors without phoc"
 arch=(aarch64 x86_64)
 url="https://gitlab.gnome.org/World/Phosh/stevia"
-license=(GPL-3.0-or-later)
+license=(GPL-3.0-or-later LGPL-2.1-or-later)
 provides=(stevia)
 conflicts=(stevia)
-# Arch Linux ARM's stevia 0.59.0-1 depends on the same.
 depends=(cairo dconf feedbackd glib2 glibc gnome-desktop gst-plugins-base-libs gstreamer gtk3 hunspell
          json-glib libgcc libhandy libsoup3 pango systemd-libs wayland)
-makedepends=(git glib2-devel gmobile meson ninja pkgconf wayland-protocols)
+makedepends=(git glib2-devel meson ninja pkgconf wayland-protocols)
 optdepends=('hunspell-en_us: English word completion'
             'hunspell-ru: Russian word completion'
             'presage: another word completer')
 # Upstream's own mirror on GitHub, where CI and the phone get our packages from anyway; the
-# commit's hash says that it is the same source.
-source=("stevia::git+https://github.com/PhoshMobi/stevia.git#commit=$_commit")
-sha256sums=('SKIP')
+# commits' hashes say that it is the same source.
+source=("stevia::git+https://github.com/PhoshMobi/stevia.git#commit=$_commit"
+        "gmobile::git+https://github.com/PhoshMobi/gmobile.git#commit=$_gmobile")
+sha256sums=('SKIP' 'SKIP')
 
 build() {
+    arch-meson gmobile build-gmobile --prefix "$srcdir/gm" --libdir lib -Dexamples=false -Dtests=false \
+        -Dintrospection=false -Dvapi=false -Dhwdb=false
+    meson install -C build-gmobile
+    rm -f gm/lib/libgmobile.so* # only the static one is left to link
+    export PKG_CONFIG_PATH="$srcdir/gm/lib/pkgconfig"
     arch-meson stevia build -Dtests=false -Dgtk_doc=false -Dman=false -Duim=disabled -Dgovarnam=disabled
     meson compile -C build
 }
