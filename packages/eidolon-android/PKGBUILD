@@ -5,7 +5,7 @@ pkgname=eidolon-android
 replaces=('op13-android')
 conflicts=('op13-android')
 pkgver=0.1
-pkgrel=37
+pkgrel=38
 pkgdesc="Run the Halium GSI as an LXC container on the OnePlus 13, with LineageOS's vendor from super (untested)"
 arch=(aarch64 x86_64)
 url="https://github.com/TupaMem/EidolonProject"
@@ -18,18 +18,18 @@ optdepends=('pipewire-audio: Arch sound through Android (eidolon-sound.service)'
 source=(eidolon-android-mounts eidolon-android-binder eidolon-android-mini eidolon-audio-volume eidolon-wait
         init.eidolon.rc profile-qcom.conf pre-init-qcom.sh profile-waydroid-x86_64.conf android-tools.lock config eidolon-android.service
         eidolon-android-selabel.c eidolon-android-netd.c trim.list
-        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android eidolon-apk.desktop eidolon-android-mini.service eidolon-android-apps.service eidolon-android-notify.service eidolon-android-com.android.documentsui.desktop com.android.documentsui.png eidolon-android-com.android.settings.desktop com.android.settings.png eidolon-android-org.lineageos.audiofx.desktop org.lineageos.audiofx.png eidolon-android-org.lineageos.recorder.desktop org.lineageos.recorder.png eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf eidolon-mic.service)
+        eidolon-android-ctl eidolon-android-ctl.socket eidolon-android-ctl@.service eidolon-android-app eidolon-android eidolon-apk.desktop eidolon-android-mini.service eidolon-android-apps.service eidolon-android-notify.service eidolon-android-com.android.documentsui.desktop com.android.documentsui.png eidolon-android-com.android.settings.desktop com.android.settings.png eidolon-android-org.lineageos.audiofx.desktop org.lineageos.audiofx.png eidolon-android-org.lineageos.recorder.desktop org.lineageos.recorder.png eidolon-sound.service eidolon-sound.tmpfiles eidolon-sound.pipewire.conf eidolon-sound.wireplumber.conf eidolon-mic.service eidolon-headset.service eidolon-headset.py)
 # tools/pkg-sums.py writes these after a change.
 sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             '36ae0d1714c1364c300fb9be89933a7a5451ae1b7c65726abc1baa5800179b8a'
-            '03c6922d3c26982818bf0e37862ec562f09f66c20fa61ee47684f0b2811d2c5c'
-            '002a2ceb6bb3a044a91d1b15b2f350e980e75d8fbbcd468aba309477a23ce8b7'
+            'f503377b492d19068d6cb1fa1e47397249eae5dee1fd0d8efff32336dfa0c851'
+            '82bcfb146286d82c80aaad683bb5ff8d57b425a28421e494d2aa7a7aa1592e1f'
             '959de9b66361e33aa30315e2015661e84f1f3907a899422814d5769e024120a3'
             '93f5dbe7e91f802c63b8b14f3972f317c465949187f997957121070dcf29a761'
-            'e93a667dd791cc332c6823eab4d6353c82c65314046565c9586ece1ac5d97950'
+            '83c83a879379be8050e0a07e4ced6707516a7179d86e25254522c1aa2ab22ab9'
             '2bf775c0e8fa0f798da356c829e0f7b9bd81dc65d3d32cba7a6af1e14b5422ee'
             'c5376e1fee587b877ca567d5bb32fecda6b6206496618c62b210afe092c28f5c'
-            '047bd4c47e55d9c8d7f0e993ff1b49613894614e0c759b26ea8cfc3440dd19d5'
+            'd6ebad048e905b1f96af4968f5acbb52f3faf7397ae68cb399de7e908f810051'
             '4f3d4c9abffd7125fffeecc32e51a874e38fabdd076b17aa2c30f482be1b1577'
             '9e59eb747378b5e2a9e0d23d167ade080cea9811cd27bf16ea39678009b2fc0f'
             '3ee6d878a207964aff10c88f27650b5e615008dc8d9c376aa0b7d03f01c16947'
@@ -56,7 +56,9 @@ sha256sums=('a966a797b31771000ad352df8a7a6526d92520276d8827cdbfd092b0f3d57fb7'
             'c12f7b51e72991c6a7a862bc3c3271807c3ce724d25f6ad29675af1bd9770023'
             '8b7c29bac6e261ca0a0ebc6fe3b67dee9525fea296432bb8b2278250383393b9'
             '9f5ef8f44118fe708fc146f710ae695ab961b7387fb08fa6957b2d0dd544a65c'
-            'c8920e6f9282209f69f8024f3f7c7867c55325bfafc945262130eead9ae48831')
+            'c8920e6f9282209f69f8024f3f7c7867c55325bfafc945262130eead9ae48831'
+            '6847fc87e8a18263bb78803b8182c306cceca427d43acda034581e09f1db1e81'
+            'a9c2c1a8fa0376372400fb115b48ec0ee99e2a4e5f46fd72cd7ba5fbf70ce642')
 
 build() {
     # For Android's bionic, not this system: no libc, raw system call.
@@ -97,6 +99,9 @@ package() {
     ln -s ../eidolon-sound.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants/"
     install -Dm644 eidolon-mic.service "$pkgdir/usr/lib/systemd/system/eidolon-mic.service"
     ln -s ../eidolon-mic.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants/"
+    install -Dm644 eidolon-headset.py "$pkgdir/usr/lib/eidolon/eidolon-headset.py"
+    install -Dm644 eidolon-headset.service "$pkgdir/usr/lib/systemd/system/eidolon-headset.service"
+    ln -s ../eidolon-headset.service "$pkgdir/usr/lib/systemd/system/eidolon-android-mini.service.wants/"
     install -Dm644 eidolon-sound.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/eidolon-sound.conf"
     install -Dm644 eidolon-sound.pipewire.conf "$pkgdir/usr/share/pipewire/pipewire.conf.d/50-eidolon-sound.conf"
     install -Dm644 eidolon-sound.wireplumber.conf "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/50-eidolon-sound.conf"

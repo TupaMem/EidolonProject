@@ -14,12 +14,10 @@ GNOME Calls' buttons for the loudspeaker and the microphone), and next to it, on
 $XDG_RUNTIME_DIR/eidolon-call.json is there while a call has the sound, with the same values, for
 shells and scripts that would rather look at a file.
 """
-import fcntl
 import json
 import os
 import signal
 import socket
-import struct
 import sys
 import tomllib
 from pathlib import Path
@@ -28,20 +26,13 @@ PROFILE = Path(os.environ.get("EIDOLON_PROFILE", "/usr/lib/eidolon/profile"))
 SOCKET = os.environ.get("EIDOLON_CALL_SOCKET", "/run/eidolon-call-audio.sock")
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "eidolon/call-volume.json"
-SYS = Path(os.environ.get("EIDOLON_SYS", "/sys"))
-DEV = Path(os.environ.get("EIDOLON_DEV", "/dev"))
+JACK = Path(os.environ.get("EIDOLON_HEADSET", "/run/eidolon-headset/jack"))
 PROC = Path(os.environ.get("EIDOLON_PROC", "/proc"))
 
 # MMCallState: dialling, ringing at the other end, talking, held. The network's own tones are
 # sound of the call too, so it starts with the dialling.
 SOUNDING = {1, 2, 4, 5}
 OVER = 7
-
-# linux/input-event-codes.h
-EV_SYN, EV_SW = 0, 5
-SW_HEADPHONE_INSERT, SW_MICROPHONE_INSERT = 2, 4
-EVENT = struct.Struct("@llHHi")
-EVIOCGSW = 0x8001451B   # one byte of switches
 
 
 def log(text):
@@ -61,63 +52,28 @@ def settings():
 
 
 class Headsets:
-    """What is plugged in. The switches of the sound card's jack are open only during a call: they
-    also report the buttons of a headset, which would wake a sleeping phone for nobody."""
-    def __init__(self, usb, changed, watch, unwatch):
-        self.usb, self.changed, self.watch, self.unwatch = usb, changed, watch, unwatch
-        self.jacks = {}   # fd: [bits, watch]
+    """What is plugged in. eidolon-headset looks after the jack, for the music too, and says in
+    JACK what is in it: "headset", "headphones" or nothing. Without it a call knows no headset."""
+    def __init__(self, usb, changed, watch):
+        self.usb, self.changed, self.watch = usb, changed, watch
+        self.unwatch = None
 
     def open(self):
-        for node in sorted((SYS / "class/input").glob("event*")):
-            try:
-                bits = int((node / "device/capabilities/sw").read_text().split()[-1], 16)
-                if not bits >> SW_HEADPHONE_INSERT & 1:
-                    continue
-                fd = os.open(DEV / "input" / node.name, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-            except (OSError, ValueError, IndexError) as e:
-                if not isinstance(e, (FileNotFoundError, IndexError)):
-                    log(f"{node.name}: {e}")
-                continue
-            now = 0
-            try:
-                now = fcntl.ioctl(fd, EVIOCGSW, b"\0")[0]
-            except OSError as e:
-                log(f"{node.name}: {e}")
-            self.jacks[fd] = [now, self.watch(fd, self.read)]
+        self.unwatch = self.watch(JACK, self.changed)
 
     def close(self):
-        for fd, (_, w) in self.jacks.items():
-            self.unwatch(w)
-            os.close(fd)
-        self.jacks.clear()
-
-    def read(self, fd):
-        """False: the device is gone, and its watch with it."""
-        jack, said, there = self.jacks[fd], False, True
-        while there:
-            try:
-                data = os.read(fd, EVENT.size * 32)
-            except BlockingIOError:
-                break
-            except OSError:
-                data = b""
-            if not data:
-                del self.jacks[fd]
-                os.close(fd)
-                said, there = True, False
-            for *_, kind, code, value in EVENT.iter_unpack(data[:len(data) // EVENT.size * EVENT.size]):
-                if kind == EV_SW and code in (SW_HEADPHONE_INSERT, SW_MICROPHONE_INSERT):
-                    jack[0] = jack[0] & ~(1 << code) | bool(value) << code
-                    said = True
-        if said:
-            self.changed()
-        return there
+        if self.unwatch:
+            self.unwatch()
+        self.unwatch = None
 
     def now(self):
         """The route of what is plugged in, or None."""
-        for bits, _ in self.jacks.values():
-            if bits >> SW_HEADPHONE_INSERT & 1:
-                return "headset" if bits >> SW_MICROPHONE_INSERT & 1 else "headphones"
+        try:
+            jack = JACK.read_text().strip()
+        except OSError:
+            jack = ""
+        if jack in ("headset", "headphones"):
+            return jack
         if self.usb:
             for card in sorted((PROC / "asound").glob("card[0-9]*")):
                 # Only with a microphone: without one it is a DAC or a dock.
@@ -452,16 +408,16 @@ def main():
                 session.emit_signal(None, PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                                     GLib.Variant("(sa{sv}as)", (name, new, [])))
 
-    def watch(fd, read):
-        # The device that is gone would be readable for ever.
-        return GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, fd, GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR,
-                                     lambda f, _: read(f))
+    def watch(path, function):   # only during a call; gives what ends it
+        monitor = Gio.File.new_for_path(str(path)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        monitor.connect("changed", lambda *_: function())
+        return monitor.cancel
 
     def later(seconds, function):
         GLib.timeout_add_seconds(seconds, lambda: function() and False)
 
     conf = settings()
-    headsets = Headsets(conf.get("usb_headset", "off") == "on", lambda: audio.jack(), watch, GLib.source_remove)
+    headsets = Headsets(conf.get("usb_headset", "off") == "on", lambda: audio.jack(), watch)
     audio = CallAudio(conf, Bridge(), headsets, changed, later)
 
     if headsets.usb:   # no switch says it; while a call holds the phone awake a look costs nothing

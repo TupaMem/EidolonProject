@@ -14,6 +14,7 @@ sound server has, by hand.
 | PipeWire makes the sink "Phone" from this configuration and a tone comes out of the FIFO whole | real PipeWire 1.0.5 and WirePlumber 0.4 on a PC; Arch has newer ones |
 | WirePlumber leaves the phone's own card alone | its documentation; the card's name is a guess |
 | Units, start at boot, delay | read, not run |
+| A wired headset ([below](#headsets)) | service, Java and the call service with stand-ins for the jack and for Android's sound server (`tests/test_headset.py`). Not run on a phone |
 
 ## How it fits together
 
@@ -22,7 +23,9 @@ apps -> PipeWire, sink "Phone" (module pipe-tunnel)
           |  FIFO /run/eidolon-sound/out: s16le, stereo, 48 kHz
 eidolon-sound.service: eidolon-aaudio-sink inside Android
           |  AAudio
-audioserver -> vendor audio HAL -> ADSP -> speakers, USB headphones
+audioserver -> vendor audio HAL -> ADSP -> speakers, wired headset
+          ^
+eidolon-headset.service: what is in the jack
 ```
 
 - **Start.** `eidolon-android-mini.service` starts at boot and brings
@@ -33,18 +36,16 @@ audioserver -> vendor audio HAL -> ADSP -> speakers, USB headphones
   again; what comes meanwhile waits in the FIFO (1.4 s).
 - **Two clocks.** PipeWire's timer fills the FIFO, the sound chip empties it. The
   player makes 10 ms blocks a frame longer or shorter to keep about 50 ms there.
-- **Volume.** PipeWire's, in software. Android's own stays at 12 of 15
-  (`eidolon-audio-volume`).
+- **Volume.** PipeWire's, in software. Android's own stays at 12 of 15, in a wired
+  headset at 9 (`eidolon-audio-volume`).
 - **Headphones over Bluetooth** are a sink of BlueZ and do not come this way. They
   have the higher priority, so sound moves to them when they connect.
 - **The phone's card in ALSA** is hidden from WirePlumber: opening its raw PCMs
-  would get in the HAL's way. USB sound cards stay, so a USB DAC shows up twice,
-  as itself and behind "Phone".
+  would get in the HAL's way. USB sound cards stay
+  ([below](#headsets)).
 
 - **Phone calls** do not come this way either: the modem and the DSP have their own
   ([CALLS.md](CALLS.md)).
-- **A wired headset** is plugged in for Linux, but nobody tells Android, whose framework
-  would: its sound server stays on the speaker (from the sources, 2026-12-31).
 
 ## Microphone
 
@@ -53,9 +54,67 @@ which writes s16le mono 48 kHz into /run/eidolon-sound/in, PipeWire's source
 "Phone mic". Android's microphone is open only while something reads the
 source (`journalctl -t sh | grep microphone`).
 
+## Headsets
+
+| | Outside of a call | In a call ([CALLS.md](CALLS.md)) |
+| --- | --- | --- |
+| Wired, analog: USB-C to 3.5 mm without a chip, or USB-C earphones of that kind | through "Phone", since 2026-12-31 | yes |
+| USB with a sound chip | a sink of its own in PipeWire | off by default |
+| Bluetooth | a sink of BlueZ | not yet |
+
+**Wired.** The kernel's switches say what is plugged in, and on a phone Android's framework
+passes it on to the sound server. That framework does not run here, so sound and microphone
+stayed with the phone. The device alone is not enough either: the sound server has a media
+volume for each output, and one that nobody set is 0. So:
+
+- `eidolon-headset.service` waits at the sound card's input device "Headset Jack" and says
+  in `/run/eidolon-headset/jack` what is in it: `headset`, `headphones` or nothing.
+- While something is, `Headset` of `eidolon-apps.jar` runs in the small Android and has it
+  connected in the sound server (`AudioSystem.setDeviceConnectionState`, as Android's framework
+  does). Its end disconnects it, so a service that stops or crashes leaves the sound on the speaker.
+- The sound server moves music and microphone by itself. For a stream that plays, AAudio reports
+  "disconnected"; the player opens it anew, and what comes meanwhile waits in the FIFO. That is a
+  short gap, and the last moment that the old stream still held is lost. The microphone is opened
+  anew in the same way.
+- Out of the jack, sound goes on **from the speaker**. Android's players would pause; ours do not know.
+
+**How loud.** PipeWire has one volume for "Phone", whatever is plugged in. Under it Android's own is
+9 of 15 for a headset, the level up to which LineageOS counts it as safe on this chip's OnePlus
+phones (`config_safe_media_volume_index`, 18 of 30). At PipeWire's 100 % that is all there is; for
+more, `HEADSET_VOLUME=` up to 15 in `/etc/eidolon/android.conf`, then restart `eidolon-android-mini`.
+
+**Sleep.** Nothing here wakes the phone. The service has no timer, and in the kernel's sources the
+buttons of a headset are another input device ("Button Jack", `wcd-mbhc-v2.c`), which it does not
+open. Android's Java takes memory only while something is in the jack.
+
+**USB with a chip.** These are Linux's own: WirePlumber makes a sink and a source of them and ranks
+them above "Phone" and Bluetooth (from the source of its `alsa.lua`), so sound moves there when
+they are plugged in, unless another output was chosen by hand. Android is not told, or two would open one
+card. Not tried on the phone; it needs the port in host mode and the kernel's `snd-usb-audio`.
+
+### Try it
+
+```sh
+systemctl status eidolon-headset      # and with something plugged in:
+cat /run/eidolon-headset/jack
+journalctl -b -u eidolon-headset      # "Android: ok"
+```
+
+| What you see | What to turn |
+| --- | --- |
+| "no headset jack" in the journal | no input device with the switch 2 (`SW_HEADPHONE_INSERT`): `grep -B9 SW= /proc/bus/input/devices` |
+| The jack stays empty | the adapter has a chip of its own (`cat /proc/asound/cards` has a new card: see USB above), or the kernel did not take it: `dmesg \| grep -i mbhc`. Headphones of high impedance count as "lineout" there, and OnePlus's kernel does not report those |
+| `Android: error refused` | the HAL does not take the device: `eidolon-android-mini exec /system/bin/logcat -d -s APM_AudioPolicyManager AHAL_Module_QTI DeviceHalAidl` |
+| `Android: ok`, and silence | `eidolon.warning` in `eidolon-android-mini status`; `eidolon-android-mini exec /system/bin/dumpsys media.audio_policy`, the volume of `AUDIO_STREAM_MUSIC` for `AUDIO_DEVICE_OUT_WIRED_HEADSET` |
+| `Android: ok`, and still the speaker | the same `dumpsys`: "Available output devices" |
+| Sound and headset are gone after a crash of Android's sound server | its volumes went with it, the speaker's too: `systemctl restart eidolon-android-mini` |
+
+**Off:** `sudo systemctl mask --now eidolon-headset`, back with `unmask` and `start`. Then all sound
+stays with the phone, and a call does not know the headset either.
+
 ## Install
 
-Package `eidolon-android` 0.1-21 or newer with `android-tools` 8, Android's images
+Package `eidolon-android` 0.1-21 or newer with `android-tools` 8 (0.1-38 with 13 for a wired headset), Android's images
 in `/var/lib/eidolon/android/images`, and the user in the group `audio`
 (`eidolon-desktop` does that). Then a reboot, or:
 
@@ -69,7 +128,7 @@ wpctl status
 
 ## If it behaves differently on the phone
 
-First look: `eidolon-doctor` (rows `android` and `sound`), then
+First look: `eidolon-doctor` (rows `android` and `sound`, which names what is in the headset jack), then
 
 ```
 systemctl status eidolon-android-mini eidolon-sound

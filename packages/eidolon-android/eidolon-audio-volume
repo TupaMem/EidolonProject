@@ -5,10 +5,10 @@
 # registered by the time this runs.
 PATH=/system/bin
 dir="${0%/*}"
-why="$("$dir/eidolon-audio-init" 12 15 2>&1)" && exit 0
+why="$("$dir/eidolon-audio-init" 12 15 "$(getprop eidolon.headset_volume)" 2>&1)" && exit 0
 # The same two calls by number, only on the versions those numbers were
 # checked for (LineageOS 23.2 and 24.0: 19 and 20 of IAudioPolicyService);
-# on another Android they would be other calls.
+# on another Android they would be other calls. For the speaker alone: a headset stays silent.
 case "$(getprop ro.build.version.sdk)" in
     36|37) ;;
     *) echo "$why"; exit 1 ;;

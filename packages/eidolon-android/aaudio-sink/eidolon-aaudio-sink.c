@@ -246,7 +246,7 @@ static int record_fifo(int fd)
             say("read", got ? got : AAUDIO_ERROR_TIMEOUT);
             AAudioStream_close(mic);
             mic = NULL;
-            sleep(1);
+            if (got != AAUDIO_ERROR_DISCONNECTED) sleep(1);   /* else a headset came or went: on with its microphone */
             continue;
         }
         if (write(fd, buf, (size_t)got * sizeof(int16_t)) < 0 && errno != EAGAIN) return 1;

@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "packages/eidolon-calls"
-JAVA = ROOT / "packages/eidolon-android/apps/CallAudio.java"
+JAVA = [ROOT / "packages/eidolon-android/apps" / f"{n}.java" for n in ("CallAudio", "Headset", "Sound")]
 DIALING, RINGING_OUT, RINGING_IN, ACTIVE, HELD, WAITING, OVER = range(1, 8)
 CALL, OTHER = "/org/freedesktop/ModemManager1/Call/3", "/org/freedesktop/ModemManager1/Call/4"
 
@@ -36,7 +36,7 @@ def with_gi():
 
 
 def classes(folder):
-    files = [str(f) for f in sorted((ROOT / "tests/fake-android").rglob("*.java"))] + [str(JAVA)]
+    files = [str(f) for f in sorted((ROOT / "tests/fake-android").rglob("*.java"))] + [str(f) for f in JAVA]
     subprocess.run(["javac", "-d", str(folder), *files], check=True, capture_output=True)
 
 
@@ -239,51 +239,29 @@ class LogicTests(unittest.TestCase):
 
 
 class HeadsetTests(unittest.TestCase):
-    """The jack as the kernel shows it, with a FIFO for its events."""
+    """What eidolon-headset says is in the jack, and USB."""
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        t = Path(tmp.name)
+        self.t = Path(tmp.name)
         self.m = daemon()
-        self.m.SYS, self.m.DEV, self.m.PROC = t / "sys", t / "dev", t / "proc"
-        (t / "dev/input").mkdir(parents=True)
-        for n, sw in (("event2", "0"), ("event5", "8"), ("event7", "14")):   # 8: the alert slider's kind, 0x14: a jack
-            d = t / "sys/class/input" / n / "device/capabilities"
-            d.mkdir(parents=True)
-            (d / "sw").write_text(sw + "\n")
-            os.mkfifo(t / "dev/input" / n)
-        self.t, self.watched, self.changes = t, {}, 0
+        self.m.JACK, self.m.PROC = self.t / "jack", self.t / "proc"
+        self.watched = []
 
-        def changed():
-            self.changes += 1
-
-        def watch(fd, read):
-            self.watched[fd] = read
-            return fd
-        self.h = self.m.Headsets(True, changed, watch, self.watched.pop)
-
-    def event(self, w, *values):
-        os.write(w, b"".join(self.m.EVENT.pack(0, 0, *v) for v in values))
-        for fd, read in list(self.watched.items()):
-            if not read(fd):
-                del self.watched[fd]
+        def watch(path, function):
+            self.watched.append(path)
+            return lambda: self.watched.remove(path)
+        self.h = self.m.Headsets(True, None, watch)
 
     def test_jack(self):
         self.h.open()
-        self.assertEqual((len(self.watched), self.h.now()), (1, None))
-        w = os.open(self.t / "dev/input/event7", os.O_WRONLY)
-        self.event(w, (5, 2, 1), (5, 4, 1), (0, 0, 0))
-        self.assertEqual((self.h.now(), self.changes), ("headset", 1))
-        self.event(w, (1, 226, 1), (0, 0, 0))             # its button
-        self.assertEqual(self.changes, 1)
-        self.event(w, (5, 4, 0), (0, 0, 0))
-        self.assertEqual(self.h.now(), "headphones")
-        os.close(w)                                       # the sound card went with its DSP
-        for fd, read in list(self.watched.items()):
-            self.assertFalse(read(fd))
-            del self.watched[fd]
-        self.assertEqual((self.h.now(), self.h.jacks), (None, {}))
+        self.assertEqual((self.watched, self.h.now()), ([self.t / "jack"], None))   # nobody looks after it
+        for said, route in (("", None), ("headset\n", "headset"), ("headphones\n", "headphones"), ("x y\n", None)):
+            (self.t / "jack").write_text(said)
+            self.assertEqual(self.h.now(), route)
         self.h.close()
+        self.h.close()
+        self.assertEqual(self.watched, [])
 
     def test_usb(self):
         card = self.t / "proc/asound/card1"
@@ -313,16 +291,18 @@ class CallAudioTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.splitlines(), [x[7:] for x in r.stderr.splitlines() if x.startswith("audio: ")]
 
-    END = ["setParameters vsid=297816064;call_state=1", "setPhoneState 0 1000", "clearDevicesRole 14 1", "muteMicrophone false"]
+    HUSH = ["setStreamVolumeIndex 3 0 false 4", "setStreamVolumeIndex 3 0 false 8"]   # media in a headset, in a call
+    END = ["setParameters vsid=297816064;call_state=1", "setPhoneState 0 1000", "clearDevicesRole 14 1", "muteMicrophone false",
+           "setStreamVolumeIndex 3 9 false 4", "setStreamVolumeIndex 3 9 false 8"]
 
     def test_a_call_and_its_end(self):
         out, calls = self.talk("start 0x11C05000 earpiece 6", "stop")
         self.assertEqual(out, ["ready 9 6", "ok", "ok"])
-        self.assertEqual(calls, ["initStreamVolume 0 1 9", "setStreamVolumeIndex 0 6 false 1", "setDevicesRole 14 1 [1@]",
+        self.assertEqual(calls, [*self.HUSH, "initStreamVolume 0 1 9", "setStreamVolumeIndex 0 6 false 1", "setDevicesRole 14 1 [1@]",
                                  "muteMicrophone false", "setPhoneState 2 1000", "setParameters vsid=297816064;call_state=2", *self.END])
 
     def test_end_of_input_ends_the_call(self):
-        self.assertEqual(self.talk("start 0x11C05000 speaker 6")[1][-4:], self.END)
+        self.assertEqual(self.talk("start 0x11C05000 speaker 6")[1][-6:], self.END)
         self.assertEqual(self.talk()[1], [])              # ringing that nobody took
 
     def test_routes(self):
@@ -337,10 +317,17 @@ class CallAudioTests(unittest.TestCase):
         self.assertEqual([c.split("[")[1] for c in calls if "setDevicesRole" in c],
                          ["1@]", "4@]", "2@]", "4@]", "4000000@card=2;device=0]", "1@]"])
 
-    def test_a_headset_that_android_has_itself(self):
-        out, calls = self.talk("start 297816064 headset 6", REFUSE="setDeviceConnectionState")
-        self.assertEqual(out[1], "ok")
-        self.assertEqual([c for c in calls if c.endswith(" 0 0")], [])   # not ours to take away
+    def test_what_is_in_the_jack_stays_after_the_call(self):
+        for lines, gone in ((["stop"], 0), (["unplug", "stop"], 2)):   # Headset takes it away, for music it is needed
+            calls = self.talk("start 297816064 headset 6", *lines)[1]
+            self.assertEqual(len([c for c in calls if c.endswith("@ 1 0")]), 2)
+            self.assertEqual(len([c for c in calls if c.endswith("@ 0 0")]), gone)
+        out, calls = self.talk("start 297816064 headset 6", "unplug", REFUSE="setDeviceConnectionState")   # it was first
+        self.assertEqual(out[1:], ["ok", "ok"])
+        self.assertEqual([c for c in calls if c.endswith(" 0 0")], [])
+
+    def test_media_after_a_call_that_was_killed(self):
+        self.assertEqual(self.talk("start 297816064 headset 6", MEDIA="0")[1][-1], "setStreamVolumeIndex 3 7 false 8")   # the profile's
 
     def test_only_the_mode_is_needed(self):
         for refused in ("setDevicesRoleForStrategy", "setDevicesRole", "setParameters"):
@@ -407,7 +394,7 @@ class WholeWayTests(unittest.TestCase):
         address = bus.stdout.readline().strip()
         self.env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address, DBUS_SYSTEM_BUS_ADDRESS=address, XDG_RUNTIME_DIR=str(self.t / "run"),
                         XDG_STATE_HOME=str(self.t / "state"), EIDOLON_CALL_SOCKET=str(self.t / "sock"), EIDOLON_PROFILE=str(self.t),
-                        EIDOLON_SYS=str(self.t), PYTHONUNBUFFERED="1")
+                        EIDOLON_HEADSET=str(self.t / "run/jack"), PYTHONUNBUFFERED="1")
         self.heard = open(self.t / "android.log", "w+")
         self.addCleanup(self.heard.close)
         self.server = socket.socket(socket.AF_UNIX)
@@ -488,6 +475,12 @@ class WholeWayTests(unittest.TestCase):
         self.assertEqual(self.ask(f"{E}.SetVolume", "up"), "()")
         self.asked("setStreamVolumeIndex 0 7 false 2")
         self.assertIn("no headset now", self.ask(f"{E}.SetRoute", "headset"))
+        for what, there in (("headset\n", "headset"), ("", "earpiece")):   # as eidolon-headset writes it
+            (self.t / "run/part").write_text(what)
+            (self.t / "run/part").replace(self.t / "run/jack")
+            self.wait(lambda: json.loads(state.read_text())["routes"][0] == there, f"the jack: {there}")
+        self.asked("setDevicesRole 14 1 [4@]")
+        self.assertEqual(self.ask(f"{A}.EnableSpeaker", "true"), "(true,)")
         self.assertEqual(json.loads(state.read_text()), {"route": "speaker", "routes": ["earpiece", "speaker"], "volume": 7, "steps": 9,
                                                          "muted": True, "error": ""})
         self.say(OVER)
@@ -533,7 +526,7 @@ class PackageTests(unittest.TestCase):
             "eidolon-call-audio@.service", "eidolon-call-audio.socket", "eidolon-call-bridge", "eidolon-call-audio.service", "PKGBUILD"))
         self.assertIn(re.search(r"ListenStream=(\S+)", sock).group(1), (PKG / "eidolon-call-audio.py").read_text())
         self.assertIn("SocketGroup=audio\nAccept=yes", sock)
-        self.assertIn("exec app_process / CallAudio'", bridge)
+        self.assertIn("java CallAudio\n", bridge)
         self.assertIn("pkill -f '^app_process / CallAudio'", unit)
         self.assertIn("BusName=org.mobian_project.CallAudio", user)
         for path in re.findall(r"Exec\w+=-?(/usr/lib/eidolon/\S+)", unit + user) + ["/usr/lib/eidolon/eidolon-call-audio.py"]:

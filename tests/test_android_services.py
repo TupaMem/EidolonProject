@@ -321,6 +321,33 @@ class SinkTests(unittest.TestCase):
         self.assertEqual((err.count("microphone on"), err.count("microphone off")), (1, 1), err)
 
 
+class HeadsetVolumeTests(ContainerCase):
+    def test_the_drivers_and_the_framework_get_the_same(self):
+        self.assertEqual(self.lib("profile; rc_files\n").returncode, 0)
+        self.assertIn("on early-init\n    setprop eidolon.headset_volume 9\n", (self.w / "rc/eidolon-steps.rc").read_text())
+        self.lib("profile; rc_files\n", conf="HEADSET_VOLUME=12\n")
+        self.assertIn("setprop eidolon.headset_volume 12\n", (self.w / "rc/eidolon-steps.rc").read_text())
+        jack = self.t / "jack"
+        # Says on 3 what cmd is asked; the sound of the others is as it was.
+        fake = 'look() { :; }\ninside() { shift; case "$1" in -c) sh -c "$(echo "$2" | sed s,/system/bin/cmd,echo,)" "$3" "$4" "$5" >&3 ;; *) echo "$*" >&3 ;; esac; }\n'
+        for volume, plugged, now in (("9", "", 30), ("9", "headset\n", 18), ("0", "", None)):
+            jack.write_text(plugged)
+            r = self.lib(fake + f"prop() {{ echo {volume}; }}\nexec 3>'{self.t}/said'\nprovision\n", EIDOLON_HEADSET=str(jack))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            said = [x for x in (self.t / "said").read_text().splitlines() if x.startswith("audio")]
+            self.assertEqual(said, ["audio set-volume 3 30"] if now is None else
+                             [f"audio set-volume 3 {now}", "audio set-device-volume 3 30 2", "audio set-device-volume 3 18 4", "audio set-device-volume 3 18 8"])
+
+    def test_java(self):
+        r = self.lib('running() { :; }\ninside() { shift 2; printf "%s\\n" "$2"; }\n' + self.last_lines(), ARG="Headset")
+        self.assertEqual((r.returncode, r.stdout), (0, "Headset\n"), r.stderr)
+        self.assertEqual(self.lib(self.last_lines(), ARG="../x").returncode, 1)
+
+    def last_lines(self):
+        s = (PKG / "eidolon-android-mini").read_text()
+        return 'set -- java "$ARG"\n' + s[s.rindex("by_hand() {"):]
+
+
 class SoundServiceTests(unittest.TestCase):
     def test_both_ends_name_one_fifo_and_format(self):
         pw = (PKG / "eidolon-sound.pipewire.conf").read_text()
