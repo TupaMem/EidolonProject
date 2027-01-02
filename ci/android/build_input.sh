@@ -22,4 +22,8 @@ touch -d '1980-01-01 00:00:00' "$tmp/dex/classes.dex"
 "$BUILD_TOOLS/apksigner" sign --key "${KEYS:?}/testkey.pk8" --cert "$KEYS/testkey.x509.pem" --min-sdk-version 34 \
     --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false \
     --out "$tmp/signed.apk" "$tmp/aligned.apk"
+"$BUILD_TOOLS/apksigner" verify --min-sdk-version 34 "$tmp/signed.apk"
+"$BUILD_TOOLS/aapt2" dump badging "$tmp/signed.apk" | tee "$tmp/badging"   # Android has to see a keyboard in it
+grep -q "^package: name='org.eidolon.input'" "$tmp/badging"
+grep -q "provides-component:'ime'" "$tmp/badging"
 cp "$tmp/signed.apk" "$out"

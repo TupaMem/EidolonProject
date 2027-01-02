@@ -78,9 +78,9 @@ public final class InputService extends InputMethodService {
         super.onStartInput(info, restarting);
         link.service = this;
         slot = slot();
-        type = info.inputType;
+        type = info == null ? InputType.TYPE_NULL : info.inputType;
         field = type != InputType.TYPE_NULL;
-        discreet = (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
+        discreet = info != null && (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
         tell(false);
     }
 
