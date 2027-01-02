@@ -11,7 +11,7 @@ if [ "${1:-}" != inner ]; then
     sb=""; pacman --help 2>&1 | grep -q -- --disable-sandbox && sb=--disable-sandbox
     get() { pacman -S --needed --noconfirm --noprogressbar $sb "$@" >/dev/null; }
     echo "stevia in Arch Linux ARM: $(pacman -Si stevia 2>/dev/null | sed -n 's/^Version *: //p' | head -n 1)"
-    get hunspell-en_us hunspell-ru sway grim jq zenity ttf-dejavu wlr-protocols
+    get hunspell-en_us hunspell-ru sway grim zenity ttf-dejavu wlr-protocols
     cat > /tmp/tap.c <<'C'
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,7 +50,7 @@ int main(int c, char **v) {
 C
     xml="$(find /usr/share/wlr-protocols -name 'wlr-virtual-pointer*.xml' | head -n 1)"
     (cd /tmp && wayland-scanner client-header "$xml" vp.h && wayland-scanner private-code "$xml" vp.c &&
-        cc -o /usr/local/bin/tap tap.c vp.c -lwayland-client)
+        cc -o /usr/bin/tap tap.c vp.c -lwayland-client)
     # Away with what only the build needed, so that a dependency missing from the package shows
     pacman -U --noconfirm "$1" >/dev/null
     while o="$(pacman -Qdtq)"; do pacman -Rn --noconfirm $o >/dev/null; done
@@ -68,7 +68,6 @@ printf '%s\n' "output * mode --custom ${W}x$H@60Hz" "output * scale 1" "output *
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway -d -c sway.conf > sway.log 2>&1 & sway=$!
 for _ in $(seq 50); do s="$(ls /run/try/wayland-[0-9] 2>/dev/null || true)"; [ -n "$s" ] && break; sleep 0.2; done
 export WAYLAND_DISPLAY="${s##*/}" GDK_BACKEND=wayland
-SWAYSOCK="$(ls /run/try/sway-ipc.*)"; export SWAYSOCK
 shot() { grim -l 9 "$1.png"; echo "-----BEGIN $1.png-----"; base64 "$1.png"; echo "-----END $1.png-----"; }
 visible() { busctl --user get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible; }
 
@@ -76,15 +75,13 @@ visible() { busctl --user get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 V
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
 gsettings set org.gnome.desktop.interface gtk-im-module ''
 gsettings set mobi.phosh.osk completion-mode "['manual']"
-# Taps on keys, "ROW COLUMN" in key widths from the left edge; "word" is the first suggestion,
-# "enter" the key at the end of the last row. The keys fill the surface below the words.
+# Taps on keys, "ROW COLUMN" in key widths from the left edge: four rows of 50 at the bottom,
+# above them the words, 32. "word" is the first of these, "enter" the key in the corner.
 keys() { # COLUMNS, then the keys on stdin
-    read -r top h <<< "$(swaymsg -t get_outputs | jq -r '[.[0].layer_shell_surfaces[] | select(.namespace == "osk")][0].extent | "\(.y) \(.height)"')"
-    awk -v c="$1" -v w=$W -v H=$H -v top="$top" -v h="$h" '
-        BEGIN { kh = (h - 50) / 4 }
-        $1 == "word" { print 60, int(top + 22); next }
-        $1 == "enter" { print w - 20, int(H - kh / 2); next }
-        { print int(($2 + 0.5) * w / c), int(H - (3.5 - $1) * kh) }' | tap $W $H
+    awk -v c="$1" -v w=$W -v h=$H '
+        $1 == "word" { print 60, h - 216; next }
+        $1 == "enter" { print w - 40, h - 25; next }
+        { print int(($2 + 0.5) * w / c), h - 175 + 50 * $1 }' | tap $W $H
 }
 run() { # NAME LANGUAGES COLUMNS, then the keys on stdin
     gsettings set org.gnome.desktop.input-sources sources "$2"
@@ -96,10 +93,9 @@ run() { # NAME LANGUAGES COLUMNS, then the keys on stdin
     zenity --entry --text "$1" > "$1.txt" 2>/dev/null & z=$!
     sleep 3
     echo "$1: with a text field: $(visible)"
-    swaymsg -t get_outputs | jq -c '.[0].layer_shell_surfaces'
     shot "$1-open"
     k="$(cat)"
-    grep -v enter <<< "$k" | grep -v word | keys "$3"
+    keys "$3" <<< "$k"
     sleep 1
     shot "$1-typed"
     printf '%s\n' word enter | keys "$3"
