@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Eidolon: install in one command, on your Linux PC.
 #
-#   ./install.sh [--device NAME] [--kernel lineage|rebuilt|RUN_ID] [--run RUN_ID]
+#   ./install.sh [--device NAME] [--kernel lineage|rebuilt|RUN_ID] [--run RUN_ID] [--no-gapps]
 #
 # Plug the phone in (bootloader unlocked; in the bootloader, or in Android
 # with USB debugging) and run this from the repository's folder. It:
@@ -18,12 +18,16 @@
 # (eidolon-android-fetch). What the phone built comes back to this PC's cache
 # (~/.cache/eidolon/pkgs), so the next boot does not build it again.
 #
+# The small Android comes with Google's Play services and Play Store, which this PC
+# downloads from MindTheGapps (0.5 GB, once). --no-gapps, each time, leaves them out.
+#
 # Nothing is written to the phone's storage: Arch lives in RAM until a reboot.
 #
 #   --device NAME   a file in profiles/device/ (without .toml)
 #   --kernel K      rebuilt (default: the newest linux-kernel-build run), lineage
 #                   (the official LineageOS kernel) or a run id of the build
 #   --run RUN_ID    a live-lineage.yml run (default: the newest successful one)
+#   --no-gapps      Android without Google's Play services and Store (EIDOLON_GAPPS=0)
 #   --build-only    build the boot image, boot nothing
 #   -h, --help      this text
 # The engine's own settings (EIDOLON_*, see README.md) still work.
@@ -32,7 +36,7 @@ set -Eeuo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 say() { echo "[*] $*" >&2; }
 die() { echo "[!] $*" >&2; exit 1; }
-usage() { sed -n '2,29p' "$HERE/install.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,33p' "$HERE/install.sh" | sed 's/^# \{0,1\}//'; }
 
 DEVICE="" RUN=""
 while [ "$#" -gt 0 ]; do
@@ -43,6 +47,7 @@ while [ "$#" -gt 0 ]; do
         --kernel=*) export EIDOLON_KERNEL="${1#*=}"; shift ;;
         --run) [ "$#" -ge 2 ] || die "--run needs a run id"; RUN="$2"; shift 2 ;;
         --run=*) RUN="${1#*=}"; shift ;;
+        --no-gapps) export EIDOLON_GAPPS=0; shift ;;
         --build-only) export EIDOLON_BUILD_ONLY=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument $1 (./install.sh --help)" ;;

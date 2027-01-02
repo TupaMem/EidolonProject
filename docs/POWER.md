@@ -622,6 +622,28 @@ back). Its drivers and sound server stay, and so do Arch's sound and Bluetooth
 ([ANDROID_APPS.md](ANDROID_APPS.md#two-levels)). The menu entries stay too;
 opening one starts the apps level again.
 
+### Google's services
+
+In Android's images by default since 2027-01-02 ([ANDROID_APPS.md](ANDROID_APPS.md#googles-services)).
+**Nothing of this was measured on the phone**; it is read from the release and from our code.
+
+- **Images: 193 MiB more RAM**, always, also with no Android app open: the live root is in RAM and the
+  images with it (the size was measured on a PC, compressed as on the phone).
+- **Running: not known.** Play services keep processes of their own beside every app. On usual phones that is a
+  few hundred MB; here it comes on top of the apps level's 1 GB or so, and goes with it. What they
+  compile and download for themselves (updates of Play services and of the Store) lands in `/data`, in RAM too, and
+  stays after the apps level is unloaded, until the container starts anew.
+- **Only while the apps level is up.** With no Android window for `android_unload` seconds it ends, Google's
+  services with it: `unload` waits only for installed apps with a foreground service, and Play services are part
+  of the image. So no push through Google arrives after that; an app that
+  relies on it, without a service of its own, is silent until it is opened.
+- **With an app's window open in the dark** they may wake the phone. They are on Android's list of packages that Doze
+  does not cut off from the network, their push connection has a heartbeat, and Android here may set alarms
+  that wake a suspended phone: the container keeps `CAP_WAKE_ALARM`. Each such alarm is about 10 s awake
+  ([after a wakeup](#after-a-wakeup)); how many there are is open.
+
+The 0.4% of a core above is not a figure for them: whether that Android had them was not noted.
+
 ## The modem, while dark
 
 Signal strength reports (QMI NAS 0x51) wake the suspended phone, and a large

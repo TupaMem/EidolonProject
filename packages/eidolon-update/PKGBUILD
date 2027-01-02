@@ -2,7 +2,7 @@
 # (docs/UPDATES.md).
 pkgname=eidolon-update
 pkgver=0.1
-pkgrel=3
+pkgrel=4
 pkgdesc="Checks for and installs updates of the running system, for the desktop's settings"
 arch=(any)
 url="https://github.com/TupaMem/EidolonProject"
@@ -10,7 +10,7 @@ url="https://github.com/TupaMem/EidolonProject"
 license=(unknown)
 depends=(pacman python systemd)
 source=(eidolon-update eidolon-update-ctl eidolon-update-ctl.socket eidolon-update-ctl@.service eidolon-update@.service)
-sha256sums=('7a87781d78da81e082c5d58806cba3e9621b49705e95040b03df420c1f31239d'
+sha256sums=('c3143175a986596a1ce573a601acb18cbad900e8961366136b61d7e4eb4d0850'
             '6d225c081569b1e7ebb2912af81b0942c9b0695ff8b2ecd3d8bc24d82245dd8c'
             '877682d181810d6a5ba1a0d8e6e25a6d249f1f137f3f1ac5ff8ce0df24048261'
             'b3e8b49658f2e47ed23c9091808665e83ce386f9dfa42b79f2b3d288711bdbe9'

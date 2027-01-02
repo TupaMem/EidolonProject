@@ -81,7 +81,7 @@ takes out the system bar, the launcher, the setup wizard, telephony, NFC, the
 camera and their hardware features, and the profile sets `ro.config.low_ram`.
 The container does not see these files, and the images script leaves them out
 of the images too (but not out of `vendor`), which saves their RAM: 1.9 GB of
-images became 1.5 GB. Settings stays: it is the home Android falls back to.
+images became 1.5 GB (Google's services add 0.2 GB again). Settings stays: it is the home Android falls back to.
 
 ## Our own Android
 
@@ -95,24 +95,59 @@ these images on the phone.
 
 ### Google's services
 
-LineageOS comes without them. `EIDOLON_GAPPS=1` makes the images script add
-Play services and the Play Store from a pinned MindTheGapps release
-(`scripts/host/gapps.list` says what is kept). Images that exist already are
-reused: remove the folder first (`~/.cache/eidolon/android-images`).
+LineageOS comes without them. The images script adds Play services and the Play
+Store from a pinned MindTheGapps release, and nothing else of it: no Google app, no
+assistant, no speech (`scripts/host/gapps.list` says what is kept). This is the default of
+`./install.sh` since 2027-01-02. Not run on the phone this way yet.
 
-```sh
-EIDOLON_GAPPS=1 bash scripts/host/eidolon-android-images.sh LINEAGE_ZIP OUT
-```
+| | |
+| --- | --- |
+| Without them | `./install.sh --no-gapps`, each time, or `export EIDOLON_GAPPS=0` in the shell's profile for good |
+| Where they come from | GitHub to your PC, once (0.5 GB, `~/.cache/eidolon/gapps`), checked against the sum in `gapps.list`; `EIDOLON_GAPPS=FILE` takes the zip from a file. They are Google's: never in this repository, a CI run, a cache of it or a release |
+| Which images | the file `GAPPS` beside them says what they were made with |
 
-Google does not know this Android, so the Play Store says the device is not
-certified until its ID is registered at <https://www.google.com/android/uncertified/>.
-The ID, with the container running (its `/data` is in RAM, so a new start
-gives a new ID to register):
+**Images that exist already** are taken as they are when that file fits what is asked for.
+Others (from before, without Google's services, with another release or choice of files, or
+with them after `--no-gapps`) are made anew from the LineageOS zip, a few minutes, and the old
+ones go only when the new ones are there. Not touched: a folder named with
+`EIDOLON_ANDROID_IMAGES_DIR` that has no such file. The phone gets images only from the PC at
+a start, so neither `eidolon-update` nor `pacman` takes Google's services away.
+
+**When they cannot be had**, Android still comes, since Arch's sound and Bluetooth run in it.
+Each run says why there are none:
+
+| Cause | What happens |
+| --- | --- |
+| no network, GitHub is down, the sum is wrong, no `unzip` | the images of before, or new ones without them; the next run tries again |
+| the release is for another Android version or processor (`sdk` and `abi` in `gapps.list` against the image's own `build.prop`) | images without them; tried again when `gapps.list` changes |
+| no LineageOS zip any more | the images of before |
+
+Another phone with the same Android on arm64 takes the same list; for another Android version
+the release, its sum, `sdk` and the paths in `gapps.list` change together.
+
+**The device is not certified.** Google does not know this Android. The Play Store says so and
+may refuse to sign in until the ID is registered, by you, signed in to your own Google
+account, at <https://www.google.com/android/uncertified/>. Google allows this for owners
+of custom ROMs; there is no limit on the number of IDs any more
+([LineageOS](https://lineageos.org/Google-Play-Certification)). To read the ID, as root, with an
+Android app open for a few minutes and the network up:
 
 ```sh
 sqlite3 /proc/$(pgrep -o system_server)/root/data/data/com.google.android.gsf/databases/gservices.db \
     "select value from main where name = 'android_id'"
 ```
+
+It can take a while until Google's services notice the registration. Three limits:
+
+- **It lasts until the container starts anew.** `/data` is in RAM: after a restart of the phone or of
+  `eidolon-android-mini` Google gives a new ID, and the account and the apps from the Store are
+  gone as well. Unloading the apps level keeps them. Keeping the ID would mean keeping the folders
+  of Google's two packages, with the device's secret token in them, somewhere that outlives
+  the restart; nothing does that, and nothing is written to the phone's storage for it.
+- **Registering is not certification.** Apps that ask Play Integrity (banks, payments, some games and
+  films) see an unlocked phone with software keys and may refuse to work. Nothing here
+  pretends to be another device, and nothing should.
+- What they cost in memory and sleep is in [POWER.md](POWER.md#googles-services).
 
 ## The same result every time
 

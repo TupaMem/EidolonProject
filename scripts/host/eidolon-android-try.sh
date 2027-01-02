@@ -125,12 +125,8 @@ if [ "$update" = 1 ]; then
     done
     # Our own Android, not the installed one: built here once from the LineageOS
     # zip and kept on the phone (in RAM on a live boot).
-    if [ ! -f "$images/SHA256SUMS" ]; then
-        zip="${EIDOLON_LINEAGE_ZIP:-$(ls -t "$HERE"/lineage-zip/lineage-*-dodge-signed.zip "$HOME"/.cache/eidolon/lineage-zip/lineage-*-dodge-signed.zip 2>/dev/null | head -n 1 || true)}"
-        [ -f "$zip" ] || die "no LineageOS zip: python3 scripts/lineage/fetch_lineage.py lineage-zip"
-        say "Android images from $(basename "$zip") (a few minutes)"
-        bash "$HERE/scripts/host/eidolon-android-images.sh" "$zip" "$images"
-    fi
+    zip="${EIDOLON_LINEAGE_ZIP:-$(ls -t "$HERE"/lineage-zip/lineage-*-dodge-signed.zip "$HOME"/.cache/eidolon/lineage-zip/lineage-*-dodge-signed.zip 2>/dev/null | head -n 1 || true)}"
+    make_android_images "$images" "$zip" || die "no Android images; for a LineageOS zip: python3 scripts/lineage/fetch_lineage.py lineage-zip"
     watch
     say "to the phone"
     # The container that runs now is stopped by the version that started it.

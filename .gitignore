@@ -3,3 +3,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# What the install makes and downloads in this folder: Arch's root, LineageOS, and the
+# Android images with Google's apps, which are not ours to publish.
+/eidolon-live-work/
+/op13-live-work/
+/lineage-zip/

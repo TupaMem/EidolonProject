@@ -48,7 +48,8 @@ IMAGE_PARTS = {
     "boot": ("ci/live/", "ci/boot/", "scripts/live/"),
     "tools": ("scripts/arch/",),
     "profile": ("profiles/",),
-    "android": ("scripts/lib/android-images.sh", "scripts/host/eidolon-android-images.sh"),
+    "android": ("scripts/lib/android-images.sh", "scripts/host/eidolon-android-images.sh",
+                "scripts/host/gapps.list"),
 }
 # For hyprphone's keyboard, gestures and Hyprland plugin (rust brings gcc). The
 # installer takes the same ones (scripts/arch/eidolon-desktop.sh).
