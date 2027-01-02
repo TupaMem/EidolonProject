@@ -291,13 +291,16 @@ itself (`udevadm trigger` matches sysfs names, not `/dev` paths; 2026-12-20
 the GPU node stayed root-only so Hyprland's Zink failed, and `/dev/input/event7`
 stayed root-only so the touchpanel was missing). `eidolon-desktop run`
 and `COMPOSITOR=` in `/etc/eidolon/desktop` remain the manual helper.
-The set **hyprland** is always offered (it names no `eidolon-*` package).
+The set **hyprland** is always offered (it names no `eidolon-*` package; where the
+image carries them, `packages_for` adds `eidolon-aquamarine` and the on-screen keyboard
+`eidolon-stevia` with `hunspell-en_us` and `hunspell-ru` for its word suggestions).
 After its packages (`hyprland`, the shell's repository packages)
 are installed, `eidolon-desktop setup hyprland` downloads hyprphone from
 `https://github.com/TupaMem/hyprphone` and runs its `install.sh --yes
 --no-packages --no-autologin --scale 3` as the account user. The install
 script deploys the nandoroid shell, `~/.config/hypr/hyprland.lua` and the
-hyprphone config, builds its on-screen keyboard, touch gestures and rescue
+hyprphone config, makes Stevia the keyboard of a new install, builds the one that
+takes over where Stevia does not run (`hyprphone-kbd`), touch gestures and rescue
 picker with `cargo` and its Hyprland plugin with `g++` (`rust` and `pkgconf`
 are installed for the build only and removed after it: 0.9 GB of RAM) and clones the repository with
 `git` into `~/.local/share/hyprphone/source` for its updater (Settings > About >

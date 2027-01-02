@@ -592,7 +592,9 @@ class DesktopSetTests(unittest.TestCase):
                          # the status bar battery icon (D-Bus starts upowerd on demand)
                          "upower",
                          # night light; screenshots and drawing on them
-                         "hyprsunset", "grim", "swappy", "eidolon-aquamarine"):
+                         "hyprsunset", "grim", "swappy", "eidolon-aquamarine",
+                         # hyprphone's keyboard and the words it suggests
+                         "eidolon-stevia", "hunspell-en_us", "hunspell-ru"):
                 self.assertIn(want, pkgs)
             self.assertNotIn("pipewire", pkgs)
             # The compilers come only for hyprphone's build (eidolon-desktop).
@@ -606,6 +608,15 @@ class DesktopSetTests(unittest.TestCase):
             self.assertNotIn("base\t", en)
             self.assertIn("desktop\t0\tSway: tiling, light\tdesktop", en)
             self.assertIn("hyprland\t1\tHyprland: with the quickshell shell\tdesktop", en)
+            # Without our packages in the image, hyprphone uses the keyboard it builds itself.
+            pkgs = lib("packages_for hyprland", env).stdout.split()
+            self.assertIn("quickshell", pkgs)
+            self.assertFalse([p for p in pkgs if p.startswith(("eidolon-", "hunspell"))])
+
+    def test_ci_builds_the_keyboard(self) -> None:
+        ci = (ROOT / ".github/workflows/eidolon-packages.yml").read_text()
+        self.assertIn("packages/eidolon-stevia/**", ci)
+        self.assertRegex(ci, r"\$\{ONLY:-[^}]* eidolon-stevia ")
 
     def test_set_setup_runs_the_sets_tool(self) -> None:
         with tempfile.TemporaryDirectory() as d:

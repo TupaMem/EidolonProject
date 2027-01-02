@@ -102,8 +102,8 @@ if [ "${TRY:-}" = 1 ]; then
     for n in "$@"; do
         [ -f "$REPO/ci/packages/try_$n.sh" ] || continue
         echo "[*] trying $n"
-        install -m 0755 "$REPO/ci/packages/try_$n.sh" "$R/root/try.sh"
-        in_root bash -c "bash /root/try.sh /home/eidolonbuild/$n/*.pkg.tar.*"
+        install -m 0755 "$REPO/ci/packages/try_$n.sh" "$R/usr/local/bin/try.sh"
+        in_root bash -c "bash /usr/local/bin/try.sh /home/eidolonbuild/$n/*.pkg.tar.*"
     done
 fi
 

@@ -75,7 +75,17 @@ visible() { busctl --user get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 V
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
 gsettings set org.gnome.desktop.interface gtk-im-module ''
 gsettings set mobi.phosh.osk completion-mode "['manual']"
-run() { # LANGUAGES, then the taps on stdin
+# Taps on keys, "ROW COLUMN" in key widths from the left edge; "word" is the first suggestion,
+# "enter" the key at the end of the last row. The keys fill the surface below the words.
+keys() { # COLUMNS, then the keys on stdin
+    read -r top h <<< "$(swaymsg -t get_outputs | jq -r '[.[0].layer_shell_surfaces[] | select(.namespace == "osk")][0].extent | "\(.y) \(.height)"')"
+    awk -v c="$1" -v w=$W -v H=$H -v top="$top" -v h="$h" '
+        BEGIN { kh = (h - 50) / 4 }
+        $1 == "word" { print 60, int(top + 22); next }
+        $1 == "enter" { print w - 20, int(H - kh / 2); next }
+        { print int(($2 + 0.5) * w / c), int(H - (3.5 - $1) * kh) }' | tap $W $H
+}
+run() { # NAME LANGUAGES COLUMNS, then the keys on stdin
     gsettings set org.gnome.desktop.input-sources sources "$2"
     POS_DEBUG=force-completion G_MESSAGES_DEBUG=all phosh-osk-stevia > "$LOG" 2>&1 & osk=$!
     for _ in $(seq 50); do busctl --user status sm.puri.OSK0 >/dev/null 2>&1 && break; sleep 0.2; done
@@ -87,9 +97,13 @@ run() { # LANGUAGES, then the taps on stdin
     echo "$1: with a text field: $(visible)"
     swaymsg -t get_outputs | jq -c '.[0].layer_shell_surfaces'
     shot "$1-open"
-    tap $W $H
+    k="$(cat)"
+    grep -v enter <<< "$k" | grep -v word | keys "$3"
     sleep 1
     shot "$1-typed"
+    printf '%s\n' word enter | keys "$3"
+    sleep 1
+    echo "$1: the field got \"$(cat "$1.txt")\""
     grep -E 'affix|Looking up|ompleter' "$LOG" | sort | uniq -c | head -n 20 || true
     awk '/^VmRSS/ { print "memory: " $2 " " $3 }' /proc/$osk/status
     kill $z 2>/dev/null || true; sleep 2
@@ -104,5 +118,5 @@ for d in en_US:helo:wrold:keybo ru_RU:превет:клавиат:здраст; 
     for _ in $(seq 10); do printf '%s\n%s\n%s\n' "$a" "$b" "$c"; done | hunspell -d "$l" -a > words; t2=$(date +%s%N)
     echo "$l: $(( ((t2 - t1) - (t1 - t0)) / 29000000 )) ms a word; $(sed -n '2p' words)"
 done
-run us "[('xkb', 'us'), ('xkb', 'ru')]" < /dev/null
-run ru "[('xkb', 'ru'), ('xkb', 'us')]" < /dev/null
+run us "[('xkb', 'us'), ('xkb', 'ru')]" 10 <<< $'0 1\n0 3\n0 8\n1 8.5\n1 2.5'    # wrold
+run ru "[('xkb', 'ru'), ('xkb', 'us')]" 11 <<< $'1 4\n1 5\n1 2\n2 5\n0 4\n2 6'  # првиет
