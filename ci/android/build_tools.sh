@@ -49,6 +49,8 @@ aosp hardware/interfaces INTERFACES_COMMIT "$WORK/hi" \
 # The NDK has libbinder_ndk's C headers but not its C++ helpers
 # (binder_interface_utils.h, binder_enums.h, ...) the generated code uses.
 aosp frameworks/native NATIVE_COMMIT "$WORK/fn" libs/binder/ndk/include_cpp
+# The key everybody has, for eidolon-input.apk (build_input.sh says why).
+aosp build BUILD_COMMIT "$WORK/build" target/product/security
 
 api() { find "$WORK/hi/$1" -mindepth 1 -maxdepth 1 -name '[0-9]*' | sort -V | tail -n 1; }  # newest frozen version
 C3="$(api graphics/composer/aidl/aidl_api/android.hardware.graphics.composer3)"
@@ -99,9 +101,16 @@ for f in eidolon-apps.jar ../apps-again.jar; do
     ANDROID_JAR="$jar" D8_JAR="$d8" bash "$REPO/ci/android/build_apps.sh" "$PWD/$f"
 done
 cmp eidolon-apps.jar ../apps-again.jar || { echo "[!] two builds of eidolon-apps.jar differ" >&2; exit 1; }
+# eidolon-input.apk (Android's keyboard), the same way.
+for f in eidolon-input.apk ../input-again.apk; do
+    ANDROID_JAR="$jar" BUILD_TOOLS="${d8%/lib/d8.jar}" KEYS="$WORK/build/target/product/security" \
+        bash "$REPO/ci/android/build_input.sh" "$PWD/$f"
+done
+cmp eidolon-input.apk ../input-again.apk || { echo "[!] two builds of eidolon-input.apk differ" >&2; exit 1; }
 echo "[+] two builds, the same bytes; for the lock file:"
 echo "INTERFACES_COMMIT=$(git -C "$WORK/hi" rev-parse HEAD)"
 echo "NATIVE_COMMIT=$(git -C "$WORK/fn" rev-parse HEAD)"
+echo "BUILD_COMMIT=$(git -C "$WORK/build" rev-parse HEAD)"
 sha256sum eidolon-* | sed 's/^\([0-9a-f]*\)  /sha256 \1 /' | tee "$WORK/sums"
 if ! grep '^sha256 ' "$LOCK" | diff - "$WORK/sums"; then
     echo "[!] this is not what android-tools.lock names" >&2

@@ -14,7 +14,7 @@ missing before an app opens. Everything is in `packages/eidolon-android`
 | `install`, `open`, menu entries, resize with the window, a window for each app | works on the phone |
 | Automatic sleep | off: a long sleep kills `system_server` ([POWER.md](POWER.md)) |
 | Touch and left click in the window | scrcpy-server takes events on the phone; not yet tried with a finger |
-| Keys, scroll | not done |
+| Typing, keys, scrolling, the clipboard | written and tried on a PC with a stand-in for Android (2027-01-02); not yet run on the phone |
 
 A window is an Android display: `eidolon-composer` plugs one for every app
 opened (7 at most) and unplugs it when the window is closed, which ends the
@@ -23,11 +23,74 @@ app. The first display has no window. For this the profile does without
 memory) and the container gets the feature
 `activities_on_secondary_displays`.
 
-Touch goes through [scrcpy](https://github.com/Genymobile/scrcpy)'s server,
+Touch, scrolling and the keys outside of text fields go through [scrcpy](https://github.com/Genymobile/scrcpy)'s server,
 control only: `eidolon-android-fetch` downloads the release pinned in
 `android-tools.lock`, and `eidolon-android-mini open` starts it. Its socket is
 an abstract one, so the first local process to connect to it, not only the
-window, can send touches to Android.
+window, can send touches to Android and ask it for its clipboard. Since 2027-01-02 the window
+connects as it gets the focus, not with the first touch, which leaves others less time, and the
+server no longer sends every copied text to whoever is connected. Android's own apps cannot reach
+that socket: they are in a network of their own.
+
+## Typing, scrolling, the clipboard
+
+Two ways lead into Android, because one cannot do it all:
+
+| What | Way | Why |
+| --- | --- | --- |
+| touch, left click, scrolling, keys outside of a text field, Back (Escape) | scrcpy-server, one for each window | these belong to a display, whatever is on it |
+| text, keys in a text field, the clipboard | `eidolon-input.apk`, an app that is Android's keyboard | scrcpy types by pressing keys, and no key of Android's virtual keyboard gives a Russian letter; its other way, through the clipboard, would overwrite what the user has copied. And only a keyboard is told by Android when a text field wants one |
+
+`eidolon-input.apk` (`packages/eidolon-android/input`, two Java files, built by
+`ci/android/build_input.sh` into the android-tools release) draws nothing: to Android it is a
+keyboard one pixel high. It connects to the socket `input` in `/run/eidolon-android-sock`, where
+`eidolon-android-window` listens; `android_input.h` has the messages.
+
+- **Arch's keyboard comes and goes with Android's.** When an app asks for the keyboard, its window
+  becomes a text field for the compositor (`text-input-v3`), as any GTK or Qt window with the cursor
+  in a field, so every keyboard for Wayland works: Stevia, hyprphone-kbd, squeekboard. The kind
+  of field goes along (password, number, address), and Stevia's words are composed in the field. A
+  field that only has the focus brings no keyboard, as on any Android; keys typed on a hardware
+  keyboard go into it all the same.
+- **Put away by hand.** Wayland does not tell a program that the user has hidden the keyboard.
+  Android would think that it is still there, and the next tap in Chrome would not bring it. hyprphone
+  writes `$XDG_RUNTIME_DIR/hyprphone-kbd.visible` for its own use; the window watches that
+  file (inotify, no polling) and passes it on. Without the file, tap another field first.
+- **Keys** are told by their symbols, never by their numbers: on-screen keyboards bring keymaps
+  with numbers of their own. Ctrl+C works with the Russian layout on. Enter does what the field has it for
+  (search, send), Shift+Enter is a new line. Outside of a field keys go down and up as they are,
+  for games. Escape stays Back; `XF86Back` is not understood.
+- **Android's focus follows Arch's.** Android has one keyboard, for the window that it has in front,
+  and changes that only for a touch or a key. So a window that gets the focus sends a key without a
+  meaning, and text carries the number of the window it was typed in: the keyboard drops what was
+  meant for another.
+- **Scrolling** is smooth with a touchpad; a wheel moves as far as Android's own step (64 dp).
+- **The clipboard**, text up to 256 KiB. What is copied in an app is in Arch's clipboard at once; what is
+  copied in Arch goes to Android when one of its windows has the focus, and not before, once
+  for each text. So nothing goes in circles, and an app that copies in the background does not reach
+  Arch. What a password manager marks as secret stays marked, both ways. After the last Android
+  window has closed `wl-copy` (wl-clipboard) keeps the text. Pictures and files are not passed on.
+- **Who may listen.** The socket's folder is open to every process, Android's apps too. The window takes only
+  the user that Android gave to `eidolon-input.apk` (`eidolon-android-mini` writes it to the file `ime`,
+  which has to be root's), and the keyboard never talks to a socket that an app holds.
+
+It costs nothing while nobody types: both ends wait on the socket. The app comes into the container as part of
+the image (`/oem/app`), so nothing is installed and nothing is kept after the container.
+
+| What you see | What to look at |
+| --- | --- |
+| no keyboard, no text in fields, touch works | `/tmp/eidolon-android-window.log`: "Android's keyboard connected"? Then `eidolon-android-mini exec /system/bin/cmd input_method list -s` has to name `org.eidolon.input/.InputService` |
+| "refused" in that log | `cat /run/eidolon-android-sock/ime` against `eidolon-android-mini exec /system/bin/cmd package list packages -U org.eidolon.input` |
+| text in the first window only | `ImeHere` failed: "no typing in the text fields of window N" from `eidolon-android-mini open` |
+| the app jumps or closes its field when the keyboard comes | the window gets smaller, and the app starts its screen anew for the new size: which app, and `logcat` around it |
+
+Off: `LINUX_KEYBOARD=0` in `/etc/eidolon/android.conf` and `systemctl restart eidolon-android-mini`.
+Android then has its own keyboard on a display that no window shows, as before.
+
+`tests/test_android_typing.py` plays Android's side in a headless sway, with wtype, wl-clipboard and an
+input method as Arch's side. Not proven without the phone: that Android 17 takes the keyboard from
+`/oem`, shows it on each window's display and tells it about every field, and how Hyprland
+and Stevia go with it.
 
 ## Two levels
 
@@ -267,6 +330,7 @@ and overrides single values.
 | `HEADSET_VOLUME` | that volume in a wired headset, of 15; 0: leave it silent ([SOUND.md](SOUND.md#headsets)) |
 | `PROPS`, `GRAPHICS_PROPS` | properties set at early init, and before the graphics start |
 | `SCREEN` | the Android display, `WIDTHxHEIGHT@DPI` |
+| `LINUX_KEYBOARD` | 0: Android's own keyboard, and no clipboard between Android and Arch (1 without it) |
 
 `profile-waydroid-x86_64.conf` is a test bench: Waydroid's published images in
 a virtual machine, to check the start without the phone

@@ -110,5 +110,6 @@ fingers must survive a reboot, which live mode (RAM only) does not do.
 
 ## 7. UX
 
-Lock screen, launcher, notifications between Android and Linux, keyboard in
-Android windows, one window per app.
+Lock screen, launcher, notifications between Android and Linux, one window per
+app. Typing, scrolling and the clipboard in Android windows are written and wait
+for the phone ([ANDROID_APPS.md](ANDROID_APPS.md)).

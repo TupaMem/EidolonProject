@@ -54,27 +54,47 @@ def take(conn):
             "ints": struct.unpack_from("=3i", data, HEAD.size), "value": struct.unpack("=12I", px)[0]}
 
 
-@unittest.skipUnless(shutil.which("gcc"), "no C compiler")
-class TouchMessageTests(unittest.TestCase):
-    def bytes_of(self, main):
-        src = WINDOW.read_text()
-        code = (src[src.index("#define TOUCH_LEN"):src.index("#define FINGERS")]
-                + src[src.index("#define KEY_LEN"):src.index("/* Never blocks")])
+@unittest.skipUnless(shutil.which("gcc") and Path("/usr/include/xkbcommon/xkbcommon.h").exists(), "no C compiler or xkbcommon")
+class MessageTests(unittest.TestCase):
+    def out(self, main):
         with tempfile.TemporaryDirectory() as tmp:
             c = Path(tmp) / "t.c"
-            c.write_text("#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n" + code + main)
-            subprocess.run(["gcc", "-o", str(c.with_suffix("")), str(c)], check=True)
-            return subprocess.run([str(c.with_suffix(""))], capture_output=True, check=True).stdout
+            c.write_text('#include <stdio.h>\n#include "android_input.h"\nint main(void) {' + main + "return 0; }")
+            subprocess.run(["gcc", "-Wno-unused-function", f"-I{WINDOW.parent}", "-o", f"{tmp}/t", str(c), "-lxkbcommon"], check=True)
+            return subprocess.run([f"{tmp}/t"], capture_output=True, check=True).stdout
 
-    def test_back_key_event_bytes(self):
-        out = self.bytes_of("""int main(void) { uint8_t m[KEY_LEN]; key_msg(m, 1, KEYCODE_BACK);
-                  return fwrite(m, 1, sizeof m, stdout) != sizeof m; }""")
-        self.assertEqual(out, struct.pack(">BBiii", 0, 1, 4, 0, 0))
+    def test_scrcpy_event_bytes(self):
+        out = self.out("""uint8_t m[TOUCH_LEN]; touch_msg(m, 0, 3, 540, 800, 1080, 2400); fwrite(m, 1, TOUCH_LEN, stdout);
+                  key_msg(m, 1, KEYCODE_BACK, 2, META_CTRL); fwrite(m, 1, KEY_LEN, stdout);
+                  scroll_msg(m, 1, 2, 1080, 2400, 0.5, -40); fwrite(m, 1, SCROLL_LEN, stdout);""")
+        self.assertEqual(out, struct.pack(">BBqiiHHHii", 2, 0, 3, 540, 800, 1080, 2400, 0xFFFF, 0, 0)
+                         + struct.pack(">BBiii", 0, 1, 4, 2, 0x3000)
+                         + struct.pack(">BiiHHhhi", 3, 1, 2, 1080, 2400, 1024, -32768, 0))
 
-    def test_scrcpy_touch_event_bytes(self):
-        out = self.bytes_of("""int main(void) { uint8_t m[TOUCH_LEN]; touch_msg(m, 0, 3, 540, 800, 1080, 2400);
-                  return fwrite(m, 1, sizeof m, stdout) != sizeof m; }""")
-        self.assertEqual(out, struct.pack(">BBqiiHHHii", 2, 0, 3, 540, 800, 1080, 2400, 0xFFFF, 0, 0))
+    def test_what_a_key_means(self):
+        """Evdev numbers 46 (c), 2 (1), 71 (keypad 7), 28 (Enter), 16 (q); layouts us, ru."""
+        out = self.out("""
+            struct xkb_context *x = xkb_context_new(0);
+            struct xkb_rule_names names = {.layout = "us,ru"};
+            struct xkb_keymap *k = xkb_keymap_new_from_names(x, &names, 0);
+            if (!k) return 1;
+            struct xkb_state *s = xkb_state_new(k);
+            unsigned ctrl = 1 << xkb_keymap_mod_get_index(k, "Control"), num = 1 << xkb_keymap_mod_get_index(k, "Mod2");
+            struct { int key; unsigned mods, group; } t[] = {
+                {46, 0, 0}, {46, 1, 0}, {46, 0, 1}, {46, ctrl, 1}, {2, 1, 0}, {71, 0, 0}, {71, num, 0}, {28, 0, 1}, {16, 1, 1}};
+            for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+                xkb_state_update_mask(s, t[i].mods, 0, 0, 0, 0, t[i].group);
+                struct stroke r = stroke_of(s, t[i].key + 8);
+                printf("%s %d %x\\n", *r.text ? r.text : "-", r.code, r.meta);
+            }""").decode()
+        self.assertEqual(out.splitlines(), ["c 31 0", "C 31 41", "с 31 0", "- 31 3000", "! 8 41", "- 122 0", "7 151 0", "- 66 0", "Й 45 41"])
+
+    def test_kinds_of_fields(self):
+        kinds = {0: "13 0", 0x1: "0 3", 0x24001: "0 207", 0x80001: "0 0", 0x81: "8 c0", 0x91: "8 80", 0x2: "3 0", 0x12: "9 c0",
+                 0x3: "4 0", 0x4: "12 0", 0x21: "6 3", 0x11: "5 3"}
+        out = self.out('unsigned t[] = {%s}; for (int i = 0; i < %d; i++) printf("%%u %%x\\n", purpose_of(t[i]), hints_of(t[i], 0));'
+                       % (",".join(map(str, kinds)), len(kinds)))
+        self.assertEqual(out.decode().splitlines(), list(kinds.values()))
 
 
 @unittest.skipUnless(shutil.which("gcc") and shutil.which("wayland-scanner")
@@ -83,9 +103,9 @@ class BuildTests(unittest.TestCase):
     def test_window_compiles(self):
         with tempfile.TemporaryDirectory() as tmp:
             protocols = []
-            for name in ("xdg-shell", "viewporter", "presentation-time", "linux-dmabuf"):
-                v = "-v1" if name == "linux-dmabuf" else ""
-                xml = f"/usr/share/wayland-protocols/stable/{name}/{name}{v}.xml"
+            for name in ("xdg-shell", "viewporter", "presentation-time", "linux-dmabuf", "text-input"):
+                v = {"linux-dmabuf": "-v1", "text-input": "-unstable-v3"}.get(name, "")
+                xml = f"/usr/share/wayland-protocols/{'unstable' if name == 'text-input' else 'stable'}/{name}/{name}{v}.xml"
                 subprocess.run(["wayland-scanner", "client-header", xml, f"{tmp}/{name}{v}-client-protocol.h"], check=True)
                 subprocess.run(["wayland-scanner", "private-code", xml, f"{tmp}/{name}.c"], check=True)
                 protocols.append(f"{tmp}/{name}.c")
@@ -295,6 +315,35 @@ for n in 1 1 2; do show_note "0|a.b|$n|null|10"; wait; done"""
             code = s[:s.rindex('case "${1:-}" in')] + f"W={tmp}; inside() {{ :; }}; plug"
             subprocess.run(["sh", "-c", code], check=True, env={"PATH": "/usr/bin:/bin", "EIDOLON_ANDROID_SOCK": f"{tmp}/sock"})
             self.assertEqual((Path(tmp) / "sock/slots").read_text(), "1 com.example.app\n")
+
+    def keyboard(self, tmp, uid="10123", ok="true"):
+        s = (ROOT / "packages/eidolon-android/eidolon-android-mini").read_text()
+        (Path(tmp) / "sock").mkdir(exist_ok=True)
+        code = s[:s.rindex('case "${1:-}" in')] + f"""W={tmp}
+inside() {{ echo "$*" >> {tmp}/log; case "$*" in *"list packages"*) echo "package:org.eidolon.input uid:{uid}" ;; *) {ok} ;; esac; }}
+keyboard; keyboard; keyboard_here 2 17; keyboard_here 2 18; echo done"""
+        r = subprocess.run(["sh", "-c", code], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "EIDOLON_ANDROID_SOCK": f"{tmp}/sock"})
+        self.assertEqual(r.stdout, "done\n", r.stderr)
+        log = Path(tmp) / "log"
+        return [l for l in log.read_text().splitlines() if l.startswith("/") or "ImeHere" in l] if log.exists() else []
+
+    def test_arch_is_androids_keyboard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.keyboard(tmp), [])  # LINUX_KEYBOARD=0, or no apk
+            (Path(tmp) / "input.apk").touch()
+            log = self.keyboard(tmp)
+            self.assertEqual([l.split()[1] for l in log[:3]], ["package", "input_method", "input_method"])
+            self.assertIn("set org.eidolon.input/.InputService", log[2])
+            self.assertEqual(len([l for l in log if "ImeHere" in l]), 1)  # once for a window
+            self.assertTrue(log[-1].endswith(" 17"), log)
+            self.assertEqual((Path(tmp) / "sock/ime").read_text(), "10123\n")
+            self.assertEqual((Path(tmp) / "sock/ime").stat().st_mode & 0o777, 0o644)
+
+    def test_android_starts_also_without_the_keyboard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "input.apk").touch()
+            self.keyboard(tmp, ok="false")
+            self.assertFalse((Path(tmp) / "ime").exists())
 
     def test_only_open_and_size(self):
         self.assertEqual(self.ask("open com.example.app"), ("ok", "open com.example.app"))

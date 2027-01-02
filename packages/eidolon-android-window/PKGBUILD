@@ -2,16 +2,20 @@
 # displays as Wayland windows.
 pkgname=eidolon-android-window
 pkgver=0.1
-pkgrel=6
+pkgrel=7
 pkgdesc="Show the small Android's displays (eidolon-composer) as Wayland windows (untested)"
 arch=(aarch64)
 url="https://github.com/TupaMem/EidolonProject"
 license=(unknown)
 depends=(wayland libxkbcommon)
+optdepends=('wl-clipboard: what was copied in Android stays after its last window closed')
 makedepends=(wayland-protocols)
-source=(eidolon-android-window.c)
+source=(eidolon-android-window.c typing.h ime_link.h android_input.h)
 # tools/pkg-sums.py writes this after a change.
-sha256sums=('8de0c6ff83456eee540c795151b1e3fe946dbac9637e660bb51bde74fbd45127')
+sha256sums=('066a61e1f50bd6cd56f2f5e394f9e5376db13f61c39e104743fe9cfecab1b146'
+            'a730d1aece7b2d064f336fe39cbc00565b32a85b7d5eb8f1643c1db486d100bd'
+            '12d3a4f2a835de8b2702699f4a4c4a9ed1fff3521d5454c28f3ff1c5e22991d3'
+            '33b79401b4468b6b3a7675a4ec191f76f2c7168b3b63942c3ec665d83f6abf31')
 
 build() {
     xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
@@ -26,8 +30,11 @@ build() {
     dma=/usr/share/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml
     wayland-scanner client-header "$dma" linux-dmabuf-v1-client-protocol.h
     wayland-scanner private-code "$dma" linux-dmabuf-v1-protocol.c
+    text=/usr/share/wayland-protocols/unstable/text-input/text-input-unstable-v3.xml
+    wayland-scanner client-header "$text" text-input-unstable-v3-client-protocol.h
+    wayland-scanner private-code "$text" text-input-unstable-v3-protocol.c
     ${CC:-cc} $CFLAGS -Wall -Wextra -Wno-unused-parameter -I. -o eidolon-android-window \
-        eidolon-android-window.c xdg-shell-protocol.c viewporter-protocol.c presentation-time-protocol.c linux-dmabuf-v1-protocol.c $LDFLAGS -lwayland-client -lxkbcommon
+        eidolon-android-window.c xdg-shell-protocol.c viewporter-protocol.c presentation-time-protocol.c linux-dmabuf-v1-protocol.c text-input-unstable-v3-protocol.c $LDFLAGS -lwayland-client -lxkbcommon
 }
 
 package() {

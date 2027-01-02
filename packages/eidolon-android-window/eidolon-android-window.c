@@ -7,10 +7,16 @@
  *
  *   eidolon-android-window [SOCKET]   (default /run/eidolon-android-sock/display)
  *
- * The frame (a gralloc dma-buf) is copied by the CPU into wl_shm. Touches and
- * left clicks go back through scrcpy-server's control socket (abstract name
- * "scrcpy", started by eidolon-android-mini open). Escape is Android's Back (the shell's
- * edge swipe sends it); other keys and scroll are not done.
+ * The frame (a gralloc dma-buf) is copied by the CPU into wl_shm.
+ *
+ * Input goes back two ways (docs/ANDROID_APPS.md, "Typing, scrolling, the clipboard"):
+ * - touches, left clicks, scrolling, and keys outside of text fields through
+ *   scrcpy-server's control socket (abstract name "scrcpy_N", started by
+ *   eidolon-android-mini open), each to its own display. Escape is always
+ *   Android's Back (the shell's edge swipe sends it);
+ * - text, keys in a text field and the clipboard to eidolon-input.apk, Android's
+ *   keyboard (ime_link.h). It tells which window has a text field, and that window
+ *   then is a text-input-v3 field for Arch's on-screen keyboard.
  *
  * EIDOLON_WINDOW_THUMB=SECONDS: every so often, when the picture changed, a
  * small text picture of it on stderr, so that a log shows what was drawn.
@@ -25,6 +31,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -35,6 +43,8 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
+#include "ime_link.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "presentation-time-client-protocol.h"
 #include "linux-dmabuf-v1-client-protocol.h"
@@ -93,6 +103,7 @@ static struct zbuf { struct wl_buffer *buf; ino_t ino; int busy; uint64_t used; 
 static struct zbuf *ack_wait;
 static int ack_conn = -1;
 static uint32_t ack_seq;
+static int64_t ack_due; /* answered without the compositor then */
 /* The panel's timing, for eidolon-composer's vsync (WireAck in window_link.h). */
 static uint32_t refresh_ns;
 static uint64_t present_ns;
@@ -102,40 +113,19 @@ static struct win wins[MAX_DISPLAYS];
 static int scale = 3;
 static int logged_handle, thumb_every;
 
-/* scrcpy's INJECT_TOUCH_EVENT, big endian: type, action, pointer id (8), x, y,
- * screen width and height, pressure, action button, buttons. */
-#define TOUCH_LEN 32
-static void be(uint8_t *p, uint64_t v, int n)
+static int64_t now_ms(void)
 {
-    while (n--) { p[n] = v; v >>= 8; }
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
-static void touch_msg(uint8_t *m, int action, int64_t id, int x, int y, int w, int h)
-{
-    memset(m, 0, TOUCH_LEN);
-    m[0] = 2;
-    m[1] = action; /* 0 down, 1 up, 2 move */
-    be(m + 2, id, 8);
-    be(m + 10, x, 4);
-    be(m + 14, y, 4);
-    be(m + 18, w, 2);
-    be(m + 20, h, 2);
-    be(m + 22, action == 1 ? 0 : 0xffff, 2);
-}
+/* Of the last press: the compositor wants one before it takes a clipboard. */
+static uint32_t input_serial;
 
 #define FINGERS 10
 static struct finger { int down, x, y; int32_t id; struct win *win; } fingers[FINGERS + 1]; /* last: the mouse */
 static struct win *pointed;
 static int ptr_x, ptr_y;
-
-/* scrcpy's INJECT_KEYCODE: type, action, keycode (4), repeat (4), meta state (4). */
-#define KEY_LEN 14
-#define KEYCODE_BACK 4
-static void key_msg(uint8_t *m, int action, int keycode)
-{
-    memset(m, 0, KEY_LEN);
-    m[1] = action; /* 0 down, 1 up */
-    be(m + 2, keycode, 4);
-}
 
 /* Never blocks: a server that is gone or asleep loses the event, and the next
  * press connects again. */
@@ -202,6 +192,7 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, 
                    wl_fixed_t x, wl_fixed_t y)
 {
     struct win *win = win_of(s);
+    input_serial = serial;
     for (int i = 0; win && i < FINGERS; i++)
         if (!fingers[i].down) {
             fingers[i].id = id;
@@ -253,68 +244,56 @@ static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t button, uint32_t state)
 {
+    input_serial = serial;
     if (button != 0x110 || !pointed) return; /* BTN_LEFT */
     if (state) press(&fingers[FINGERS], pointed, ptr_x, ptr_y);
     else release(&fingers[FINGERS]);
 }
-static void p_axis(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value) {}
+/* A wheel turns 15 a step, a finger on a touchpad moves logical pixels. Android
+ * moves 64 dp a step, and a dp here is about a logical pixel. */
+#define WHEEL_STEP 15.0
+#define FINGER_STEP 64.0
+static double scrolled[2];
+static int by_finger, seat_version;
+static void p_frame(void *d, struct wl_pointer *p)
+{
+    uint8_t m[SCROLL_LEN];
+    double step = by_finger ? FINGER_STEP : WHEEL_STEP;
+    if (pointed && (scrolled[0] != 0 || scrolled[1] != 0)) {
+        scroll_msg(m, ptr_x, ptr_y, pointed->lw, pointed->lh, scrolled[1] / step, -scrolled[0] / step);
+        send_input(pointed, 1, m, sizeof m);
+    }
+    scrolled[0] = scrolled[1] = 0;
+}
+static void p_axis(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value)
+{
+    if (axis > 1) return;
+    scrolled[axis] += wl_fixed_to_double(value); /* 0 down, 1 to the right */
+    if (seat_version < 5) p_frame(d, p); /* no frames come */
+}
+static void p_source(void *d, struct wl_pointer *p, uint32_t source) { by_finger = source == 1 || source == 2; }
+static void p_stop(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis) {}
+static void p_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t steps) {}
 static const struct wl_pointer_listener pointer_l = {
-    .enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button, .axis = p_axis};
+    .enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button, .axis = p_axis,
+    .frame = p_frame, .axis_source = p_source, .axis_stop = p_stop, .axis_discrete = p_discrete};
 
-/* The keymap is needed: wtype's virtual keyboard has key codes of its own. */
-static struct xkb_context *xkb;
-static struct xkb_keymap *keymap;
-static struct win *keyed;
-static int ask_send(const char *line);
-static void k_keymap(void *d, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size)
-{
-    char *text = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (text == MAP_FAILED) return;
-    if (!xkb) xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    xkb_keymap_unref(keymap);
-    keymap = xkb && format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1
-        ? xkb_keymap_new_from_buffer(xkb, text, strnlen(text, size), XKB_KEYMAP_FORMAT_TEXT_V1, 0) : NULL;
-    munmap(text, size);
-}
-static void k_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys)
-{
-    keyed = win_of(s);
-}
-static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) { keyed = NULL; }
-static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
-{
-    const xkb_keysym_t *sym;
-    if (!keymap || !keyed || !keyed->used) return;
-    if (xkb_keymap_key_get_syms_by_level(keymap, key + 8, 0, 0, &sym) != 1 || *sym != XKB_KEY_Escape) return;
-    uint8_t m[KEY_LEN];
-    key_msg(m, state != WL_KEYBOARD_KEY_STATE_PRESSED, KEYCODE_BACK);
-    send_input(keyed, state == WL_KEYBOARD_KEY_STATE_PRESSED, m, sizeof m);
-    if (state == WL_KEYBOARD_KEY_STATE_PRESSED) return;
-    /* Back on its first screen ends an app: then the window goes too. */
-    char line[32];
-    snprintf(line, sizeof line, "left %u\n", keyed->id);
-    int fd = ask_send(line);
-    if (fd >= 0) close(fd);
-}
-static void k_mods(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_t b, uint32_t c, uint32_t g) {}
-static const struct wl_keyboard_listener keyboard_l = {
-    .keymap = k_keymap, .enter = k_enter, .leave = k_leave, .key = k_key, .modifiers = k_mods};
-
-static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps)
+#include "typing.h"
+static struct wl_seat *seat;
+static void seat_caps(void *d, struct wl_seat *s, uint32_t caps)
 {
     static struct wl_keyboard *keyboard;
     static struct wl_touch *touch;
     static struct wl_pointer *pointer;
     if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !touch)
-        wl_touch_add_listener(touch = wl_seat_get_touch(seat), &touch_l, NULL);
+        wl_touch_add_listener(touch = wl_seat_get_touch(s), &touch_l, NULL);
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !pointer)
-        wl_pointer_add_listener(pointer = wl_seat_get_pointer(seat), &pointer_l, NULL);
+        wl_pointer_add_listener(pointer = wl_seat_get_pointer(s), &pointer_l, NULL);
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard)
-        wl_keyboard_add_listener(keyboard = wl_seat_get_keyboard(seat), &keyboard_l, NULL);
+        wl_keyboard_add_listener(keyboard = wl_seat_get_keyboard(s), &keyboard_l, NULL);
 }
-/* Version 1 of the seat: no other events come. */
-static const struct wl_seat_listener seat_l = {.capabilities = seat_caps};
+static void seat_name(void *d, struct wl_seat *s, const char *name) {}
+static const struct wl_seat_listener seat_l = {.capabilities = seat_caps, .name = seat_name};
 
 static void ping(void *d, struct xdg_wm_base *b, uint32_t serial) { xdg_wm_base_pong(b, serial); }
 static const struct xdg_wm_base_listener wm_l = {.ping = ping};
@@ -334,8 +313,14 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
         xdg_wm_base_add_listener(wm, &wm_l, NULL);
     } else if (!strcmp(iface, wp_viewporter_interface.name))
         viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
-    else if (!strcmp(iface, wl_seat_interface.name))
-        wl_seat_add_listener(wl_registry_bind(r, name, &wl_seat_interface, 1), &seat_l, NULL);
+    else if (!strcmp(iface, wl_seat_interface.name) && !seat) {
+        seat_version = v < 5 ? v : 5;
+        seat = wl_registry_bind(r, name, &wl_seat_interface, seat_version);
+        wl_seat_add_listener(seat, &seat_l, NULL);
+    } else if (!strcmp(iface, wl_data_device_manager_interface.name))
+        data_manager = wl_registry_bind(r, name, &wl_data_device_manager_interface, 1);
+    else if (!strcmp(iface, zwp_text_input_manager_v3_interface.name))
+        text_manager = wl_registry_bind(r, name, &zwp_text_input_manager_v3_interface, 1);
 }
 static void global_remove(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener reg_l = {.global = global, .global_remove = global_remove};
@@ -441,6 +426,7 @@ static int zshow(struct win *win, struct zbuf *z, int conn, uint32_t seq)
     commit(win, z->buf);
     if (!before || before == z || !before->busy) return 0;
     ack_wait = before;
+    ack_due = now_ms() + 50;
     ack_conn = conn;
     ack_seq = seq;
     return 1;
@@ -538,12 +524,6 @@ static void resized(struct win *win)
     apply_view(win);
     wl_surface_commit(win->surface);
 }
-static int64_t now_ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
 /* Android is asked this long after the last change of size, frames or not. */
 #define SETTLE_MS 30
 static int64_t sized_at;
@@ -566,7 +546,7 @@ static void top_close(void *d, struct xdg_toplevel *t)
     char line[32];
     snprintf(line, sizeof line, "close %u\n", win->id);
     int fd = ask_send(line);
-    if (fd < 0) exit(0);
+    if (fd < 0) leave();
     close(fd); /* shortcut: a refused close leaves the window hidden, read the answer if that happens */
     win->closing = 1;
     win->resize = 0;
@@ -661,6 +641,8 @@ static void drop_window(uint32_t id)
         for (int f = 0; f <= FINGERS; f++)
             if (fingers[f].win == win) fingers[f].down = 0;
         if (pointed == win) pointed = NULL;
+        if (keyed == win) no_keys();
+        if (text_in == win) text_in = NULL, text_on = 0;
         if (win->input_fd >= 0) close(win->input_fd);
         if (win->asked) close(win->asked);
         win->asked = 0;
@@ -674,7 +656,7 @@ static void drop_window(uint32_t id)
         }
         win->used = 0;
     }
-    if (!left) exit(0);
+    if (!left) leave();
 }
 
 /* A text picture of the frame, 48 columns, lighter = denser; and how much of
@@ -821,6 +803,10 @@ int main(int argc, char **argv)
     struct wl_registry *reg = wl_display_get_registry(dpy);
     wl_registry_add_listener(reg, &reg_l, NULL);
     wl_display_roundtrip(dpy);
+    if (seat && text_manager)
+        zwp_text_input_v3_add_listener(text = zwp_text_input_manager_v3_get_text_input(text_manager, seat), &text_l, NULL);
+    if (seat && data_manager)
+        wl_data_device_add_listener(data_device = wl_data_device_manager_get_data_device(data_manager, seat), &data_device_l, NULL);
     if (!compositor || !shm || !wm || !viewporter) {
         fprintf(stderr, "eidolon-android-window: compositor lacks xdg-shell, shm or viewporter\n");
         return 1;
@@ -836,37 +822,60 @@ int main(int argc, char **argv)
     }
     chmod(path, 0666); /* eidolon-composer runs as Android's system user */
     fprintf(stderr, "eidolon-android-window: waiting for eidolon-composer on %s\n", path);
+    ime_listen(path);
+    signal(SIGCHLD, SIG_IGN); /* src_send's */
 
     int conn = -1;
     for (;;) {
         wl_display_flush(dpy);
-        struct pollfd p[2 + MAX_DISPLAYS] = {{wl_display_get_fd(dpy), POLLIN, 0}, {conn >= 0 ? conn : ls, POLLIN, 0}};
+        enum { WAYLAND, COMPOSER, IME_NEW, IME, CLIP, KEYBOARD, SIZES, N = SIZES + MAX_DISPLAYS };
+        struct pollfd p[N] = {
+            [WAYLAND] = {wl_display_get_fd(dpy), POLLIN, 0}, [COMPOSER] = {conn >= 0 ? conn : ls, POLLIN, 0},
+            [IME_NEW] = {ime_ls, POLLIN, 0}, [IME] = {ime_fd, ime_out.n ? POLLIN | POLLOUT : POLLIN, 0},
+            [CLIP] = {clip_fd, POLLIN, 0}, [KEYBOARD] = {osk_fd, POLLIN, 0}};
         int waiting = 0;
         for (int i = 0; i < MAX_DISPLAYS; i++) {
             waiting |= wins[i].used && wins[i].resize && !wins[i].asked;
-            p[2 + i] = (struct pollfd){wins[i].used && wins[i].asked ? wins[i].asked : -1, POLLIN, 0};
+            p[SIZES + i] = (struct pollfd){wins[i].used && wins[i].asked ? wins[i].asked : -1, POLLIN, 0};
         }
-        /* A compositor that keeps the buffer (screen off) may not stall Android. */
-        int ready = poll(p, 2 + MAX_DISPLAYS, ack_wait ? 50 : waiting ? SETTLE_MS : -1);
+        /* The next thing that is due by the clock; most of the time nothing is. */
+        int64_t due[] = {ack_wait ? ack_due : 0, waiting ? sized_at + SETTLE_MS : 0, repeat_at, put_away_at, osk_gone_at};
+        int64_t first = 0, now = now_ms();
+        for (unsigned i = 0; i < sizeof due / sizeof *due; i++)
+            if (due[i] && (!first || due[i] < first)) first = due[i];
+        int ready = poll(p, N, !first ? -1 : first > now ? (int)(first - now) : 0);
         if (ready < 0 && errno != EINTR) break;
-        if (ready == 0) {
-            if (ack_wait) flush_ack();
-        }
+        if (ready < 0) continue;
+        now = now_ms();
+        /* A compositor that keeps the buffer (screen off) may not stall Android. */
+        if (ack_wait && now >= ack_due) flush_ack();
         for (int i = 0; i < MAX_DISPLAYS; i++)
-            if (p[2 + i].revents && wins[i].used && wins[i].asked) resized(&wins[i]);
-        if (waiting && now_ms() - sized_at >= SETTLE_MS) resize_android();
-        if (p[0].revents & POLLIN) {
+            if (p[SIZES + i].revents && wins[i].used && wins[i].asked) resized(&wins[i]);
+        if (waiting && now - sized_at >= SETTLE_MS) resize_android();
+        if (p[IME].revents & POLLOUT) ime_flush();
+        if (ime_fd >= 0 && p[IME].revents & (POLLIN | POLLHUP | POLLERR)) ime_read(from_android);
+        if (p[IME_NEW].revents && ime_accept()) {
+            clip_known = 0;
+            clip_last.n = 0;
+            clip_fetch();
+        }
+        if (ime_fd < 0) field.flags = 0;
+        if (p[CLIP].revents) clip_read();
+        if (p[KEYBOARD].revents) osk_changed();
+        if (repeat_at && now >= repeat_at) key_repeat();
+        text_sync(0);
+        if (p[WAYLAND].revents & POLLIN) {
             if (wl_display_dispatch(dpy) < 0) break;
         } else {
             wl_display_dispatch_pending(dpy);
         }
-        if (p[1].revents & (POLLHUP | POLLERR)) {
+        if (p[COMPOSER].revents & (POLLHUP | POLLERR)) {
             ack_wait = NULL;
             for (int i = 0; i < NZ; i++) zdrop(&zbufs[i]);
             close(conn);
             conn = -1;
             fprintf(stderr, "eidolon-android-window: eidolon-composer went away\n");
-        } else if (p[1].revents & POLLIN) {
+        } else if (p[COMPOSER].revents & POLLIN) {
             if (conn < 0) {
                 conn = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
                 fprintf(stderr, "eidolon-android-window: eidolon-composer connected\n");

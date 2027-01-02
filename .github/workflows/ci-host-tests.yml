@@ -24,7 +24,8 @@ jobs:
           # The runner's Microsoft package source is not needed and sometimes refuses requests.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y device-tree-compiler libfdt-dev fakeroot erofs-utils unzip dbus libglib2.0-bin python3-gi
+          sudo apt-get install --no-install-recommends -y device-tree-compiler libfdt-dev fakeroot erofs-utils unzip dbus libglib2.0-bin python3-gi \
+            sway wtype wl-clipboard wayland-protocols libwayland-dev libwayland-bin libxkbcommon-dev xkb-data  # test_android_typing.py
 
       - name: Run unit, artifact and shell syntax tests
         run: bash tests/run_tests.sh

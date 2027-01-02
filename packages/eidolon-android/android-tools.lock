@@ -4,8 +4,8 @@
 # these sums. The same inputs give the same bytes: after a change to the
 # sources or the inputs, raise VERSION, run android-tools.yml and copy the
 # sums it prints.
-VERSION=13
-# scrcpy-server (touch in the window) comes from scrcpy's own release as it is.
+VERSION=14
+# scrcpy-server (touch, scroll and keys in the window) comes from scrcpy's own release as it is.
 SCRCPY=5.2
 SCRCPY_SHA256=24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56
 NDK=30.0.16248370
@@ -13,6 +13,8 @@ BUILD_TOOLS=37.0.0
 AOSP_TAG=android-16.0.0_r4
 INTERFACES_COMMIT=aa229558cbf04bc997ed27465c5e7ad497123d1b
 NATIVE_COMMIT=fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103
+# AOSP's public test key, which signs eidolon-input.apk.
+BUILD_COMMIT=0000000000000000000000000000000000000000
 # eidolon-keymint: AOSP's KeyMint (android-17.0.0_r1) over the interfaces and
 # the libbinder_ndk of LineageOS 24.0, the image that runs it.
 RUST=1.97.0
@@ -25,4 +27,5 @@ sha256 f3c65b109f143041812a09f62844c3205c8c7b13303900a02b1810cb6aaf71e3 eidolon-
 sha256 73403e9db1ae5baa1f523c1d8ab74c42cd661fd20ee9b7a5d9edf8f6c7781f15 eidolon-audio-init
 sha256 52c2fa8702cd69d2a91875f04077979e641e4339e47627023f9d271635629653 eidolon-binder-stub
 sha256 9961ed4b53852ec018f5c780a410aee032f4336d17fabf9e94743ee1a6b98906 eidolon-composer
+sha256 0000000000000000000000000000000000000000000000000000000000000000 eidolon-input.apk
 sha256 1e44e1877575192af8e39b61676cfdcc8ba4dd2c878b17c7399e4fad58ef8ed6 eidolon-keymint

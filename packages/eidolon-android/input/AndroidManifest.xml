@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- eidolon-input.apk: the keyboard of the small Android, which is Arch's (src/InputService.java). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.eidolon.input"
+    android:versionCode="1"
+    android:versionName="1">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+    <application android:label="Eidolon" android:allowBackup="false" android:directBootAware="true">
+        <service android:name=".InputService" android:label="Eidolon" android:exported="true"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/method" />
+        </service>
+    </application>
+</manifest>
