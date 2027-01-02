@@ -103,7 +103,7 @@ if [ "${TRY:-}" = 1 ]; then
         [ -f "$REPO/ci/packages/try_$n.sh" ] || continue
         echo "[*] trying $n"
         install -m 0755 "$REPO/ci/packages/try_$n.sh" "$R/root/try.sh"
-        in_root bash /root/try.sh /home/eidolonbuild/"$n"/*.pkg.tar.*
+        in_root bash -c "bash /root/try.sh /home/eidolonbuild/$n/*.pkg.tar.*"
     done
 fi
 
