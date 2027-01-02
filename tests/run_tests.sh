@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py' -v
 
 for script in "$ROOT"/installer/*.sh "$ROOT"/ci/linux/*.sh "$ROOT"/ci/seed/*.sh "$ROOT"/ci/boot/*.sh "$ROOT"/ci/halium/gsi/*.sh "$ROOT"/ci/halium/hwc2/*.sh "$ROOT"/scripts/host/*.sh \
-              "$ROOT"/ci/live/*.sh "$ROOT"/scripts/live/*.sh "$ROOT"/ci/android/*.sh; do
+              "$ROOT"/ci/live/*.sh "$ROOT"/ci/packages/*.sh "$ROOT"/scripts/live/*.sh "$ROOT"/ci/android/*.sh; do
     bash -n "$script"
 done
 sh -n "$ROOT/installer/firmware_check.sh"
